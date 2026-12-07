@@ -951,7 +951,7 @@ impl PaperTradingBot {
 
             // Recompute the longest-interval JEPA forecast so regime bias reflects its structure cleanly.
             let interval_candidates;
-            let candidates = if iv == 14 {
+            let candidates = if iv == 9 {
                 let cut = iv_wf_bounds
                     .first()
                     .copied()
@@ -1633,7 +1633,7 @@ impl PaperTradingBot {
             let mut bars_1m = self.candle_history.get(sym).cloned().unwrap_or_default();
             // SQLite is authoritative for research. The in-memory feed may only
             // contain a short recent slice, which would silently skip the selected
-            // interval in the required 4m..14m strategy sweep.
+            // interval in the required 1m..9m strategy sweep.
             if let Ok(cache) = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
                 && let Ok(db_bars) = cache.load(sym, Timeframe::M1, 10_000)
                 && !db_bars.is_empty()
@@ -1980,7 +1980,7 @@ impl PaperTradingBot {
                 } else if let Ok(s) = load_symbol_strategy(&self.config_root, &sym) {
                     (normalize_strategy_interval(s.interval), s.params)
                 } else {
-                    (14, StrategyParams::default())
+                    (9, StrategyParams::default())
                 };
             // BTCUSDT trades continuously. Keep the persisted optimizer-selected interval
             // active across the full 24x7 paper-trading loop; equity-market session clocks
@@ -3034,7 +3034,7 @@ mod tests {
 
         let cache_path = temp_dir.join("bybit-btc-trader").join("bars.sqlite3");
         let cache = tr_data::BarCache::open(&cache_path).unwrap();
-        let initial = cache.load(tr_data::BYBIT_SYMBOL, Timeframe::M14, 10).unwrap();
+        let initial = cache.load(tr_data::BYBIT_SYMBOL, Timeframe::M9, 10).unwrap();
         assert_eq!(initial.len(), 1);
         assert_eq!(initial[0].close, 102.0);
         drop(cache);
@@ -3042,17 +3042,17 @@ mod tests {
         let accumulated = bot.merge_candles(tr_data::BYBIT_SYMBOL, vec![minute(180, 103.0)]);
         bot.persist_all_intervals(tr_data::BYBIT_SYMBOL, &accumulated, Some(32));
         let cache = tr_data::BarCache::open(&cache_path).unwrap();
-        let updated = cache.load(tr_data::BYBIT_SYMBOL, Timeframe::M14, 10).unwrap();
+        let updated = cache.load(tr_data::BYBIT_SYMBOL, Timeframe::M9, 10).unwrap();
         assert_eq!(updated.len(), 1, "the forming bucket must update in place");
         assert_eq!(updated[0].close, 103.0);
         drop(cache);
 
-        let accumulated = bot.merge_candles(tr_data::BYBIT_SYMBOL, vec![minute(14 * 60, 104.0)]);
+        let accumulated = bot.merge_candles(tr_data::BYBIT_SYMBOL, vec![minute(9 * 60, 104.0)]);
         bot.persist_all_intervals(tr_data::BYBIT_SYMBOL, &accumulated, Some(32));
         let cache = tr_data::BarCache::open(&cache_path).unwrap();
-        let advanced = cache.load(tr_data::BYBIT_SYMBOL, Timeframe::M14, 10).unwrap();
+        let advanced = cache.load(tr_data::BYBIT_SYMBOL, Timeframe::M9, 10).unwrap();
         assert_eq!(advanced.len(), 2, "a new aggregate bucket must insert a new row");
-        assert_eq!(advanced[1].ts, 14 * 60);
+        assert_eq!(advanced[1].ts, 9 * 60);
         assert_eq!(advanced[1].close, 104.0);
         for interval in STRATEGY_INTERVALS {
             assert!(!cache.load(tr_data::BYBIT_SYMBOL, strategy_timeframe(interval), 10).unwrap().is_empty());

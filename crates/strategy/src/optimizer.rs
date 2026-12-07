@@ -64,9 +64,9 @@ pub fn aggregate_bars(bars_1m: &[Bar], interval_minutes: usize) -> Vec<Bar> {
 }
 
 /// The complete research/live strategy timeframe set, all aggregated from
-/// canonical 1-minute candles. Testing and paper execution use only 4m..14m
-/// intervals so the strategy remains reactive without ultra-short noise.
-pub const STRATEGY_INTERVALS: [usize; 11] = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
+/// canonical 1-minute candles. Testing and paper execution use only 1m..9m
+/// local aggregates; no wider strategy interval is permitted.
+pub const STRATEGY_INTERVALS: [usize; 9] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
 
 /// Returns the full allowed optimization/live interval set for the BTCUSDT perpetual.
 pub fn active_intervals_for_ts(ts: i64) -> &'static [usize] {

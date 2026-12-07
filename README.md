@@ -32,7 +32,7 @@ The unattended paper runner starts with the app and continues independently of t
 
 ## Data and persistence
 
-The canonical market series is persisted Bybit 1m BTCUSDT data. Testing and paper execution use only 4m through 14m deterministic local resamples; the 1m series is the persisted source feed, not a strategy interval.
+The canonical market series is persisted Bybit 1m BTCUSDT data. Testing and paper execution use only 1m through 9m deterministic local resamples; every strategy interval is derived locally from the persisted 1m source feed.
 
 Live WebSocket events are persisted before they can drive decisions. REST is used for initial history, reconnect recovery, and read-only account snapshots. Sample or synthetic market data is not permitted in the BTC runtime.
 
@@ -52,7 +52,7 @@ Important stores:
 
 ## Backtesting and optimization
 
-The DRBT-Grid engine evaluates causal completed 4m–14m candles with long and short entries, volume gates, stop-loss, take-profit, trailing stops, isolated 9x margin, Bybit fees, and walk-forward validation over the trailing 12 hours plus real indicator warmup candles. A promotion must have at least one trade, positive PnL, and strictly less than 15% maximum drawdown; among eligible unified results, the highest PnL wins. Win rate remains visible for analysis but is not a promotion veto. Paper execution activates only a fresh paired long/short winner created within the latest 12 hours, so standalone directional rows and old winners can never be traded.
+The DRBT-Grid engine evaluates causal completed 1m–9m locally aggregated candles with long and short entries, volume gates, stop-loss, take-profit, trailing stops, isolated 9x margin, Bybit fees, and walk-forward validation over the trailing 12 hours plus real indicator warmup candles. A promotion must have at least one trade, positive PnL, and strictly less than 15% maximum drawdown; among eligible unified results, the highest PnL wins. Win rate remains visible for analysis but is not a promotion veto. Paper execution activates only a fresh paired long/short winner created within the latest 12 hours, so standalone directional rows and old winners can never be traded.
 
 Risk exits use the same shared `RiskTracker` in backtesting and paper execution. In addition to the selected per-interval stop, target, and trailing parameters, it protects a small net-positive move after fees and applies an adaptive direction-aware trail. Exit values are selected together with each interval's grid and entry parameters from the rolling data, because exit-only results on weak or sparse samples are not promoted.
 

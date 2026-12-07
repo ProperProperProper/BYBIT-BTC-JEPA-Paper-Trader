@@ -10,7 +10,7 @@ use tr_strategy::{
 use crate::action::Action;
 use crate::theme::{amber, down, dp, mono, muted, text, ui_font, up};
 
-const INTERVALS_LABEL: &str = "4m..14m continuous Bybit BTCUSDT";
+const INTERVALS_LABEL: &str = "1m..9m local Bybit BTCUSDT aggregates";
 
 #[derive(Debug, Clone)]
 pub struct StrategyPaneState {
