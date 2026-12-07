@@ -130,6 +130,12 @@ impl PaperTradingRunner {
                     // start the persistent Bybit websocket only once the
                     // runner's Tokio executor is live.
                     bot.start_persisted_market_feed();
+                    if let Err(error) = bot.reconcile_live_position().await {
+                        bot.running = false;
+                        bot.status_message = format!("FAIL-CLOSED STARTUP RECONCILIATION: {error}");
+                        tracing::error!(%error, "Bybit position reconciliation failed; paper engine remains stopped");
+                        let _ = bot.persist_state();
+                    }
                     let mut tick_timer = tokio::time::interval(Duration::from_secs(tick_interval_secs.max(1)));
                     let mut tick_count: u64 = 0;
 

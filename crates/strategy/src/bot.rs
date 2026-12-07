@@ -5,8 +5,8 @@ use crate::backtest::{
 use crate::exits::RiskTracker;
 use crate::grid::{evaluate_signals, get_market_session_phase, utc_to_us_eastern};
 use crate::model::{
-    BacktestResult, DEFAULT_TESTING_BALANCE, MarketSessionPhase, PaperPosition, SignalAlert, SignalAlertType,
-    StrategyParams, SymbolPaperConfig, Trade, TradeStrategySnapshot,
+    BacktestResult, DEFAULT_TESTING_BALANCE, GridLevels, MarketSessionPhase, PaperPosition, SignalAlert,
+    SignalAlertType, StrategyParams, SymbolPaperConfig, Trade, TradeStrategySnapshot,
 };
 use crate::optimizer::{
     MIN_PROMOTION_TRADES, STRATEGY_INTERVALS, aggregate_bars, format_interval_label, generate_jepa_informed_candidates,
@@ -375,6 +375,81 @@ impl PaperTradingBot {
         });
     }
 
+    /// Reconciles the authenticated exchange position before the first restart
+    /// tick. A position found on Bybit is adopted into the local paper state so
+    /// the risk loop resumes managing it; a mismatch fails closed rather than
+    /// allowing a new entry or an unsafe overwrite.
+    pub(crate) async fn reconcile_live_position(&mut self) -> Result<()> {
+        if !self.bybit.has_read_credentials() {
+            return Ok(());
+        }
+        let exchange = self.bybit.live_btc_position_details().await?;
+        let local = self.positions.get(tr_data::BYBIT_SYMBOL).cloned();
+        match (exchange, local) {
+            (Some((is_long, qty, entry_price)), None) => {
+                let mut params = self.active_params.clone();
+                params.direction =
+                    if is_long { crate::model::TradeDirection::Long } else { crate::model::TradeDirection::Short };
+                self.positions.insert(
+                    tr_data::BYBIT_SYMBOL.to_string(),
+                    PaperPosition {
+                        symbol: tr_data::BYBIT_SYMBOL.to_string(),
+                        qty,
+                        entry_price,
+                        peak_price: entry_price,
+                        trailing_armed: false,
+                        trailing_stop_price: None,
+                        entry_time: chrono::Utc::now().to_rfc3339(),
+                        strategy_snapshot: Some(TradeStrategySnapshot {
+                            symbol: tr_data::BYBIT_SYMBOL.to_string(),
+                            interval: self.active_interval,
+                            params,
+                            entry_grid: GridLevels {
+                                bottom: entry_price,
+                                lower_mid: entry_price,
+                                upper_mid: entry_price,
+                                top: entry_price,
+                                levels: vec![entry_price],
+                            },
+                            exit_grid: None,
+                        }),
+                    },
+                );
+                self.sync_active_projections();
+                self.status_message = format!(
+                    "RESTART RECONCILIATION: adopted open Bybit {} BTCUSDT position ({qty:.3} @ {entry_price:.2})",
+                    if is_long { "LONG" } else { "SHORT" }
+                );
+                self.persist_state()?;
+            }
+            (Some((is_long, qty, _)), Some(local)) => {
+                let local_is_long = !matches!(
+                    local.strategy_snapshot.as_ref().map(|s| &s.params.direction),
+                    Some(crate::model::TradeDirection::Short)
+                );
+                if local_is_long != is_long || (local.qty - qty).abs() > 0.0005 {
+                    self.running = false;
+                    self.status_message = format!(
+                        "FAIL-CLOSED RESTART RECONCILIATION: local/exchange BTCUSDT mismatch (local {} {:.3}, exchange {} {:.3})",
+                        if local_is_long { "LONG" } else { "SHORT" },
+                        local.qty,
+                        if is_long { "LONG" } else { "SHORT" },
+                        qty
+                    );
+                    self.persist_state()?;
+                }
+            }
+            (None, Some(_)) => {
+                self.running = false;
+                self.status_message =
+                    "FAIL-CLOSED RESTART RECONCILIATION: local BTCUSDT position has no Bybit counterpart".to_string();
+                self.persist_state()?;
+            }
+            (None, None) => {}
+        }
+        Ok(())
+    }
+
     async fn fetch_1m_qfex(&self, sym: &str, limit: usize) -> Vec<Bar> {
         if sym.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL) {
             // The dedicated Bybit WebSocket persists each kline before the paper
@@ -407,6 +482,9 @@ impl PaperTradingBot {
 
     async fn fetch_last_price_qfex(&self, sym: &str) -> Result<f64> {
         if sym.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL) {
+            if let Some((bid, ask)) = self.bybit.best_bid_ask().await {
+                return Ok((bid + ask) * 0.5);
+            }
             return self.bybit.fetch_last_price().await;
         }
         bail!("symbol {sym} is outside the fixed BTCUSDT universe")

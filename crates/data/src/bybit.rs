@@ -164,9 +164,8 @@ impl BybitClient {
     }
 
     /// Returns the current authenticated BTCUSDT one-way position as
-    /// `(is_long, quantity)`. This is a safety reconciliation check before a
-    /// paper signal is mirrored; it never makes a trading decision.
-    pub async fn live_btc_position(&self) -> Result<Option<(bool, f64)>> {
+    /// `(is_long, quantity, average_entry_price)` for restart reconciliation.
+    pub async fn live_btc_position_details(&self) -> Result<Option<(bool, f64, f64)>> {
         let response = self.fetch_readonly_positions().await?;
         let Some(rows) = response["result"]["list"].as_array() else {
             bail!("Bybit position response did not contain a linear position list");
@@ -191,10 +190,21 @@ impl BybitClient {
                 if position.is_some() {
                     bail!("Bybit returned multiple open BTCUSDT positions; refusing to mirror");
                 }
-                position = Some((is_long, size));
+                let entry_price = row["avgPrice"].as_str().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+                if entry_price <= 0.0 {
+                    bail!("Bybit BTCUSDT average entry price is missing or invalid");
+                }
+                position = Some((is_long, size, entry_price));
             }
         }
         Ok(position)
+    }
+
+    /// Returns the current authenticated BTCUSDT one-way position as
+    /// `(is_long, quantity)`. This remains the lightweight safety check used
+    /// before mirrored orders.
+    pub async fn live_btc_position(&self) -> Result<Option<(bool, f64)>> {
+        Ok(self.live_btc_position_details().await?.map(|(is_long, qty, _)| (is_long, qty)))
     }
 
     async fn authenticated_post(&self, path: &str, body: Value) -> Result<Value> {
