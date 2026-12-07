@@ -1944,7 +1944,10 @@ impl PaperTradingBot {
             // Use only completed strategy candles. This is the same causal input
             // supplied to the backtester; the still-forming bucket can never create
             // a paper-only signal or repaint an entry/exit.
-            let signal_bars = if bars.len() > 1 { &bars[..bars.len() - 1] } else { &bars[..] };
+            // The final aggregate bucket is always treated as still forming.
+            // With only one bucket there is therefore no completed candle and
+            // no signal, forecast, entry, or candle-based exit is allowed.
+            let signal_bars = if bars.len() > 1 { &bars[..bars.len() - 1] } else { &[] };
             if let Some(last_closed) = signal_bars.last()
                 && self.last_jepa_bar_ts.get(&sym).copied() != Some(last_closed.ts)
             {
