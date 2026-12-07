@@ -738,13 +738,7 @@ impl PaperTradingBot {
         let iv = normalize_strategy_interval(self.active_interval);
         let agg = resolve_interval_bars(bars, None, iv);
         let eval_bars = if agg.len() < 10 { bars } else { &agg };
-        let ai_mask = crate::trading_agents::causal_ai_mask(
-            &self.config_root,
-            symbol,
-            eval_bars,
-            matches!(params.direction, crate::model::TradeDirection::Short),
-            3600,
-        );
+        let ai_mask = vec![true; eval_bars.len()];
         run_backtest_with_jepa_and_ai_mask(
             symbol,
             iv,
@@ -813,13 +807,7 @@ impl PaperTradingBot {
             baseline_eval_bars,
             matches!(best_params.direction, crate::model::TradeDirection::Short),
         );
-        let baseline_ai_mask = crate::trading_agents::causal_ai_mask(
-            &self.config_root,
-            symbol,
-            baseline_eval_bars,
-            matches!(best_params.direction, crate::model::TradeDirection::Short),
-            3600,
-        );
+        let baseline_ai_mask = vec![true; baseline_eval_bars.len()];
         let baseline_result = run_backtest_range_with_jepa_and_ai_mask(
             symbol,
             best_interval,
@@ -855,33 +843,8 @@ impl PaperTradingBot {
         };
         // Seed generation only observes the earliest warmup training prefix (never future folds).
         let jepa_opt = crate::jepa::evaluate_jepa(train_seed_slice);
-        let seed_stats = format!(
-            "trades={}, return_pct={:+.4}, win_rate={:.2}, profit_factor={:.3}",
-            baseline_result.total_trades,
-            baseline_result.total_return_pct,
-            baseline_result.win_rate,
-            baseline_result.profit_factor
-        );
-        // Start the persistent AI/JEPA parameter-seed job from the causal
-        // training prefix. It runs in the background and is consumed by the
-        // next optimization cycle, never by the current cycle's future folds.
-        let _ = crate::trading_agents::trigger_ai_param_seeds_if_stale(
-            &self.config_root,
-            symbol,
-            train_seed_slice,
-            jepa_opt.as_ref(),
-            &self.active_params,
-            &seed_stats,
-            tr_data::TESTING_WINDOW_SECONDS,
-        );
         let persisted_seeds = crate::storage::load_profitable_params(&self.config_root, symbol, 512);
-        let mut warm_seeds: Vec<StrategyParams> = persisted_seeds.iter().map(|s| s.params.clone()).collect();
-        let ai_seeds = crate::trading_agents::load_cached_ai_param_seeds(
-            &self.config_root,
-            symbol,
-            tr_data::TESTING_WINDOW_SECONDS,
-        );
-        warm_seeds.extend(ai_seeds.iter().cloned());
+        let warm_seeds: Vec<StrategyParams> = persisted_seeds.iter().map(|s| s.params.clone()).collect();
         let base_candidates =
             generate_jepa_informed_candidates(count, &self.active_params, jepa_opt.as_ref(), &warm_seeds);
         let mut any_interval_evaluated = false;
@@ -896,10 +859,8 @@ impl PaperTradingBot {
             let iv_wf_bounds = Self::compute_wf_bounds_ts(&eval_bars);
             let eval_long_jepa_mask = crate::jepa::evaluate_jepa_causal_mask_for_direction(&eval_bars, false);
             let eval_short_jepa_mask = crate::jepa::evaluate_jepa_causal_mask_for_direction(&eval_bars, true);
-            let eval_long_ai_mask =
-                crate::trading_agents::causal_ai_mask(&self.config_root, symbol, &eval_bars, false, 3600);
-            let eval_short_ai_mask =
-                crate::trading_agents::causal_ai_mask(&self.config_root, symbol, &eval_bars, true, 3600);
+            let eval_long_ai_mask = vec![true; eval_bars.len()];
+            let eval_short_ai_mask = vec![true; eval_bars.len()];
 
             // Recompute the longest-interval JEPA forecast so regime bias reflects its structure cleanly.
             let interval_candidates;
@@ -1756,10 +1717,6 @@ impl PaperTradingBot {
 
         ranked.truncate(Self::MAX_WATCHLIST_SYMBOLS);
         self.top_six_candidates = ranked;
-        if !results.is_empty() {
-            let _ = crate::storage::clear_pending_strategy_preview(&self.config_root, tr_data::BYBIT_SYMBOL);
-        }
-
         self.pending_full_universe_test = false;
         self.last_session_open = Some(in_session);
         self.last_backtest_completed_ts = Some(chrono::Utc::now().timestamp());
@@ -1869,10 +1826,6 @@ impl PaperTradingBot {
             && !status.is_empty()
         {
             self.backtest_cycle_status = status.clone();
-        }
-        if self.top_six_candidates.is_empty() {
-            self.top_six_candidates =
-                crate::storage::load_pending_strategy_preview(&self.config_root, &self.active_symbol);
         }
         let completed = self.optimization_runtime.completed.load(Ordering::Acquire);
         if completed != self.last_seen_optimization {

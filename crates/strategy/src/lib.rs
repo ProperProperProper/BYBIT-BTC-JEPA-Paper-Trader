@@ -13,7 +13,6 @@ pub mod model;
 pub mod optimizer;
 pub mod runner;
 pub mod storage;
-pub mod trading_agents;
 
 pub use backtest::{
     run_backtest, run_backtest_range_with_jepa_and_ai_mask, run_backtest_range_with_jepa_mask,

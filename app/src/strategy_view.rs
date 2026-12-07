@@ -1,4 +1,4 @@
-//! Quantitative trading bot, 1m-derived multi-interval research, and AI-assisted exit management.
+//! Quantitative trading bot, 1m-derived multi-interval research, and local JEPA-assisted exit management.
 
 use egui::{Color32, RichText, Stroke, Ui};
 use tr_strategy::{
@@ -11,9 +11,6 @@ use crate::action::Action;
 use crate::theme::{amber, down, dp, mono, muted, text, ui_font, up};
 
 const INTERVALS_LABEL: &str = "4m..14m continuous Bybit BTCUSDT";
-
-pub type AgentReportResult = Result<tr_strategy::trading_agents::AgentReport, String>;
-pub type AgentRxHandle = std::sync::Arc<std::sync::Mutex<Option<std::sync::mpsc::Receiver<AgentReportResult>>>>;
 
 #[derive(Debug, Clone)]
 pub struct StrategyPaneState {
@@ -28,9 +25,6 @@ pub struct StrategyPaneState {
     pub available_symbols: Vec<String>,
     pub cull_report: Option<tr_strategy::PortfolioCullReport>,
     pub loaded_bars_count: usize,
-    pub agent_report: Option<AgentReportResult>,
-    pub agent_running: bool,
-    pub agent_rx: AgentRxHandle,
     pub status_message: String,
 }
 
@@ -83,10 +77,7 @@ impl StrategyPaneState {
             available_symbols,
             cull_report: None,
             loaded_bars_count,
-            agent_report: None,
-            agent_running: false,
-            agent_rx: std::sync::Arc::new(std::sync::Mutex::new(None)),
-            status_message: format!("AI Strategy Lab Active · {INTERVALS_LABEL} from Bybit 1m for {active_symbol}"),
+            status_message: format!("JEPA Strategy Lab Active · {INTERVALS_LABEL} from Bybit 1m for {active_symbol}"),
         }
     }
 }
@@ -214,14 +205,6 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
         "Bybit trading credentials unavailable; live mirroring is blocked"
     });
 
-    if let Ok(mut guard) = state.agent_rx.lock()
-        && let Some(rx) = guard.as_ref()
-        && let Ok(res) = rx.try_recv()
-    {
-        state.agent_report = Some(res);
-        state.agent_running = false;
-        *guard = None;
-    }
     state.bot.last_alert = snap.last_alert;
     state.bot.recent_alerts = snap.recent_alerts;
     if !snap.status_message.is_empty() && snap.status_message != "Initialized" {
@@ -280,98 +263,8 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                         state.status_message = format!("Autonomous 24x7 Bybit BTCUSDT bot running on {}", state.symbol);
                     }
                 }
-                let agent_btn = if state.agent_running { "⏳ AI AGENTS..." } else { "🤖 AI AGENTS" };
-                let manual_trigger = ui
-                    .add_enabled(!state.agent_running, egui::Button::new(RichText::new(agent_btn).color(amber())))
-                    .clicked();
-                // AI agents are never triggered by fetches, candles, or backtests.
-                // They are invoked only from the BUY/SELL signal decision path (or manual click).
-                if manual_trigger {
-                    state.agent_running = true;
-                    state.agent_report = None;
-                    let sym = state.symbol.clone();
-                    let pos_str = state
-                        .bot
-                        .positions
-                        .get(&sym)
-                        .map(|p| {
-                            format!(
-                                "Open Position: qty={:.3}, entry={:.2}, peak={:.2}, trailing_armed={}",
-                                p.qty, p.entry_price, p.peak_price, p.trailing_armed
-                            )
-                        })
-                        .unwrap_or_else(|| "Open Position: Flat".to_string());
-                    let bars_1m = load_real_history(&sym, 1000);
-                    let iv_label = format_interval_label(state.active_interval);
-                    let agg = resolve_interval_bars(&bars_1m, None, state.active_interval);
-                    let candles_summary = agg
-                        .iter()
-                        .rev()
-                        .take(8)
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev()
-                        .map(|b| format!("O={:.2} H={:.2} L={:.2} C={:.2} V={:.0}", b.open, b.high, b.low, b.close, b.volume))
-                        .collect::<Vec<_>>()
-                        .join(" | ");
-                    let jepa_dir = crate::worker::data_dir();
-                    let jepa_str = tr_strategy::jepa::evaluate_jepa_with_dir(&agg, Some(&jepa_dir), &sym)
-                        .map(|j| {
-                            format!(
-                                "JEPA Latent State: {} (score={:+.4}, surprise={:.4}, conf={:.0}%)",
-                                j.direction,
-                                j.predicted_return_score,
-                                j.regime_surprise,
-                                j.confidence * 100.0
-                            )
-                        })
-                        .unwrap_or_else(|| "JEPA Latent State: insufficient bars".to_string());
-                    let ctx_str = format!(
-                        "Strategy: DRBT-Grid (Dynamic Range-Break Trend)\n\
-                         Symbol: {} | Interval: {} | Session Phase: {:?} (24x7 Bybit BTCUSDT 9x Isolated Paper)\n\
-                         Params: lookback={}, intervals={}, entry={:?}, exit={:?}, SL={:.1}%, TP={:.1}%, TrailAct={:.1}%, TrailStop={:.1}%\n\
-                         {}\n\
-                         Recent {} Candles (oldest->newest): {}\n\
-                         {}\n\
-                         Status: {}",
-                        state.symbol,
-                        iv_label,
-                        state.bot.session_phase,
-                        state.active_params.grid_lookback,
-                        state.active_params.grid_intervals,
-                        state.active_params.entry_mode,
-                        state.active_params.exit_mode,
-                        state.active_params.stop_loss_pct * 100.0,
-                        state.active_params.take_profit_pct * 100.0,
-                        state.active_params.trailing_activation_pct * 100.0,
-                        state.active_params.trailing_stop_pct * 100.0,
-                        jepa_str,
-                        iv_label,
-                        candles_summary,
-                        pos_str,
-                        state.status_message
-                    );
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    if let Ok(mut guard) = state.agent_rx.lock() {
-                        *guard = Some(rx);
-                    }
-                    std::thread::spawn(move || {
-                        tr_strategy::governor::apply_cooling_qos();
-                        let dir = crate::worker::data_dir();
-                        let res = tr_strategy::trading_agents::run_native_agents_with_dir(
-                            &sym,
-                            &ctx_str,
-                            &Default::default(),
-                            Some(&dir),
-                        );
-                        let _ = tx.send(res);
-                    });
-                }
             });
         });
-
-        // AI/JEPA telemetry is persisted for research, but directional prose is
-        // intentionally not rendered as trading advice in the unified strategy UI.
 
         ui.add_space(dp(4.0));
         ui.group(|ui| {
@@ -406,13 +299,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                     .iter()
                         .map(|r| format!("{} ({} {:.1}% WR / DD {:.2}% / {:+.2}%)", r.symbol, format_interval_label(r.interval), r.win_rate, r.max_drawdown, r.total_return_pct))
                     .collect();
-                let preview_label = if snap.backtest_cycle_status.contains("AI")
-                    || state.bot.status_message.contains("AI history pending")
-                {
-                    "Provisional Top-6 (AI pending)"
-                } else {
-                    "Top-6 Candidates"
-                };
+                let preview_label = "Top-6 Candidates";
                 ui.label(RichText::new(format!("{preview_label}: {}", top_str.join(" · "))).font(mono(10.0)).color(up()));
             }
             ui.label(RichText::new(format!("Status: {}", state.bot.status_message)).font(mono(10.0)).color(muted()));
@@ -422,8 +309,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             || snap.fetch_status.contains("Failed")
             || snap.candle_ingestion_progress.contains("Ingesting");
         let backtest_active = snap.backtest_cycle_status.contains("Running");
-        let jepa_active = state.agent_running;
-        if fetch_active || backtest_active || jepa_active {
+        if fetch_active || backtest_active {
             ui.add_space(dp(4.0));
             ui.group(|ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -432,9 +318,6 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                     }
                     if backtest_active {
                         ui.label(RichText::new(format!("⚡ Backtest: {}", snap.backtest_cycle_status)).font(mono(10.5)).color(up()));
-                    }
-                    if jepa_active {
-                        ui.label(RichText::new("🧠 JEPA / AI: Evaluating signal...").font(mono(10.5)).color(amber()));
                     }
                 });
             });
@@ -675,7 +558,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                 state.status_message = format!("{INTERVALS_LABEL} evaluation complete on {} canonical 1m bars for {}", state.loaded_bars_count, state.symbol);
             }
 
-            if ui.button(RichText::new("🤖 AI PARAMETER PROPOSALS").color(up())).clicked() {
+            if ui.button(RichText::new("🧠 JEPA PARAMETER PROPOSALS").color(up())).clicked() {
                 let bars_1m = load_real_history(&state.symbol, 1000);
                 let dir = crate::worker::data_dir();
                 let candidates = generate_ranked_proposals_with_history(
@@ -689,7 +572,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                 );
                 state.ai_proposals = candidates;
                 state.status_message = format!(
-                    "Generated {} AI+JEPA seeded backtest-ranked parameter sets ({})",
+                    "Generated {} JEPA-seeded backtest-ranked parameter sets ({})",
                     state.ai_proposals.len(),
                     format_interval_label(state.active_interval)
                 );
@@ -799,10 +682,10 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             });
         }
 
-        // AI proposals section
+        // JEPA proposals section
         if !state.ai_proposals.is_empty() {
             ui.add_space(dp(8.0));
-            ui.label(RichText::new("AI-PROPOSED CANDIDATE PARAMETERS:").font(ui_font(11.0)).color(up()));
+            ui.label(RichText::new("JEPA-PROPOSED CANDIDATE PARAMETERS:").font(ui_font(11.0)).color(up()));
             for (i, p) in state.ai_proposals.iter().enumerate() {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!(
@@ -811,7 +694,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                     )).font(mono(10.5)));
                     if ui.button("Adopt").clicked() {
                         state.active_params = p.clone();
-                        state.status_message = format!("Adopted AI Proposal #{}", i + 1);
+                        state.status_message = format!("Adopted JEPA Proposal #{}", i + 1);
                     }
                 });
             }

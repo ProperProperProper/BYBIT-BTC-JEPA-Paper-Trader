@@ -78,60 +78,6 @@ pub fn record_optimizer_direction_run(
     Ok(())
 }
 
-/// Stores provisional long/short research results while the causal AI decision
-/// gate is pending. These records are display-only and are never promotion inputs.
-pub fn save_pending_strategy_preview(root: &Path, _symbol: &str, results: &[BacktestResult]) -> Result<()> {
-    let conn = open_param_db(root)?;
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS pending_strategy_previews (
-            symbol TEXT NOT NULL, rank INTEGER NOT NULL, interval INTEGER NOT NULL,
-            direction TEXT NOT NULL, params_json TEXT NOT NULL, result_json TEXT NOT NULL,
-            reason TEXT NOT NULL, created_at INTEGER NOT NULL,
-            PRIMARY KEY(symbol, rank)
-        );",
-    )?;
-    conn.execute("DELETE FROM pending_strategy_previews WHERE symbol = ?1", params![tr_data::BYBIT_SYMBOL])?;
-    for (rank, result) in results.iter().enumerate() {
-        conn.execute(
-            "INSERT INTO pending_strategy_previews(symbol,rank,interval,direction,params_json,result_json,reason,created_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,unixepoch())",
-            params![
-                tr_data::BYBIT_SYMBOL,
-                rank as i64,
-                result.interval as i64,
-                format!("{:?}", result.params.direction),
-                serde_json::to_string(&result.params)?,
-                serde_json::to_string(result)?,
-                "AI_DIRECTION_PENDING"
-            ],
-        )?;
-    }
-    Ok(())
-}
-
-pub fn load_pending_strategy_preview(root: &Path, _symbol: &str) -> Vec<BacktestResult> {
-    let Ok(conn) = open_param_db(root) else { return Vec::new() };
-    let Ok(mut stmt) =
-        conn.prepare("SELECT result_json FROM pending_strategy_previews WHERE symbol = ?1 ORDER BY rank ASC")
-    else {
-        return Vec::new();
-    };
-    stmt.query_map(params![tr_data::BYBIT_SYMBOL], |row| row.get::<_, String>(0))
-        .ok()
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter_map(|raw| serde_json::from_str::<BacktestResult>(&raw).ok())
-        .collect()
-}
-
-/// Remove the display-only preview once a causal AI-gated cycle has completed.
-pub fn clear_pending_strategy_preview(root: &Path, _symbol: &str) -> Result<()> {
-    let conn = open_param_db(root)?;
-    conn.execute("DELETE FROM pending_strategy_previews WHERE symbol = ?1", params![tr_data::BYBIT_SYMBOL])?;
-    Ok(())
-}
-
 /// Durable audit record for every qualified interval winner and ranked candidate
 /// supplied by an optimization cycle. Results are append-only for later analysis.
 pub fn save_winning_strategy(root: &Path, symbol: &str, res: &BacktestResult, rank: usize, source: &str) -> Result<()> {

@@ -46,8 +46,7 @@ Important stores:
 |---|---|
 | bars.sqlite3 | Candles, quotes/BBO, funding/events, optimizer evidence, winning strategies, direction audit rows |
 | state.sqlite3 | Paper balance, positions, trades, alerts, active strategy, scheduler state |
-| learning.sqlite3 | Persistent agent memory, decisions, and incremental JEPA weights |
-| strategies/US-BTCUSDT/ai_opti_seeds.json | Bounded AI parameter seeds used for warm starts |
+| learning.sqlite3 | Persistent incremental JEPA weights and local trading state |
 | strategies/US-BTCUSDT/ | Active BTCUSDT paper strategy |
 | reference/pybit/ | Local clone of Bybit's official `bybit-exchange/pybit` v5 reference SDK |
 
@@ -57,18 +56,17 @@ The DRBT-Grid engine evaluates causal completed 4m–14m candles with long and s
 
 Risk exits use the same shared `RiskTracker` in backtesting and paper execution. In addition to the selected per-interval stop, target, and trailing parameters, it protects a small net-positive move after fees and applies an adaptive direction-aware trail. Exit values are selected together with each interval's grid and entry parameters from the rolling data, because exit-only results on weak or sparse samples are not promoted.
 
-The optimizer evaluates up to 100,000 randomized, deduplicated parameter combinations per sweep, balanced between long and short directions. Long and short candidate groups run concurrently, then the best same-interval pair is replayed together as one account on each walk-forward OOS fold. The combined replay allows only one position, requires the existing position to close before reversing, and charges both sides' costs. Only that combined pair is persisted and promoted to local paper; individual long/short candidates are audit-only. Causal JEPA/AI masks gate research backtest entries; paper execution retains the explicit operator exception and uses the unified technical signal without JEPA/AI entry gating. Each interval records durable direction-run evidence, including candidate counts, even when a direction does not qualify for promotion.
+The optimizer evaluates up to 100,000 randomized, deduplicated parameter combinations per sweep, balanced between long and short directions. Long and short candidate groups run concurrently, then the best same-interval pair is replayed together as one account on each walk-forward OOS fold. The combined replay allows only one position, requires the existing position to close before reversing, and charges both sides' costs. Only that combined pair is persisted and promoted to local paper; individual long/short candidates are audit-only. Causal JEPA masks gate research backtest entries, while paper execution uses the unified technical signal and JEPA only for protective exits. Each interval records durable direction-run evidence, including candidate counts, even when a direction does not qualify for promotion.
 
 Optimization starts automatically with the app and repeats 15 minutes after the previous cycle completes. Open paper positions are never replaced by a newly optimized strategy.
 
 Paper charts and backtest/winning-strategy charts are separate, but an open backtest pane follows the currently promoted interval and reloads combined long/short markers after promotion. Backtest markers remain snapshot-based between promotions and use the same one-position reversal model as the optimizer.
 
-## JEPA and AI
+## Local JEPA
 
-JEPA trains incrementally from persisted BTCUSDT bars and supplies causal regime information to optimization and paper entry gates. Its learned weights, agent memory, and decisions are persisted in learning.sqlite3. The direction-matched causal AI decision gate is mandatory in paper trading, backtesting, and optimization; the optional native agent pipeline only adds bounded parameter seeds and decision context through an OpenAI-compatible local gateway or NVIDIA NIM.
+JEPA trains incrementally from persisted BTCUSDT bars and supplies causal regime information to optimization. Its learned weights are persisted in learning.sqlite3. The trading engine has no external LLM, provider, NVIDIA NIM, prompt, or agent-decision dependency.
 
-AI and JEPA cannot override hard stop-loss or trailing-stop exits. No model can change the BTCUSDT-only instrument rule or create an order without a matching paper signal.
-On a fresh install, optimization starts the persisted native-agent refresh immediately and evaluates both long and short candidates without waiting. Those results are stored separately as provisional AI-pending previews; they are never treated as executable evidence or promoted until a causal, direction-matched AI decision is stored.
+JEPA cannot override hard stop-loss or trailing-stop exits. It may trigger a protective close when its completed-candle forecast confidently opposes an open position. No model can change the BTCUSDT-only instrument rule or create an entry without a matching paper signal.
 
 ## Build and run
 

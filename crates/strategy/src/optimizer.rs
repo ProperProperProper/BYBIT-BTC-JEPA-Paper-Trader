@@ -423,12 +423,12 @@ pub fn evaluate_promotion_gate(
 }
 
 /// Generates candidate parameter sets biased by JEPA's latent regime (`direction`, `regime_surprise`,
-/// `surprise_p90`, `confidence`) and seeded by persisted AI (NIM+JEPA) proposals plus local perturbations.
+/// `surprise_p90`, `confidence`) and seeded by persisted profitable local parameters plus local perturbations.
 pub fn generate_jepa_informed_candidates(
     count: usize,
     base: &StrategyParams,
     jepa: Option<&JepaForecast>,
-    ai_seeds: &[StrategyParams],
+    local_seeds: &[StrategyParams],
 ) -> Vec<StrategyParams> {
     let mut rng = rand::rng();
     let mut out = Vec::with_capacity(count);
@@ -442,7 +442,7 @@ pub fn generate_jepa_informed_candidates(
     // each direction independently, then fill any remaining quota randomly.
     for direction in [TradeDirection::Long, TradeDirection::Short] {
         let target = if matches!(direction, TradeDirection::Long) { target_long } else { target_short };
-        for seed in ai_seeds.iter().filter(|seed| seed.direction == direction).take(target) {
+        for seed in local_seeds.iter().filter(|seed| seed.direction == direction).take(target) {
             let key = serde_json::to_string(seed).unwrap_or_default();
             if seen.insert(key) {
                 out.push(seed.clone());
@@ -469,9 +469,9 @@ pub fn generate_jepa_informed_candidates(
         [ExitMode::AnyGridCrossDown, ExitMode::TopBreakdown, ExitMode::BottomBreakdown, ExitMode::LowerHalfBreakdown];
 
     while out.len() < count {
-        let use_ai_anchor = !ai_seeds.is_empty() && rng.random_bool(0.45);
-        let grid_lookback = if use_ai_anchor {
-            let anchor = &ai_seeds[rng.random_range(0..ai_seeds.len())];
+        let use_local_anchor = !local_seeds.is_empty() && rng.random_bool(0.45);
+        let grid_lookback = if use_local_anchor {
+            let anchor = &local_seeds[rng.random_range(0..local_seeds.len())];
             let offset: i32 = rng.random_range(-20..=20);
             (anchor.grid_lookback as i32 + offset).clamp(5, 120) as usize
         } else if rng.random_bool(0.20) {
@@ -549,8 +549,8 @@ pub fn generate_jepa_informed_candidates(
 }
 
 /// Generates and ranks candidate parameter sets by running causal JEPA-filtered backtests
-/// over real `bars_1m` history for the target `interval`, incorporating cached NVIDIA NIM + JEPA
-/// parameter seeds if `data_dir` is provided.
+/// over real `bars_1m` history for the target `interval`, using only local JEPA
+/// regime information and persisted profitable strategy parameters.
 pub fn generate_ranked_proposals(
     symbol: &str,
     bars_1m: &[Bar],
@@ -601,12 +601,13 @@ pub fn generate_ranked_proposals_with_history(
         (Some(dir), true) => crate::jepa::evaluate_jepa_with_dir(train_slice, Some(dir), symbol),
         _ => crate::jepa::evaluate_jepa(train_slice),
     };
-    let ai_seeds = data_dir
-        .map(|d| crate::trading_agents::load_cached_ai_param_seeds(d, symbol, tr_data::TESTING_WINDOW_SECONDS))
-        .unwrap_or_default();
-
     // `count` is the exact randomized evaluation budget requested by the caller.
-    let pool = generate_jepa_informed_candidates(count.max(32), base, jepa.as_ref(), &ai_seeds);
+    let local_seeds = data_dir
+        .map(|d| {
+            crate::storage::load_profitable_params(d, symbol, 512).into_iter().map(|s| s.params).collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let pool = generate_jepa_informed_candidates(count.max(32), base, jepa.as_ref(), &local_seeds);
     if eval_bars.len() < 10 {
         return pool.into_iter().take(count).collect();
     }
@@ -617,17 +618,7 @@ pub fn generate_ranked_proposals_with_history(
                 &eval_bars,
                 matches!(cand.direction, TradeDirection::Short),
             );
-            let ai_mask = data_dir
-                .map(|dir| {
-                    crate::trading_agents::causal_ai_mask(
-                        dir,
-                        symbol,
-                        &eval_bars,
-                        matches!(cand.direction, TradeDirection::Short),
-                        3600,
-                    )
-                })
-                .unwrap_or_default();
+            let ai_mask = vec![true; eval_bars.len()];
             let res = if !fold_bounds.is_empty() {
                 let mut running_cap = DEFAULT_TESTING_BALANCE;
                 let mut folds = Vec::with_capacity(fold_bounds.len());

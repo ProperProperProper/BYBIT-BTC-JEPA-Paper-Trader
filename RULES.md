@@ -22,7 +22,7 @@
 - Never open a new position while any position is already open (or pending fill).
 
 ## 5. Execution Hard Rule (Paper Authority With Explicit Live Mirror)
-- **Paper Signal Is the Sole Decision Source:** The local paper engine is the only execution authority. Entries/exits must pass all existing JEPA, AI, risk, one-position, sizing, and isolated-9x simulation gates.
+- **Paper Signal Is the Sole Decision Source:** The local paper engine is the only execution authority. Entries/exits must pass the core strategy, local JEPA, risk, one-position, sizing, and isolated-9x simulation rules.
 - **Explicit authorization granted:** Approved paper signals may mirror to Bybit live orders. No code, environment variable, UI action, or restart may create an independent live trading decision.
 - **Fail Closed:** Live mirroring must be rejected before an authenticated order request is constructed or sent when credentials, BTCUSDT position reconciliation, BBO freshness, or order-fill confirmation is unavailable. Keep paper state authoritative.
 - **No Duplicate Exposure:** Reconcile the one-position limit and use `reduceOnly` for exits. Live mirroring remains disabled when credentials are unavailable.
@@ -49,18 +49,18 @@
 - **Full `4m..14m` Interval Sweep:** Backtesting, optimization, and paper execution must use every minute interval from `4m` through `14m` only. The persisted 1m feed remains the source for local aggregation.
 - **Local Bybit Candle Cache:** Fetch real `BTCUSDT` Perpetual `1m` candles from Bybit (`GET /v5/market/kline`) for the trailing 24 hours and **store them locally** in `bars.sqlite3` so all `4m..14m` strategy aggregation, backtesting, and optimization run against locally persisted Bybit data.
 
-## 9. JEPA & AI Final Decision Hard Rule (Always On Across All Modes)
-- **Always Active & Working:** Self-supervised **JEPA** (`jepa.rs`) and the **AI multi-agent final decision** (`trading_agents.rs`) must always be enabled, wired, and verified across:
+## 9. Local JEPA Hard Rule (Always On Across All Modes)
+- **Always Active & Working:** Self-supervised **JEPA** (`jepa.rs`) must be enabled, wired, and verified across:
   1. **Live Paper Trading**
   2. **Live Bybit Account** (when live execution is enabled)
-  3. **Backtesting & Optimization** (causal JEPA mask + AI parameter seeds)
-- **No Bypass:** Never disable, mock, or stub out JEPA or AI decision gating in any of these paths.
+  3. **Backtesting & Optimization** (causal JEPA mask + local profitable-parameter seeds)
+- **No Bypass:** Never disable, mock, or stub out JEPA in these paths.
 
 ### 9.2 Paper-Execution Exception (Explicit Operator Rule)
-- **No JEPA/AI Entry Gate in Paper:** Local BTCUSDT paper entries and long/short reversals must not be blocked, delayed, or converted to HOLD by JEPA forecasts or AI directional advice.
+- **No JEPA Entry Gate in Paper:** Local BTCUSDT paper entries and long/short reversals must not be blocked, delayed, or converted to HOLD by JEPA forecasts. The core technical signal remains the entry authority.
 - **Paper Decision Source:** Paper entries and reversals use the unified technical strategy signal, risk controls, sizing, one-position rule, fresh Bybit market data, and confirmed close-before-reverse execution path.
-- **Research Only:** JEPA forecasts, AI decisions, masks, seeds, and learning records remain persisted for analysis and optimization telemetry, but they are not paper execution gates.
-- **Hard Risk Exits Unchanged:** Stop-loss and trailing-stop exits remain mandatory and cannot be overridden.
+- **Protective JEPA Exits:** A completed-candle JEPA forecast may close an open position when it confidently opposes that position; it cannot create an entry.
+- **Hard Risk Exits Unchanged:** Stop-loss, take-profit, profit-lock, and trailing-stop exits remain mandatory and cannot be overridden.
 
 ## 9.1 Continuous Operation & Adaptive Interval Rule
 - **24x7 Operation:** The paper-trading bot runs continuously across the 24-hour crypto market, with reconnect and restart recovery.
@@ -98,7 +98,7 @@
 ## 16. Capital & Position Rules
 - **Minimum Order Cash Gate:** Cancel/skip any new `BUY` order if available wallet balance is `<= $5.00 USD` (`MIN_ORDER_CASH_USD = 5.0`).
 - **Open Position Protection:** An open position is always monitored for exit and never dropped or overwritten by optimization/promotion cycles.
-- **Hard Risk Exits:** `STOP_LOSS` and `TRAILING_STOP` execute immediately and are never overridden by JEPA or AI.
+- **Hard Risk Exits:** `STOP_LOSS`, `TAKE_PROFIT`, `PROFIT_LOCK`, and `TRAILING_STOP` execute immediately and are never overridden by JEPA.
 
 ## 17. Strategy, Volume & JEPA Entry Gates
 - **Backtest / Live Parity:** Signal generation, volume gates, and JEPA causal filtering must match between walk-forward backtesting and live execution.
@@ -107,7 +107,7 @@
   - Require `volume > 0.0` and `volume >= min_rel_volume * avg_vol`, where `min_rel_volume` (`0.15x–2.00x`) is optimized per backtest sweep to filter out dead/low-volume chop.
 - **JEPA Gate (`jepa.rs` / `bot.rs`):**
   - Require direction-matched, non-collapsed JEPA (`BULLISH` for longs, `BEARISH` for shorts; confidence `>= 0.50`). Neutral, opposite, and collapsed forecasts block new entries.
-- **AI Gate:** Require direction-matched AI stance (`BUY` for longs, `SELL` for shorts). Soft exits may extend with trailing protection only when JEPA/AI support the current position direction; hard stop-loss and trailing-stop exits are never deferred.
+- **Local JEPA Exit Input:** JEPA may provide a completed-candle protective exit against an open position; it cannot create or veto a core-strategy entry, and hard exits are never deferred.
 
 ## 18. Logging & Quiet Execution
 - Persist plain-text `tracing` logs to `trader.log` in the app's data directory (in addition to `stderr`).
