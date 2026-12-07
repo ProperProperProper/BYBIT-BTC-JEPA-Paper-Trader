@@ -271,12 +271,10 @@ impl CryptoProvider {
         Ok(crate::clip(out, None, limit))
     }
 
-    /// Crypto headlines from CoinDesk, narrowed to the asset when it is mentioned.
+    /// Internet news is intentionally disabled for the trading terminal.
     pub async fn news(&self, sec: &Security) -> Result<Vec<crate::NewsItem>> {
-        let items = crate::rss::parse_rss(&self.get(crate::rss::COINDESK, &[]).await?, "CoinDesk")?;
-        let base = sec.ticker.trim_end_matches("USD").trim_end_matches("USDT");
-        let name = sec.name().unwrap_or(base).split(['/', ' ']).next().unwrap_or(base).to_string();
-        Ok(crate::rss::filter_relevant(items, &[base, &name]))
+        let _ = sec;
+        Ok(Vec::new())
     }
 
     /// Order book snapshot: Binance first, Coinbase as fallback.

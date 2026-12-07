@@ -32,7 +32,6 @@ pub mod paper;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod qfex;
 pub mod remote;
-pub mod rss;
 pub mod rt;
 pub mod sample;
 pub mod web;

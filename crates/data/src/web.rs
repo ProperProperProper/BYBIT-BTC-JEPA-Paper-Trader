@@ -2,7 +2,7 @@
 //!
 //! A page can only read sources that allow cross-origin requests. Binance and Coinbase do,
 //! so crypto is live: REST history, quotes and order books, and websocket bars. Legacy,
-//! Treasury.gov, Alpaca and CoinDesk do not, so every other asset class comes from the
+//! Treasury.gov and Alpaca do not, so every other asset class comes from the
 //! sample generator and there are no headlines or network search. HIP-3 perps come only from
 //! the Terminal server, so here they have no data at all.
 //!
