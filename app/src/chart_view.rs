@@ -1525,7 +1525,7 @@ impl ChartState {
 
         // Render the exact persisted trades used by BT Params. This keeps
         // chart markers correlated with the displayed result, including its
-        // 24-hour candle population and walk-forward/OOS boundaries.
+        // 12-hour scored candle population plus real warmup and walk-forward/OOS boundaries.
         self.strategy_markers = tr_strategy::trades_to_markers(&promoted_result.trades);
         self.backtest_markers_loaded = true;
     }

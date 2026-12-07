@@ -117,7 +117,7 @@ impl BarCache {
             .flatten()
     }
 
-    /// Returns the total number of stored bars for `symbol` and `tf`, used to check the 24-hour backfill threshold.
+    /// Returns the total number of stored bars for `symbol` and `tf`, used to check the 12-hour-plus-warmup backfill threshold.
     pub fn bar_count(&self, symbol: &str, tf: Timeframe) -> usize {
         self.conn
             .query_row("SELECT COUNT(*) FROM bars WHERE symbol = ?1 AND tf = ?2", params![symbol, tf.label()], |r| {
