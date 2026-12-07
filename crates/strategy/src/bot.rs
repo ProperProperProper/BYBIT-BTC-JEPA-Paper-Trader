@@ -259,6 +259,10 @@ pub struct PaperTradingBot {
     last_saved_1m_sig: HashMap<String, (i64, u64, u64, u64, u64, u64)>,
     /// In-memory throttle so persistent JEPA training runs once per new closed candle.
     last_jepa_bar_ts: HashMap<String, i64>,
+    /// Latest JEPA forecast for each symbol. The forecast is refreshed only when
+    /// a new completed strategy candle arrives, then remains available for the
+    /// intrabar exit path between candles.
+    last_jepa_forecast: HashMap<String, crate::jepa::JepaForecast>,
     optimization_runtime: Arc<OptimizationRuntime>,
     last_seen_optimization: u64,
     /// Unix timestamp (seconds) when the last backtest/optimization completed (re-runs every 60 min after completion).
@@ -317,6 +321,7 @@ impl PaperTradingBot {
             candle_history: HashMap::new(),
             last_saved_1m_sig: HashMap::new(),
             last_jepa_bar_ts: HashMap::new(),
+            last_jepa_forecast: HashMap::new(),
             optimization_runtime: Arc::new(OptimizationRuntime::default()),
             last_seen_optimization: 0,
             last_backtest_completed_ts: None,
@@ -701,9 +706,8 @@ impl PaperTradingBot {
         }
 
         let norm_iv = normalize_strategy_interval(interval);
-        let short_params = load_symbol_strategy(&self.config_root, &qfex_sym)
-            .ok()
-            .and_then(|config| config.short_params);
+        let short_params =
+            load_symbol_strategy(&self.config_root, &qfex_sym).ok().and_then(|config| config.short_params);
         let config = SymbolPaperConfig {
             symbol: qfex_sym.clone(),
             interval: norm_iv,
@@ -1993,7 +1997,10 @@ impl PaperTradingBot {
             {
                 // Train incrementally from the completed, persisted BTC
                 // sequence even when no entry or exit signal is present.
-                let _ = crate::jepa::evaluate_jepa_with_dir(signal_bars, Some(&self.config_root), &sym);
+                if let Some(forecast) = crate::jepa::evaluate_jepa_with_dir(signal_bars, Some(&self.config_root), &sym)
+                {
+                    self.last_jepa_forecast.insert(sym.clone(), forecast);
+                }
                 self.last_jepa_bar_ts.insert(sym.clone(), last_closed.ts);
             }
             // Both directions are evaluated on the same completed candles. The
@@ -2028,10 +2035,17 @@ impl PaperTradingBot {
                 pos.trailing_stop_price = risk_tracker.trailing_stop_price();
 
                 let mut exit_reason = None;
+                let mut executable_exit_price = None;
 
                 // Check intrabar risk exits (take profit, stop loss, trailing stop)
                 if let Some(r) = risk_tracker.evaluate_intrabar_exit(current_price) {
                     exit_reason = Some(r);
+                    // Preserve the first trigger price. The live quote may have
+                    // moved substantially by the time this loop submits the
+                    // close; using the later quote would make live results
+                    // disagree with the backtester and can reverse the intended
+                    // direction of a fast take-profit exit.
+                    executable_exit_price = Some(risk_tracker.executable_exit_price(r, current_price));
                 }
                 // Persist the ratchet after evaluating this quote. The live
                 // loop recreates the tracker on every tick, so both long and
@@ -2051,14 +2065,27 @@ impl PaperTradingBot {
                     SignalDecision::Short => latest_short_signal.map(|signal| signal.bar_time).unwrap_or(0),
                     SignalDecision::None => 0,
                 };
-                let reversal_already_acted = reversal_bar_time > 0
-                    && self.last_traded_bar_time.get(&sym) == Some(&reversal_bar_time);
+                let reversal_already_acted =
+                    reversal_bar_time > 0 && self.last_traded_bar_time.get(&sym) == Some(&reversal_bar_time);
                 if exit_reason.is_none()
                     && !reversal_already_acted
                     && ((short && reversal_decision == SignalDecision::Long)
                         || (!short && reversal_decision == SignalDecision::Short))
                 {
-                    exit_reason = Some(if short { "DIRECTION_REVERSAL_TO_LONG" } else { "DIRECTION_REVERSAL_TO_SHORT" });
+                    exit_reason =
+                        Some(if short { "DIRECTION_REVERSAL_TO_LONG" } else { "DIRECTION_REVERSAL_TO_SHORT" });
+                }
+
+                // JEPA is an exit input only. It cannot create entries or
+                // override the core strategy's entry decision, but a
+                // sufficiently confident completed-candle forecast against an
+                // open position closes that position promptly.
+                if exit_reason.is_none()
+                    && let Some(forecast) = self.last_jepa_forecast.get(&sym)
+                    && forecast.confidence >= 0.50
+                    && ((short && forecast.direction == "BULLISH") || (!short && forecast.direction == "BEARISH"))
+                {
+                    exit_reason = Some(if short { "JEPA_BULLISH_EXIT" } else { "JEPA_BEARISH_EXIT" });
                 }
 
                 // Check candle open cross downward
@@ -2070,9 +2097,21 @@ impl PaperTradingBot {
                 }
 
                 if let Some(reason) = exit_reason {
-                    let exit_price =
-                        if short { current_price * (1.0 + 0.0002) } else { current_price * (1.0 - 0.0002) };
-                    let emergency = reason == "STOP_LOSS" || reason == "TRAILING_STOP";
+                    let exit_price = executable_exit_price.unwrap_or({
+                        if short { current_price * (1.0 + 0.0002) } else { current_price * (1.0 - 0.0002) }
+                    });
+                    // Risk and JEPA exits are protective decisions and must not
+                    // remain stranded behind a PostOnly order. Reversals and
+                    // grid exits retain the maker path.
+                    let emergency = matches!(
+                        reason,
+                        "STOP_LOSS"
+                            | "TAKE_PROFIT"
+                            | "PROFIT_LOCK"
+                            | "TRAILING_STOP"
+                            | "JEPA_BULLISH_EXIT"
+                            | "JEPA_BEARISH_EXIT"
+                    );
                     if let Err(error) =
                         self.mirror_live_order(short, pos.qty, exit_price, true, emergency, "EXIT").await
                     {
@@ -2204,7 +2243,9 @@ impl PaperTradingBot {
                                 self.paper_balance = live_bal;
                                 self.live_bybit_balance = Some(live_bal);
                             }
-                            Err(error) => tracing::warn!(%error, symbol = %sym, "failed to sync live Bybit wallet balance; using persisted paper_balance"),
+                            Err(error) => {
+                                tracing::warn!(%error, symbol = %sym, "failed to sync live Bybit wallet balance; using persisted paper_balance")
+                            }
                         }
                     }
                     const MIN_ORDER_CASH_USD: f64 = 5.0;
