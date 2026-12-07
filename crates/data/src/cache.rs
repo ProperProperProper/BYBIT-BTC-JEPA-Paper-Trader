@@ -12,12 +12,13 @@ pub struct BarCache {
 }
 
 /// The only market-data cache accepted by the Bybit BTC bot: real BTCUSDT linear 1m bars
-/// within the rolling 24-hour testing window. The database is authoritative; callers should not
+/// within the rolling 12-hour testing window plus real indicator warmup. The database is authoritative; callers should not
 /// make a strategy decision until this succeeds.
 #[cfg(not(target_arch = "wasm32"))]
 impl BarCache {
     pub fn store_bybit_btc_1m(&mut self, bars: &[Bar]) -> Result<()> {
-        let cutoff = chrono::Utc::now().timestamp() - crate::TESTING_WINDOW_SECONDS;
+        let cutoff =
+            chrono::Utc::now().timestamp() - crate::TESTING_WINDOW_SECONDS - crate::WARMUP_ONE_MINUTE_BARS as i64 * 60;
         let valid: Vec<Bar> = bars
             .iter()
             .copied()
@@ -27,7 +28,7 @@ impl BarCache {
             tracing::warn!(
                 received = bars.len(),
                 accepted = valid.len(),
-                "discarded Bybit bars outside the 24-hour BTCUSDT testing window"
+                "discarded Bybit bars outside the 12-hour BTCUSDT testing window plus warmup"
             );
         }
         self.store("BTCUSDT", Timeframe::M1, &valid)

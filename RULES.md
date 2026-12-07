@@ -23,7 +23,8 @@
 
 ## 5. Execution Hard Rule (Paper Authority With Explicit Live Mirror)
 - **Paper Signal Is the Sole Decision Source:** The local paper engine is the only execution authority. Entries/exits must pass the core strategy, local JEPA, risk, one-position, sizing, and isolated-9x simulation rules.
-- **Explicit authorization granted:** Approved paper signals may mirror to Bybit live orders. No code, environment variable, UI action, or restart may create an independent live trading decision.
+- **Explicit authorization policy:** Only a separately authorized live-mode change may mirror an approved paper signal to Bybit. No code, environment variable, UI action, or restart may create an independent live trading decision.
+- **Current mode:** Live mirroring is hard-disabled; the application must place paper orders only until the project owner explicitly authorizes a separate live-mode change.
 - **Fail Closed:** Live mirroring must be rejected before an authenticated order request is constructed or sent when credentials, BTCUSDT position reconciliation, BBO freshness, or order-fill confirmation is unavailable. Keep paper state authoritative.
 - **No Duplicate Exposure:** Reconcile the one-position limit and use `reduceOnly` for exits. Live mirroring remains disabled when credentials are unavailable.
 
@@ -33,7 +34,7 @@
 
 ### 6.1 WebSocket-First Market Data
 - **WebSockets Wherever Possible:** Use Bybit WebSockets for live klines, BBO/order-book updates, trades, and funding updates wherever the feed is available.
-- **REST Is Recovery/Backfill:** Use REST for initial 24-hour historical backfill, snapshots, metadata, reconnect recovery, and authenticated read-only account data only.
+- **REST Is Recovery/Backfill:** Use REST for initial 12-hour historical backfill plus real indicator warmup candles, snapshots, metadata, reconnect recovery, and authenticated read-only account data only.
 - **Feed Integrity:** WebSocket consumers must implement heartbeat handling, reconnect/backoff, stale-feed detection, and sequence/snapshot recovery where applicable. Stale or incomplete data must not drive entries.
 
 ### 6.2 Persistent-Data Hard Rule
@@ -42,12 +43,12 @@
 - **Write Before Decision:** WebSocket events must be persisted before they are eligible to drive strategy decisions or paper fills. On restart, state must be restored from SQLite; missing or corrupt state must fail closed.
 
 ## 7. Backtest & Optimization Window Hard Rule (Past 48 Hours Only)
-- **24-Hour Rolling Window:** Backtesting and optimization must **only** use real `BTCUSDT` market data from the **past 24 hours** (`now_ts - 24 * 3_600` / trailing `1,440` `1m` bars).
-- **No Older History in Optimization:** Never include candles older than 24 hours in parameter sweeps, walk-forward folds, or promotion scoring.
+- **12-Hour Rolling Window:** Backtesting and optimization must score only real `BTCUSDT` market data from the **past 12 hours** (`now_ts - 12 * 3_600` / trailing `720` `1m` bars), preceded only by real warmup candles required by indicators and JEPA.
+- **No Older History in Optimization:** Never score candles older than 12 hours in parameter sweeps, walk-forward folds, or promotion scoring; warmup candles may initialize state but cannot create trades or count toward results.
 
 ## 8. Interval & Local Candle Storage Hard Rule (`4m` to `14m` from Bybit)
 - **Full `4m..14m` Interval Sweep:** Backtesting, optimization, and paper execution must use every minute interval from `4m` through `14m` only. The persisted 1m feed remains the source for local aggregation.
-- **Local Bybit Candle Cache:** Fetch real `BTCUSDT` Perpetual `1m` candles from Bybit (`GET /v5/market/kline`) for the trailing 24 hours and **store them locally** in `bars.sqlite3` so all `4m..14m` strategy aggregation, backtesting, and optimization run against locally persisted Bybit data.
+- **Local Bybit Candle Cache:** Fetch real `BTCUSDT` Perpetual `1m` candles from Bybit (`GET /v5/market/kline`) for the trailing 12 hours plus indicator warmup and **store them locally** in `bars.sqlite3` so all `4m..14m` strategy aggregation, backtesting, and optimization run against locally persisted Bybit data.
 
 ## 9. Local JEPA Hard Rule (Always On Across All Modes)
 - **Always Active & Working:** Self-supervised **JEPA** (`jepa.rs`) must be enabled, wired, and verified across:
@@ -63,9 +64,9 @@
 - **Hard Risk Exits Unchanged:** Stop-loss, take-profit, profit-lock, and trailing-stop exits remain mandatory and cannot be overridden.
 
 ## 9.1 Continuous Operation & Adaptive Interval Rule
-- **24x7 Operation:** The paper-trading bot runs continuously across the 24-hour crypto market, with reconnect and restart recovery.
+- **24x7 Operation:** The paper-trading bot runs continuously across the crypto market, with reconnect and restart recovery.
 - **Best-Interval Selection:** The active interval must be selected from the configured `4m..=14m` sweep using the combined evidence of the backtester, optimizer, and JEPA. The selected interval and its evidence must be persisted in SQLite.
-- **Safe Promotion:** Re-evaluate the best interval on the rolling 24-hour window, but do not replace an active strategy while a position is open. A failed or incomplete evaluation leaves the last persisted valid interval active.
+- **Safe Promotion:** Re-evaluate the best interval on the rolling 12-hour scored window plus warmup, but do not replace an active strategy while a position is open. A failed or incomplete evaluation leaves the last persisted valid interval active.
 
 ## 10. Clean-Slate Hard Rule (Purge Legacy QFEX Params & DB Data)
 - **Zero Legacy QFEX Carryover:** Remove all legacy QFEX symbols, US-equity watchlists, `strategies/` files, `profitable_strategy_params`, `bars.sqlite3` equity bars, `jepa_weights.json`, `agent_memory.json`, `trading_system.json`, and `paper_trader_state.json` data from QFEX.

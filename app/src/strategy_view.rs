@@ -713,8 +713,13 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             for trade in state.bot.trade_history.iter().rev().take(10) {
                 ui.horizontal(|ui| {
                     let ret_color = if trade.net_pnl >= 0.0 { up() } else { down() };
+                    let direction = trade
+                        .strategy_snapshot
+                        .as_ref()
+                        .map(|snapshot| if matches!(snapshot.params.direction, tr_strategy::TradeDirection::Short) { "SHORT" } else { "LONG" })
+                        .unwrap_or("UNKNOWN");
                     ui.label(RichText::new(&trade.exit_time).font(mono(10.5)).color(muted()));
-                    ui.label(RichText::new(&trade.reason).font(mono(10.5)).color(amber()));
+                    ui.label(RichText::new(format!("{direction} · {}", trade.reason)).font(mono(10.5)).color(amber()));
                     ui.label(RichText::new(format!("Qty: {:.3} @ ${:.2} -> ${:.2}", trade.qty, trade.entry_price, trade.exit_price)).font(mono(10.5)));
                     ui.label(RichText::new(format!("PnL: ${:+.2} ({:+.2}%)", trade.net_pnl, trade.return_pct)).font(mono(10.5)).color(ret_color));
                 });

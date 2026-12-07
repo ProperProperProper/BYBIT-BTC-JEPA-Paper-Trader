@@ -1563,9 +1563,9 @@ impl ChartState {
                 (true, true) => theme::amber(),  // short exit / cover
             };
             let (y, col, letter) = if m.is_buy {
-                (rect.top() + s.y_of(bar.low) as f32 + off, marker_col, "B")
+                (rect.top() + s.y_of(bar.low) as f32 + off, marker_col, if is_exit { "C" } else { "L" })
             } else {
-                (rect.top() + s.y_of(bar.high) as f32 - off, marker_col, "S")
+                (rect.top() + s.y_of(bar.high) as f32 - off, marker_col, if is_exit { "X" } else { "S" })
             };
 
             let c = Pos2::new(x, y);
@@ -1577,7 +1577,7 @@ impl ChartState {
             // pnl_pct presence rather than buy/sell side because short entries
             // are sells and short exits are buys.
             if !is_exit {
-                let text_label = format!("${:.2}", m.price);
+                let text_label = format!("{} ${:.2}", if m.is_buy { "LONG ENTRY" } else { "SHORT ENTRY" }, m.price);
                 let galley = ui.painter().layout_no_wrap(text_label, mono(10.0), Color32::WHITE);
                 let badge_center = Pos2::new(x, y + full_r + 3.0 + galley.size().y * 0.5);
                 let badge_rect = Rect::from_center_size(badge_center, galley.size() + vec2(8.0, 4.0));

@@ -30,7 +30,7 @@ pub fn trades_to_markers(trades: &[Trade]) -> Vec<StrategyMarker> {
                 ts: entry_ts,
                 price: t.entry_price,
                 is_buy: !short,
-                label: format!("{} @ ${:.2}", if short { "SHORT" } else { "BUY" }, t.entry_price),
+                label: format!("{} ENTRY @ ${:.2}", if short { "SHORT" } else { "LONG" }, t.entry_price),
                 pnl_pct: None,
             });
         }
@@ -39,7 +39,12 @@ pub fn trades_to_markers(trades: &[Trade]) -> Vec<StrategyMarker> {
                 ts: exit_ts,
                 price: t.exit_price,
                 is_buy: short,
-                label: format!("{}{} @ ${:.2}", if short { "COVER " } else { "" }, t.reason, t.exit_price),
+                label: format!(
+                    "{} {} @ ${:.2}",
+                    if short { "SHORT COVER" } else { "LONG EXIT" },
+                    t.reason,
+                    t.exit_price
+                ),
                 pnl_pct: Some(t.return_pct),
             });
         }

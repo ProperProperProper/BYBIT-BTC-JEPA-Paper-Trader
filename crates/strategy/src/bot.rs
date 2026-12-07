@@ -834,9 +834,9 @@ impl PaperTradingBot {
         )
     }
 
-    fn compute_wf_bounds_ts(eval_bars: &[Bar]) -> Vec<Option<i64>> {
+    fn compute_wf_bounds_ts(eval_bars: &[Bar], score_start_ts: Option<i64>) -> Vec<Option<i64>> {
         let fold_fractions = [30usize, 44, 58, 72, 86, 100];
-        if eval_bars.len() >= 75 {
+        let raw = if eval_bars.len() >= 75 {
             let idxs: Vec<usize> = fold_fractions.iter().map(|&pct| (eval_bars.len() * pct) / 100).collect();
             idxs.into_iter()
                 .enumerate()
@@ -847,7 +847,16 @@ impl PaperTradingBot {
             vec![Some(eval_bars[split].ts), None]
         } else {
             Vec::new()
+        };
+        let Some(score_start_ts) = score_start_ts else { return raw };
+        if eval_bars.last().is_none_or(|bar| bar.ts < score_start_ts) {
+            return Vec::new();
         }
+        let mut bounded = vec![Some(score_start_ts)];
+        bounded.extend(raw.into_iter().flatten().filter(|ts| *ts > score_start_ts).map(Some));
+        bounded.push(None);
+        bounded.dedup();
+        bounded
     }
 
     /// Runs autonomous parameter optimization across the configured aggregate intervals.
@@ -868,18 +877,18 @@ impl PaperTradingBot {
         _legacy_bars_1h: Option<&[Bar]>,
         candidate_count: usize,
     ) -> Result<(StrategyParams, BacktestResult)> {
-        // RULES.md: optimization may use only the trailing 24 hours of persisted
-        // BTCUSDT 1m data. Keep this boundary here as a second line of defence
-        // for UI/manual callers as well as the unattended scheduler.
-        const MAX_OPTIMIZATION_BARS: usize = tr_data::TESTING_WINDOW_ONE_MINUTE_BARS;
+        // Hard rule: use the real trailing 12-hour BTCUSDT window plus only
+        // preceding real candles needed to warm indicators and JEPA.
+        const MAX_OPTIMIZATION_BARS: usize = tr_data::REQUIRED_ONE_MINUTE_BARS;
         let bars = if bars.len() > MAX_OPTIMIZATION_BARS { &bars[bars.len() - MAX_OPTIMIZATION_BARS..] } else { bars };
         let capital = self.total_super_balance.max(DEFAULT_TESTING_BALANCE);
+        let score_start_ts = chrono::Utc::now().timestamp() - tr_data::TESTING_WINDOW_SECONDS;
         let mut best_interval = normalize_strategy_interval(self.active_interval);
         let mut best_params = self.active_params.clone();
 
         let initial_bars = resolve_interval_bars(bars, None, best_interval);
         let baseline_eval_bars = if initial_bars.len() < 10 { bars } else { &initial_bars };
-        let baseline_wf_bounds = Self::compute_wf_bounds_ts(baseline_eval_bars);
+        let baseline_wf_bounds = Self::compute_wf_bounds_ts(baseline_eval_bars, Some(score_start_ts));
         let initial_cutoff_ts = baseline_wf_bounds.first().copied().flatten();
         let baseline_mask = crate::jepa::evaluate_jepa_causal_mask_for_direction(
             baseline_eval_bars,
@@ -934,7 +943,7 @@ impl PaperTradingBot {
                 continue;
             }
             any_interval_evaluated = true;
-            let iv_wf_bounds = Self::compute_wf_bounds_ts(&eval_bars);
+            let iv_wf_bounds = Self::compute_wf_bounds_ts(&eval_bars, Some(score_start_ts));
             let eval_long_jepa_mask = crate::jepa::evaluate_jepa_causal_mask_for_direction(&eval_bars, false);
             let eval_short_jepa_mask = crate::jepa::evaluate_jepa_causal_mask_for_direction(&eval_bars, true);
             let eval_long_ai_mask = vec![true; eval_bars.len()];
@@ -1174,7 +1183,7 @@ impl PaperTradingBot {
                     &[],
                     &[],
                     &[],
-                    None,
+                    Some(score_start_ts),
                     None,
                 );
                 let _ = crate::storage::save_interval_evidence(&self.config_root, symbol, &combined);
@@ -1213,7 +1222,7 @@ impl PaperTradingBot {
                     &[],
                     &[],
                     &[],
-                    None,
+                    Some(score_start_ts),
                     None,
                 );
                 if is_promotion_eligible(&combined) {
@@ -1496,7 +1505,7 @@ impl PaperTradingBot {
             let latest_ts = cache_opt.as_ref().and_then(|c| c.latest_bar_ts(&sym, Timeframe::M1));
             let earliest_ts = cache_opt.as_ref().and_then(|c| c.earliest_bar_ts(&sym, Timeframe::M1));
             let count = cache_opt.as_ref().map_or(0, |c| c.bar_count(&sym, Timeframe::M1));
-            let needs_backfill = count < tr_data::TESTING_WINDOW_ONE_MINUTE_BARS && earliest_ts.is_some();
+            let needs_backfill = count < tr_data::REQUIRED_ONE_MINUTE_BARS && earliest_ts.is_some();
             if !needs_backfill && latest_ts.is_some_and(|ts| now_ts - ts < 3600) {
                 continue;
             }
@@ -1508,14 +1517,14 @@ impl PaperTradingBot {
             return Ok(());
         };
 
-        if count < tr_data::TESTING_WINDOW_ONE_MINUTE_BARS {
+        if count < tr_data::REQUIRED_ONE_MINUTE_BARS {
             self.candle_ingestion_progress = format!(
                 "Backfilling {}/{} ({}, {}/{})",
                 idx + 1,
                 universe.len(),
                 sym,
                 count,
-                tr_data::TESTING_WINDOW_ONE_MINUTE_BARS
+                tr_data::REQUIRED_ONE_MINUTE_BARS
             );
             if sym == tr_data::BYBIT_SYMBOL
                 && let Ok(bars) = self.bybit.fetch_trailing_1m_candles().await
@@ -1631,7 +1640,7 @@ impl PaperTradingBot {
             {
                 bars_1m = db_bars;
             }
-            const MAX_OPTIMIZATION_BARS: usize = tr_data::TESTING_WINDOW_ONE_MINUTE_BARS;
+            const MAX_OPTIMIZATION_BARS: usize = tr_data::REQUIRED_ONE_MINUTE_BARS;
             if bars_1m.len() > MAX_OPTIMIZATION_BARS {
                 let start = bars_1m.len() - MAX_OPTIMIZATION_BARS;
                 bars_1m = bars_1m[start..].to_vec();
@@ -2203,7 +2212,7 @@ impl PaperTradingBot {
                     self.trade_history.push(trade);
 
                     let alert = SignalAlert {
-                        id: format!("ALERT-SELL-{}-{}", sym, chrono::Utc::now().timestamp_millis()),
+                        id: format!("ALERT-CLOSE-{}-{}", sym, chrono::Utc::now().timestamp_millis()),
                         timestamp: chrono::Utc::now().timestamp(),
                         time_str: et_str.clone(),
                         symbol: sym.clone(),
@@ -2340,6 +2349,26 @@ impl PaperTradingBot {
                                 self.status_message = format!("LIVE ENTRY BLOCKED: {error}");
                                 tracing::error!(%error, symbol = %sym, "paper entry was not finalized because the live mirror failed");
                                 continue;
+                            }
+                            if tr_data::LIVE_MIRROR_ENABLED
+                                && self.bybit.has_read_credentials()
+                                && let Err(error) = self
+                                    .bybit
+                                    .set_live_protective_stops(
+                                        entry_price,
+                                        entry_params.stop_loss_pct,
+                                        entry_params.take_profit_pct,
+                                        !short,
+                                    )
+                                    .await
+                            {
+                                // The entry is already live, so preserve it in
+                                // durable paper state and keep the local risk
+                                // loop responsible for protection. Surface the
+                                // failure loudly rather than pretending the
+                                // exchange-side safety layer exists.
+                                self.status_message = format!("LIVE PROTECTION WARNING: {error}");
+                                tracing::error!(%error, symbol = %sym, "exchange-side protective stops could not be installed");
                             }
                             self.paper_balance = (self.paper_balance - (notional / leverage + fee)).max(0.0);
                             let new_pos = PaperPosition {

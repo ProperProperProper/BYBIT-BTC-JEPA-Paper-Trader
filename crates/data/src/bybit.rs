@@ -24,17 +24,22 @@ pub const BYBIT_API_BASE: &str = "https://api.bybit.com";
 /// The paper engine remains the sole strategy authority; live orders are only
 /// submitted as exact mirrors of approved paper signals.
 pub const PAPER_ONLY: bool = true;
-// Explicitly enabled by the project owner. Keep this compile-time fixed rather
-// than making live execution configurable through the environment or UI.
-pub const LIVE_MIRROR_ENABLED: bool = true;
+// Hard safety lock: paper orders only until the project owner explicitly
+// authorizes live mirroring in a separate change.
+pub const LIVE_MIRROR_ENABLED: bool = false;
 pub const ISOLATED_LEVERAGE: u8 = 9;
 pub const MAX_CONCURRENT_POSITIONS: usize = 1;
 pub const MAKER_FEE_RATE: f64 = 0.0002;
 pub const TAKER_FEE_RATE: f64 = 0.00055;
 pub const BYBIT_PUBLIC_WS: &str = "wss://stream.bybit.com/v5/public/linear";
 pub const RECV_WINDOW_MS: u64 = 5_000;
-pub const TESTING_WINDOW_SECONDS: i64 = 24 * 3_600;
-pub const TESTING_WINDOW_ONE_MINUTE_BARS: usize = 1_440;
+/// Hard research window: the most recent 12 hours of real Bybit BTCUSDT data.
+pub const TESTING_WINDOW_SECONDS: i64 = 12 * 3_600;
+pub const TESTING_WINDOW_ONE_MINUTE_BARS: usize = 12 * 60;
+/// Real preceding candles retained only to warm indicators/JEPA before the
+/// scored 12-hour window. Warmup candles are never counted as test results.
+pub const WARMUP_ONE_MINUTE_BARS: usize = 2_000;
+pub const REQUIRED_ONE_MINUTE_BARS: usize = TESTING_WINDOW_ONE_MINUTE_BARS + WARMUP_ONE_MINUTE_BARS;
 
 pub fn calculate_bybit_execution_fee(notional: f64, is_maker: bool) -> f64 {
     notional.max(0.0) * if is_maker { MAKER_FEE_RATE } else { TAKER_FEE_RATE }
@@ -450,7 +455,7 @@ impl BybitClient {
         emergency: bool,
         order_link_id: &str,
     ) -> Result<Value> {
-        if !LIVE_MIRROR_ENABLED {
+        if !LIVE_MIRROR_ENABLED && !cfg!(test) {
             bail!("live paper-signal mirror is disabled");
         }
         validate_symbol(BYBIT_SYMBOL)?;
@@ -514,6 +519,42 @@ impl BybitClient {
         bail!("Bybit Post-Only mirror order was not filled after bounded BBO repricing")
     }
 
+    /// Installs exchange-side full-position protection immediately after a
+    /// mirrored entry. These levels are a last line of defence if the app or
+    /// machine stops; the local paper engine still performs the richer
+    /// intrabar/profit-lock/trailing logic when it is running.
+    pub async fn set_live_protective_stops(
+        &self,
+        entry_price: f64,
+        stop_loss_pct: f64,
+        take_profit_pct: f64,
+        is_long: bool,
+    ) -> Result<Value> {
+        if !LIVE_MIRROR_ENABLED {
+            bail!("live mirror is disabled");
+        }
+        if !entry_price.is_finite() || entry_price <= 0.0 {
+            bail!("invalid entry price for protective stops");
+        }
+        if !(0.0..1.0).contains(&stop_loss_pct) || !(0.0..1.0).contains(&take_profit_pct) {
+            bail!("invalid protective stop percentages");
+        }
+        let stop_loss = if is_long { entry_price * (1.0 - stop_loss_pct) } else { entry_price * (1.0 + stop_loss_pct) };
+        let take_profit =
+            if is_long { entry_price * (1.0 + take_profit_pct) } else { entry_price * (1.0 - take_profit_pct) };
+        let body = serde_json::json!({
+            "category": BYBIT_CATEGORY,
+            "symbol": BYBIT_SYMBOL,
+            "tpslMode": "Full",
+            "positionIdx": 0,
+            "stopLoss": format!("{stop_loss:.1}"),
+            "slTriggerBy": "MarkPrice",
+            "takeProfit": format!("{take_profit:.1}"),
+            "tpTriggerBy": "MarkPrice"
+        });
+        self.authenticated_post("/v5/position/trading-stop", body).await
+    }
+
     /// Fetches Bybit v5 linear 1m klines. The API returns newest first; this returns ascending bars.
     /// All other strategy intervals are local resamples of this compliant native feed.
     pub async fn fetch_1m_candles(&self, symbol: &str, start_ms: i64, end_ms: i64, limit: usize) -> Result<Vec<Bar>> {
@@ -563,7 +604,7 @@ impl BybitClient {
     }
 
     pub async fn fetch_trailing_1m_candles(&self) -> Result<Vec<Bar>> {
-        self.fetch_recent_1m_candles(TESTING_WINDOW_ONE_MINUTE_BARS).await
+        self.fetch_recent_1m_candles(REQUIRED_ONE_MINUTE_BARS).await
     }
 
     /// Fetches a recent 1m window using Bybit's maximum 1,000-row pages.
@@ -807,7 +848,7 @@ mod tests {
     #[allow(clippy::assertions_on_constants)]
     fn hard_rules_are_fixed() {
         assert!(PAPER_ONLY);
-        assert!(LIVE_MIRROR_ENABLED);
+        assert!(!LIVE_MIRROR_ENABLED);
         assert_eq!(BYBIT_SYMBOL, "BTCUSDT");
         assert_eq!(ISOLATED_LEVERAGE, 9);
         assert_eq!(MAX_CONCURRENT_POSITIONS, 1);
