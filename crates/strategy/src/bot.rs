@@ -37,6 +37,39 @@ struct OptimizationRuntime {
     status: Mutex<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SignalDecision {
+    None,
+    Long,
+    Short,
+}
+
+/// Selects one directional decision for a completed candle. If both sides
+/// trigger on the same candle, the currently preferred direction is the
+/// deterministic tie-breaker; callers must execute this decision at most once
+/// for that candle.
+fn select_signal_decision(
+    prefer_short: bool,
+    long_signal: Option<&crate::model::StrategySignal>,
+    short_signal: Option<&crate::model::StrategySignal>,
+) -> SignalDecision {
+    select_signal_decision_from_flags(
+        prefer_short,
+        long_signal.is_some_and(|signal| signal.long_signal),
+        short_signal.is_some_and(|signal| signal.long_signal),
+    )
+}
+
+fn select_signal_decision_from_flags(prefer_short: bool, long: bool, short: bool) -> SignalDecision {
+    match (prefer_short, long, short) {
+        (true, _, true) => SignalDecision::Short,
+        (false, true, _) => SignalDecision::Long,
+        (true, true, false) => SignalDecision::Long,
+        (false, false, true) => SignalDecision::Short,
+        _ => SignalDecision::None,
+    }
+}
+
 fn best_in_sample_candidate(
     symbol: &str,
     interval: usize,
@@ -632,6 +665,7 @@ impl PaperTradingBot {
             interval: STRATEGY_INTERVALS[0],
             mode: "PAPER".to_string(),
             params: StrategyParams::default(),
+            short_params: None,
             run_id: format!("{}-INIT", normalized.replace('.', "-")),
             updated_at: chrono::Utc::now().to_rfc3339(),
         });
@@ -667,11 +701,15 @@ impl PaperTradingBot {
         }
 
         let norm_iv = normalize_strategy_interval(interval);
+        let short_params = load_symbol_strategy(&self.config_root, &qfex_sym)
+            .ok()
+            .and_then(|config| config.short_params);
         let config = SymbolPaperConfig {
             symbol: qfex_sym.clone(),
             interval: norm_iv,
             mode: "PAPER".to_string(),
             params: params.clone(),
+            short_params,
             run_id: format!("{}-SWEEP-{}", qfex_sym.replace('.', "-"), chrono::Utc::now().format("%Y%m%d-%H%M%S")),
             updated_at: chrono::Utc::now().to_rfc3339(),
         };
@@ -1580,6 +1618,7 @@ impl PaperTradingBot {
                                 interval: winner_interval,
                                 mode: "PAPER".to_string(),
                                 params: winner_long.clone(),
+                                short_params: Some(_winner_short),
                                 run_id: format!(
                                     "{}-SWEEP-{}",
                                     norm_sym.replace('.', "-"),
@@ -1678,6 +1717,7 @@ impl PaperTradingBot {
                         interval: res.interval,
                         mode: "PAPER".to_string(),
                         params: params.clone(),
+                        short_params: None,
                         run_id: format!(
                             "{}-PROMOTE-{}",
                             norm.replace('.', "-"),
@@ -1907,6 +1947,12 @@ impl PaperTradingBot {
                 .as_ref()
                 .map(|(_, long, short, _)| (long.clone(), short.clone()))
                 .or_else(|| crate::storage::load_unified_promoted_params(&self.config_root, &sym, strat_interval))
+                .or_else(|| {
+                    load_symbol_strategy(&self.config_root, &sym)
+                        .ok()
+                        .and_then(|config| config.short_params)
+                        .map(|short| (strat_params.clone(), short))
+                })
                 .unwrap_or_else(|| {
                     let mut long = strat_params.clone();
                     long.direction = crate::model::TradeDirection::Long;
@@ -1999,12 +2045,20 @@ impl PaperTradingBot {
                 // is allowed to run only after this position has been removed;
                 // when live mirroring is enabled, mirror_live_order returns
                 // only after Bybit confirms the full reduce-only fill.
+                let reversal_decision = select_signal_decision(!short, latest_long_signal, latest_short_signal);
+                let reversal_bar_time = match reversal_decision {
+                    SignalDecision::Long => latest_long_signal.map(|signal| signal.bar_time).unwrap_or(0),
+                    SignalDecision::Short => latest_short_signal.map(|signal| signal.bar_time).unwrap_or(0),
+                    SignalDecision::None => 0,
+                };
+                let reversal_already_acted = reversal_bar_time > 0
+                    && self.last_traded_bar_time.get(&sym) == Some(&reversal_bar_time);
                 if exit_reason.is_none()
-                    && let Some(sig) = if short { latest_long_signal } else { latest_short_signal }
-                    && sig.long_signal
+                    && !reversal_already_acted
+                    && ((short && reversal_decision == SignalDecision::Long)
+                        || (!short && reversal_decision == SignalDecision::Short))
                 {
-                    exit_reason =
-                        Some(if short { "DIRECTION_REVERSAL_TO_LONG" } else { "DIRECTION_REVERSAL_TO_SHORT" });
+                    exit_reason = Some(if short { "DIRECTION_REVERSAL_TO_LONG" } else { "DIRECTION_REVERSAL_TO_SHORT" });
                 }
 
                 // Check candle open cross downward
@@ -2130,15 +2184,12 @@ impl PaperTradingBot {
                 // Evaluate both directions on every completed candle. If both
                 // fire, the promoted active direction is the deterministic
                 // tie-break; no AI stance is consulted.
-                let ordered_candidates = if active_short {
-                    [(&short_params, latest_short_signal), (&long_params, latest_long_signal)]
-                } else {
-                    [(&long_params, latest_long_signal), (&short_params, latest_short_signal)]
+                let decision = select_signal_decision(active_short, latest_long_signal, latest_short_signal);
+                let (entry_params, entry_signal) = match decision {
+                    SignalDecision::Long => (&long_params, latest_long_signal),
+                    SignalDecision::Short => (&short_params, latest_short_signal),
+                    SignalDecision::None => (&long_params, None),
                 };
-                let (entry_params, entry_signal) = ordered_candidates
-                    .into_iter()
-                    .find(|(_, signal)| signal.is_some_and(|sig| sig.long_signal))
-                    .unwrap_or((&long_params, None));
                 let bar_time = entry_signal.map(|s| s.bar_time).unwrap_or(0);
                 let already_traded_bar = bar_time > 0 && self.last_traded_bar_time.get(&sym) == Some(&bar_time);
                 let short = matches!(entry_params.direction, crate::model::TradeDirection::Short);
@@ -2358,6 +2409,15 @@ pub fn publish_remote_alert(alert: &SignalAlert) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unified_signal_decision_selects_one_direction_per_candle() {
+        assert_eq!(select_signal_decision_from_flags(false, true, true), SignalDecision::Long);
+        assert_eq!(select_signal_decision_from_flags(true, true, true), SignalDecision::Short);
+        assert_eq!(select_signal_decision_from_flags(false, true, false), SignalDecision::Long);
+        assert_eq!(select_signal_decision_from_flags(true, false, true), SignalDecision::Short);
+        assert_eq!(select_signal_decision_from_flags(false, false, false), SignalDecision::None);
+    }
 
     #[test]
     fn test_one_position_per_symbol_constraint() {

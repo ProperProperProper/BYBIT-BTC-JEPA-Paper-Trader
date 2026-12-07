@@ -709,7 +709,6 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                     let has_perp_position = snap.positions.values().any(|p| p.strategy_snapshot.is_some());
                     let pos_val: f64 = snap.positions.values().map(|p| p.qty * position_price(p)).sum();
                     let cash = if has_perp_position { snap.paper_balance + margin } else { snap.paper_balance };
-                    let total = if has_perp_position { cash + unrealised } else { cash + pos_val };
                     let mut pf = tr_broker::Portfolio {
                         fetched: Some(chrono::Utc::now()),
                         demo: false,

@@ -377,6 +377,7 @@ impl BybitClient {
         Ok(lev)
     }
 
+    #[allow(dead_code)]
     async fn enforce_isolated_9x(&self) -> Result<()> {
         let margin = serde_json::json!({
             "category": BYBIT_CATEGORY,

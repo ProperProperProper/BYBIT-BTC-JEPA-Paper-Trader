@@ -602,6 +602,7 @@ pub fn load_symbol_strategy(root: &Path, symbol: &str) -> Result<SymbolPaperConf
             interval: STRATEGY_INTERVALS[0],
             mode: "PAPER".to_string(),
             params: StrategyParams::default(),
+            short_params: None,
             run_id: "DEFAULT".to_string(),
             updated_at: chrono::Utc::now().to_rfc3339(),
         })
@@ -616,7 +617,15 @@ pub fn save_symbol_strategy(root: &Path, config: &SymbolPaperConfig) -> Result<(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let content = serde_json::to_string_pretty(&canonical)?;
+    let mut value = serde_json::to_value(&canonical)?;
+    if canonical.short_params.is_none()
+        && let Ok(existing) = std::fs::read_to_string(&path)
+        && let Ok(existing_value) = serde_json::from_str::<serde_json::Value>(&existing)
+        && let Some(short_params) = existing_value.get("short_params")
+    {
+        value["short_params"] = short_params.clone();
+    }
+    let content = serde_json::to_string_pretty(&value)?;
     std::fs::write(&path, content)?;
     Ok(())
 }
@@ -664,6 +673,31 @@ mod profitable_seed_tests {
         let seeds = load_profitable_params(&root, "MRNA-USD", 10);
         assert_eq!(seeds.len(), 1);
         assert_eq!(seeds[0].interval, 4);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn paper_config_round_trips_independent_short_params() {
+        let root = std::env::temp_dir().join(format!("paper_config_pair_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let short = StrategyParams {
+            direction: crate::model::TradeDirection::Short,
+            grid_lookback: 17,
+            ..StrategyParams::default()
+        };
+        let config = SymbolPaperConfig {
+            symbol: tr_data::BYBIT_SYMBOL.to_string(),
+            interval: 4,
+            mode: "PAPER".to_string(),
+            params: StrategyParams::default(),
+            short_params: Some(short.clone()),
+            run_id: "PAIR-TEST".to_string(),
+            updated_at: String::new(),
+        };
+        save_symbol_strategy(&root, &config).unwrap();
+        let loaded = load_symbol_strategy(&root, tr_data::BYBIT_SYMBOL).unwrap();
+        assert_eq!(loaded.short_params.as_ref().map(|p| p.direction), Some(crate::model::TradeDirection::Short));
+        assert_eq!(loaded.short_params.as_ref().map(|p| p.grid_lookback), Some(17));
         let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -198,6 +198,11 @@ pub struct SymbolPaperConfig {
     #[serde(default = "default_mode")]
     pub mode: String,
     pub params: StrategyParams,
+    /// Independent short-side parameters for unified live/paper execution.
+    /// Missing on legacy configs; the loader supplies a direction-swapped
+    /// compatibility fallback until a pair is promoted or configured.
+    #[serde(default)]
+    pub short_params: Option<StrategyParams>,
     #[serde(default)]
     pub run_id: String,
     #[serde(default)]

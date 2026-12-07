@@ -58,6 +58,7 @@ impl StrategyPaneState {
             interval: STRATEGY_INTERVALS[0],
             mode: "PAPER".into(),
             params: StrategyParams::default(),
+            short_params: None,
             run_id: "DEFAULT".into(),
             updated_at: String::new(),
         });
@@ -606,6 +607,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                         interval: normalize_strategy_interval(state.active_interval),
                         mode: "PAPER".into(),
                         params: state.active_params.clone(),
+                        short_params: None,
                         run_id: format!("{}-MANUAL", state.symbol.replace('.', "-")),
                         updated_at: chrono::Utc::now().to_rfc3339(),
                     };

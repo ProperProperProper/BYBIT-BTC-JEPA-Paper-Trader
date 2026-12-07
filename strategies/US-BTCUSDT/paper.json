@@ -1,19 +1,31 @@
 {
-  "symbol": "BTCUSDT",
   "interval": 4,
   "mode": "PAPER",
   "params": {
     "direction": "long",
-    "grid_lookback": 20,
-    "grid_intervals": 4,
     "entry_mode": "lower_half_cross",
     "exit_mode": "bottom_breakdown",
+    "grid_intervals": 4,
+    "grid_lookback": 20,
+    "min_rel_volume": 0.25,
     "stop_loss_pct": 0.03,
     "take_profit_pct": 0.005,
     "trailing_activation_pct": 0.005,
-    "trailing_stop_pct": 0.003,
-    "min_rel_volume": 0.25
+    "trailing_stop_pct": 0.003
   },
   "run_id": "BTCUSDT-INITIAL-PAPER",
+  "short_params": {
+    "direction": "short",
+    "entry_mode": "any_grid_cross",
+    "exit_mode": "any_grid_cross_down",
+    "grid_intervals": 4,
+    "grid_lookback": 45,
+    "min_rel_volume": 0.25,
+    "stop_loss_pct": 0.1324,
+    "take_profit_pct": 0.0274,
+    "trailing_activation_pct": 0.005,
+    "trailing_stop_pct": 0.003
+  },
+  "symbol": "BTCUSDT",
   "updated_at": "2026-12-04T00:00:00Z"
 }
