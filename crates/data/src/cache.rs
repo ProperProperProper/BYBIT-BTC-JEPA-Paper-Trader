@@ -31,7 +31,9 @@ impl BarCache {
                 "discarded Bybit bars outside the 12-hour BTCUSDT testing window plus warmup"
             );
         }
-        self.store("BTCUSDT", Timeframe::M1, &valid)
+        self.store("BTCUSDT", Timeframe::M1, &valid)?;
+        self.conn.execute("DELETE FROM bars WHERE symbol = 'BTCUSDT' AND tf = '1m' AND ts < ?1", params![cutoff])?;
+        Ok(())
     }
 }
 
