@@ -1773,29 +1773,24 @@ impl ChartState {
             return;
         }
         let data_root = crate::worker::data_dir();
-        // The chart replay must use the exact persisted unified winner that
-        // produced the BT Params result, not the chart timeframe or a
-        // compatibility paper config.
-        let Some((long_result, short_result)) =
-            tr_strategy::load_latest_unified_directional_results(&data_root, tr_data::BYBIT_SYMBOL)
+        // The chart must use the same unified replay result as the sidebar
+        // PnL/trade count. Never mix independent directional audit trades into
+        // the selected unified result.
+        let Some((_interval, _long, _short, unified_result)) =
+            tr_strategy::load_latest_unified_promoted(&data_root, tr_data::BYBIT_SYMBOL)
         else {
             self.strategy_markers.clear();
             self.backtest_markers_loaded = true;
             return;
         };
-        if long_result.total_trades == 0 && short_result.total_trades == 0 {
+        if unified_result.total_trades == 0 {
             self.strategy_markers.clear();
             self.backtest_markers_loaded = true;
             return;
         }
 
-        // Render the exact persisted trades used by BT Params. This keeps
-        // chart markers correlated with the displayed result, including its
-        // 12-hour scored candle population plus real warmup and walk-forward/OOS boundaries.
-        let mut trades = long_result.trades;
-        trades.extend(short_result.trades);
-        trades.sort_by_key(|trade| trade.entry_time.clone());
-        self.strategy_markers = tr_strategy::trades_to_markers(&trades);
+        // Render the exact persisted unified trades used by BT Params.
+        self.strategy_markers = tr_strategy::trades_to_markers(&unified_result.trades);
         self.backtest_markers_loaded = true;
     }
 
