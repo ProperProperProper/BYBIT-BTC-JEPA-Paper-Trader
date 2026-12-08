@@ -110,7 +110,7 @@ impl BacktestPaneState {
             );
             ui.label(RichText::new("·").color(muted()));
             ui.label(
-                RichText::new("Simulated PnL · UNIFIED REPLAY RESULTS · close/reverse pivots, partial exit fills")
+                RichText::new("Simulated PnL · NOT UNIFIED PIVOT RESULTS · entry campaigns, partial exit fills")
                     .font(mono(10.0))
                     .color(down()),
             )
@@ -136,10 +136,11 @@ impl BacktestPaneState {
             ui.horizontal(|ui| {
                 ui.add_space(dp(8.0));
                 ui.label(
-                    RichText::new("✓ Chart markers match the selected unified replay result")
+                    RichText::new("⚠ Standalone Long/Short results · NOT unified pivot results · not a paired replay")
                         .font(mono(9.0))
-                        .color(up()),
-                );
+                        .color(amber()),
+                )
+                .on_hover_text("Long and Short results are optimized independently for research display; their pivots and configurations are not mapped between directions.");
             });
         });
 

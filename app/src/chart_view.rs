@@ -1773,24 +1773,25 @@ impl ChartState {
             return;
         }
         let data_root = crate::worker::data_dir();
-        // The chart must use the same unified replay result as the sidebar
-        // PnL/trade count. Never mix independent directional audit trades into
-        // the selected unified result.
-        let Some((_interval, _long, _short, unified_result)) =
-            tr_strategy::load_latest_unified_promoted(&data_root, tr_data::BYBIT_SYMBOL)
+        // The backtest chart intentionally shows the independently optimized
+        // Long/Short audit trades. The banner and sidebar label this clearly.
+        let Some((long_result, short_result)) =
+            tr_strategy::load_latest_unified_directional_results(&data_root, tr_data::BYBIT_SYMBOL)
         else {
             self.strategy_markers.clear();
             self.backtest_markers_loaded = true;
             return;
         };
-        if unified_result.total_trades == 0 {
+        if long_result.total_trades == 0 && short_result.total_trades == 0 {
             self.strategy_markers.clear();
             self.backtest_markers_loaded = true;
             return;
         }
 
-        // Render the exact persisted unified trades used by BT Params.
-        self.strategy_markers = tr_strategy::trades_to_markers(&unified_result.trades);
+        let mut trades = long_result.trades;
+        trades.extend(short_result.trades);
+        trades.sort_by_key(|trade| trade.entry_time.clone());
+        self.strategy_markers = tr_strategy::trades_to_markers(&trades);
         self.backtest_markers_loaded = true;
     }
 

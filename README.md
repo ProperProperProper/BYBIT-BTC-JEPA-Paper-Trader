@@ -60,7 +60,7 @@ Important stores:
 
 The optimizer searches long and short parameter sets independently on the same completed 7-minute candles. It then pairs the best long set with the best short set to form the unified strategy. Standalone long and short results are useful direction audits, but they do not represent the account constraint by themselves.
 
-The backtest chart renders the exact persisted unified replay trades used by the selected sidebar PnL and trade count, including close-and-reverse pivots. Independent Long/Short audit results remain optimizer research data and are not mixed into the selected unified chart.
+The backtest banner explicitly labels the independent Long/Short audit figures as `NOT UNIFIED PIVOT RESULTS`: they are not a unified long-to-short/short-to-long pivot replay. The sidebar reports both unified replay and chart-audit counts so the independent markers remain visible without being confused with the paper-account result.
 
 The unified replay and paper engine allow only one BTCUSDT position at a time. When a valid long signal arrives while a short is open, the short is closed first and the long is entered on the next available candle. A short signal does the opposite. The engine never holds long and short exposure simultaneously and never closes and re-enters on the same completed candle. This close-before-reverse behavior is intentional: it makes paper execution representative of the future live order sequence and prevents stale opposite exposure from distorting results.
 
