@@ -56,6 +56,14 @@ Important stores:
 
 ## Backtesting and optimization
 
+### How the backtest and paper results work
+
+The optimizer searches long and short parameter sets independently on the same completed 7-minute candles. It then pairs the best long set with the best short set to form the unified strategy. Standalone long and short results are useful direction audits, but they do not represent the account constraint by themselves.
+
+The unified replay and paper engine allow only one BTCUSDT position at a time. When a valid long signal arrives while a short is open, the short is closed first and the long is entered on the next available candle. A short signal does the opposite. The engine never holds long and short exposure simultaneously and never closes and re-enters on the same completed candle. This close-before-reverse behavior is intentional: it makes paper execution representative of the future live order sequence and prevents stale opposite exposure from distorting results.
+
+Signals are generated only on completed 7-minute candles. Execution is modeled on the next candle, with isolated 11x margin, taker fees, slippage, partial exits, trailing/protective exits, and one-position accounting. The backtest chart shows the persisted unified replay trades, while paper charts show the live paper fills. Therefore the unified paper result can be lower than the best standalone long or short result: the unified account must close, pay costs, and reverse using shared capital. That difference is expected and is the result that matters for live-paper parity.
+
 The engine uses the QFEX-compatible grid-cross entry contract for both directions: causal open-to-open grid crossing, configured entry mode, direction-matched candle confirmation, and relative-volume validation. Grid crossings and SMA crosses are also used for exits. The engine evaluates completed 7m locally aggregated candles with stop-loss, take-profit, trailing stops, isolated 11x margin, Bybit taker fees, and blind validation over the trailing 12 hours plus real indicator warmup candles. Positive-return results below the 15% drawdown limit qualify regardless of trade-count or session-count gates; sample size remains visible as an evidence warning. Long and short winners are selected independently and paired directly.
 
 Risk exits use the same shared `RiskTracker` in backtesting and paper execution. At entry, the target is capped from the largest favorable completed-candle excursion in the current 12-hour window and adjusted by causal JEPA direction/surprise; that target is frozen. Exit-grid levels are aligned between entry and the frozen target. Paper/backtest use taker-fee parity; leverage changes margin PnL, not trigger prices.
