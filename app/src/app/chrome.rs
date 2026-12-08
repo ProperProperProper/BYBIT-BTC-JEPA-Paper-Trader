@@ -645,15 +645,9 @@ impl TerminalApp {
             if bt_open {
                 for key in &self.watchlist {
                 let sec = tr_data::security(key);
-                let (stats_interval, return_pct, win_rate, pf, trades, cum_pnl) =
+                let (stats_interval, _return_pct, _win_rate, _pf, trades, _cum_pnl) =
                     tr_strategy::symbol_promoted_stats(&sec.ticker);
                 let active_strategy = tr_strategy::load_symbol_strategy(&crate::worker::data_dir(), &sec.ticker).ok();
-                let standalone_chart_trades = tr_strategy::load_latest_unified_directional_results(
-                    &crate::worker::data_dir(),
-                    &sec.ticker,
-                )
-                .map(|(long, short)| long.total_trades + short.total_trades)
-                .unwrap_or(0);
                 let interval = tr_strategy::normalize_strategy_interval(if trades > 0 {
                     stats_interval
                 } else {
@@ -663,7 +657,7 @@ impl TerminalApp {
 
                 let tf = tr_strategy::strategy_timeframe(interval);
 
-                let row_h = theme::dp(38.0);
+                let row_h = theme::dp(24.0);
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
                 widgets::hover_wash(ui, r, &resp, false);
                 if resp.hovered() {
@@ -674,33 +668,11 @@ impl TerminalApp {
                 // Top Line: Ticker & Interval badge on left, Return / PnL on right
                 let ticker_galley = pt.layout_no_wrap(sec.ticker.clone(), mono(11.5), theme::text());
                 let intv_x = r.left() + 6.0 + ticker_galley.size().x + 6.0;
-                pt.galley(pos2(r.left() + 6.0, r.top() + 6.0), ticker_galley, theme::text());
+                pt.galley(pos2(r.left() + 6.0, r.top() + 3.0), ticker_galley, theme::text());
                 let interval_badge = format!("★ {}", tr_strategy::format_interval_label(interval));
-                pt.text(pos2(intv_x, r.top() + 7.0), Align2::LEFT_TOP, &interval_badge, mono(10.0), theme::amber());
+                pt.text(pos2(intv_x, r.top() + 4.0), Align2::LEFT_TOP, &interval_badge, mono(10.0), theme::amber());
                 let direction_x = intv_x + pt.layout_no_wrap(interval_badge.clone(), mono(10.0), theme::amber()).size().x + 8.0;
-                pt.text(pos2(direction_x, r.top() + 7.0), Align2::LEFT_TOP, direction, mono(10.0), theme::up());
-
-                let pnl_col = if cum_pnl >= 0.0 { theme::up() } else { theme::down() };
-                let pnl_signed = if cum_pnl >= 0.0 {
-                    format!("+${cum_pnl:.2}")
-                } else {
-                    format!("-${:.2}", cum_pnl.abs())
-                };
-                let ret_str = format!("{pnl_signed} ({return_pct:+.1}%)");
-                pt.text(pos2(r.right() - 6.0, r.top() + 6.0), Align2::RIGHT_TOP, ret_str, mono(10.5), pnl_col);
-
-                // Bottom Line: Stats on left, Cumulative PnL on right if wider
-                let sub_left = if trades > 0 {
-                    format!("Unified: {} trades · Chart audit: {} · Win: {:.0}%", trades, standalone_chart_trades, win_rate)
-                } else {
-                    "No promoted unified pair yet · awaiting eligible result".to_string()
-                };
-                pt.text(pos2(r.left() + 6.0, r.bottom() - 6.0), Align2::LEFT_BOTTOM, sub_left, ui_font(9.5), theme::muted());
-
-                if r.width() >= 270.0 {
-                    let sub_right = format!("PnL: {pnl_signed}");
-                    pt.text(pos2(r.right() - 6.0, r.bottom() - 6.0), Align2::RIGHT_BOTTOM, sub_right, mono(9.5), theme::muted());
-                }
+                pt.text(pos2(direction_x, r.top() + 4.0), Align2::LEFT_TOP, direction, mono(10.0), theme::up());
 
                 if resp.clicked() {
                     out.push(SidebarCmd::Action(Action::ShowStratChart(key.clone(), tf)));
