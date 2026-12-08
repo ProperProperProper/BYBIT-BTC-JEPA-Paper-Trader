@@ -1768,14 +1768,14 @@ impl ChartState {
         // The chart replay must use the exact persisted unified winner that
         // produced the BT Params result, not the chart timeframe or a
         // compatibility paper config.
-        let Some((_interval, _long_params, _short_params, promoted_result)) =
-            tr_strategy::load_latest_unified_promoted(&data_root, tr_data::BYBIT_SYMBOL)
+        let Some((long_result, short_result)) =
+            tr_strategy::load_latest_unified_directional_results(&data_root, tr_data::BYBIT_SYMBOL)
         else {
             self.strategy_markers.clear();
             self.backtest_markers_loaded = true;
             return;
         };
-        if promoted_result.total_trades == 0 {
+        if long_result.total_trades == 0 && short_result.total_trades == 0 {
             self.strategy_markers.clear();
             self.backtest_markers_loaded = true;
             return;
@@ -1784,7 +1784,10 @@ impl ChartState {
         // Render the exact persisted trades used by BT Params. This keeps
         // chart markers correlated with the displayed result, including its
         // 12-hour scored candle population plus real warmup and walk-forward/OOS boundaries.
-        self.strategy_markers = tr_strategy::trades_to_markers(&promoted_result.trades);
+        let mut trades = long_result.trades;
+        trades.extend(short_result.trades);
+        trades.sort_by_key(|trade| trade.entry_time.clone());
+        self.strategy_markers = tr_strategy::trades_to_markers(&trades);
         self.backtest_markers_loaded = true;
     }
 
@@ -1801,6 +1804,12 @@ impl ChartState {
         let mut last_label_x = None;
 
         for (mi, m) in self.strategy_markers.iter().enumerate() {
+            let is_short_trade = m.label.starts_with("SHORT");
+            if (is_short_trade && !self.short_indicators_visible)
+                || (!is_short_trade && !self.long_indicators_visible)
+            {
+                continue;
+            }
             let idx = self.index_of_ts(m.ts).floor();
             if idx < lo as f64 || idx >= hi as f64 || idx < 0.0 || idx >= len as f64 {
                 continue;

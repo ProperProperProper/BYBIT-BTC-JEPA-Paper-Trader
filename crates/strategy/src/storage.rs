@@ -410,6 +410,45 @@ pub fn load_latest_unified_promoted(
     None
 }
 
+/// Loads the independently optimized Long and Short results from the newest
+/// complete unified winner batch. These are research/audit trades, not the
+/// one-position combined replay.
+pub fn load_latest_unified_directional_results(root: &Path, symbol: &str) -> Option<(BacktestResult, BacktestResult)> {
+    let conn = open_param_db(root).ok()?;
+    let cutoff = chrono::Utc::now().timestamp() - 24 * 60 * 60;
+    let mut stmt = conn
+        .prepare(
+            "SELECT created_at,direction,result_json FROM winning_strategies
+             WHERE symbol=?1 AND source='unified_long_short_winner' AND direction IN ('Long','Short') AND created_at>=?2
+             ORDER BY created_at DESC,id DESC",
+        )
+        .ok()?;
+    let rows = stmt
+        .query_map(params![symbol, cutoff], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+        })
+        .ok()?;
+    let mut batch = None;
+    let mut long = None;
+    let mut short = None;
+    for row in rows.flatten() {
+        let (created_at, direction, raw) = row;
+        if batch.is_none() {
+            batch = Some(created_at);
+        }
+        if batch != Some(created_at) {
+            break;
+        }
+        let result = serde_json::from_str::<BacktestResult>(&raw).ok()?;
+        match direction.as_str() {
+            "Long" => long = Some(result),
+            "Short" => short = Some(result),
+            _ => {}
+        }
+    }
+    Some((long?, short?))
+}
+
 /// Loads the best currently persisted, promotion-qualified BTCUSDT result.
 /// The JSON summary is only a cache; SQLite is authoritative and survives a
 /// research-cycle reset of `backtest_stats.json`.
