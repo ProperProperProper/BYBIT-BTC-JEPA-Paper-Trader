@@ -1805,8 +1805,7 @@ impl ChartState {
 
         for (mi, m) in self.strategy_markers.iter().enumerate() {
             let is_short_trade = m.label.starts_with("SHORT");
-            if (is_short_trade && !self.short_indicators_visible)
-                || (!is_short_trade && !self.long_indicators_visible)
+            if (is_short_trade && !self.short_indicators_visible) || (!is_short_trade && !self.long_indicators_visible)
             {
                 continue;
             }

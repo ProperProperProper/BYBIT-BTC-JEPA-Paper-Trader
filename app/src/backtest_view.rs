@@ -1,7 +1,7 @@
 //! Dedicated Backtest Chart view for visualising winning quant strategy parameters and backtest trades.
 //! Isolated completely from the standard watchlist charts.
 
-use egui::{Color32, Rect, RichText, Stroke, Ui, UiBuilder, pos2, vec2};
+use egui::{Rect, RichText, Stroke, Ui, UiBuilder, pos2, vec2};
 use tr_core::Timeframe;
 use tr_strategy::BacktestResult;
 
@@ -65,7 +65,7 @@ impl BacktestPaneState {
             self.tf = tr_strategy::strategy_timeframe(BACKTEST_INTERVAL);
             self.chart.set_timeframe(self.tf, w);
         }
-        let header_h = dp(32.0);
+        let header_h = dp(48.0);
         let header_rect = Rect::from_min_size(rect.min, vec2(rect.width(), header_h));
         let chart_rect = Rect::from_min_size(
             pos2(rect.left(), rect.top() + header_h),
@@ -74,14 +74,18 @@ impl BacktestPaneState {
 
         // Research Header Banner
         let p = ui.painter_at(header_rect);
-        p.rect_filled(header_rect, 0.0, Color32::from_rgb(18, 24, 32));
+        // Keep the banner on the normal application panel background; a
+        // hard-coded near-black strip made the research warning visually
+        // overpower the chart and become difficult to read.
         p.line_segment(
             [pos2(header_rect.left(), header_rect.bottom()), pos2(header_rect.right(), header_rect.bottom())],
             Stroke::new(1.0, amber()),
         );
 
         let mut header_ui = ui.new_child(UiBuilder::new().max_rect(header_rect).id_salt("backtest-header"));
-        header_ui.horizontal_centered(|ui| {
+        header_ui.vertical(|ui| {
+            ui.set_min_height(dp(24.0));
+            ui.horizontal_centered(|ui| {
             ui.add_space(dp(8.0));
             ui.label(RichText::new("🔬 BACKTEST RUNNER").font(mono(11.0)).strong().color(amber()));
             ui.label(RichText::new("·").color(muted()));
@@ -106,17 +110,11 @@ impl BacktestPaneState {
             );
             ui.label(RichText::new("·").color(muted()));
             ui.label(
-                RichText::new("Simulated PnL · entry campaigns, partial exit fills").font(mono(10.0)).color(amber()),
+                RichText::new("Simulated PnL · NOT UNIFIED PIVOT RESULTS · entry campaigns, partial exit fills")
+                    .font(mono(10.0))
+                    .color(down()),
             )
             .on_hover_text(&self.status);
-            ui.label(
-                RichText::new(
-                    "⚠ STANDALONE LONG/SHORT RESULTS · pivots and configurations are not mapped between directions",
-                )
-                .font(mono(9.0))
-                .color(amber()),
-            );
-
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(dp(6.0));
                 if ui
@@ -133,6 +131,16 @@ impl BacktestPaneState {
                 {
                     actions.push(Action::OpenChart(self.symbol.clone()));
                 }
+            });
+            });
+            ui.horizontal(|ui| {
+                ui.add_space(dp(8.0));
+                ui.label(
+                    RichText::new("⚠ Standalone Long/Short results · NOT unified pivot results · not a paired replay")
+                        .font(mono(9.0))
+                        .color(amber()),
+                )
+                .on_hover_text("Long and Short results are optimized independently for research display; their pivots and configurations are not mapped between directions.");
             });
         });
 
