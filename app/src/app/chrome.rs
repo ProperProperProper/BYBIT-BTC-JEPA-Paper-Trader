@@ -648,12 +648,18 @@ impl TerminalApp {
                 let (stats_interval, return_pct, win_rate, pf, trades, cum_pnl) =
                     tr_strategy::symbol_promoted_stats(&sec.ticker);
                 let active_strategy = tr_strategy::load_symbol_strategy(&crate::worker::data_dir(), &sec.ticker).ok();
+                let standalone_chart_trades = tr_strategy::load_latest_unified_directional_results(
+                    &crate::worker::data_dir(),
+                    &sec.ticker,
+                )
+                .map(|(long, short)| long.total_trades + short.total_trades)
+                .unwrap_or(0);
                 let interval = tr_strategy::normalize_strategy_interval(if trades > 0 {
                     stats_interval
                 } else {
                     active_strategy.as_ref().map(|cfg| cfg.interval).unwrap_or(1)
                 });
-                let direction = if active_strategy.is_some() { "UNIFIED" } else { "UNKNOWN" };
+                let direction = if active_strategy.is_some() { "UNIFIED + AUDIT" } else { "UNKNOWN" };
 
                 let tf = tr_strategy::strategy_timeframe(interval);
 
@@ -685,7 +691,7 @@ impl TerminalApp {
 
                 // Bottom Line: Stats on left, Cumulative PnL on right if wider
                 let sub_left = if trades > 0 {
-                    format!("Win: {:.0}% · PF: {:.2} · {} trades", win_rate, pf, trades)
+                    format!("Unified: {} trades · Chart audit: {} · Win: {:.0}%", trades, standalone_chart_trades, win_rate)
                 } else {
                     "No promoted unified pair yet · awaiting eligible result".to_string()
                 };
@@ -700,8 +706,8 @@ impl TerminalApp {
                     out.push(SidebarCmd::Action(Action::ShowStratChart(key.clone(), tf)));
                 }
                 resp.on_hover_text(format!(
-                    "{} Backtest Result (★ {}m · {}):\n• Cumulative Net PnL: {} USD\n• Total Return: {:+.2}%\n• Ending Equity: ${:.2} USD (Starting Balance: $100.00 USD)\n• Win Rate: {:.1}% ({} trades)\n• Profit Factor: {:.2}\nClick to view Backtest chart with Buy/Sell markers",
-                    sec.ticker, interval, direction, pnl_signed, return_pct, tr_strategy::DEFAULT_TESTING_BALANCE + cum_pnl, win_rate, trades, pf
+                    "{} Backtest Result (★ {}m · {}):\n• Unified replay: {} trades\n• Chart audit markers: {} independent Long/Short trades\n• Cumulative Net PnL: {} USD\n• Total Return: {:+.2}%\n• Ending Equity: ${:.2} USD (Starting Balance: $100.00 USD)\n• Win Rate: {:.1}%\n• Profit Factor: {:.2}\nClick to view Backtest chart",
+                    sec.ticker, interval, direction, trades, standalone_chart_trades, pnl_signed, return_pct, tr_strategy::DEFAULT_TESTING_BALANCE + cum_pnl, win_rate, pf
                 ));
             }
             }
