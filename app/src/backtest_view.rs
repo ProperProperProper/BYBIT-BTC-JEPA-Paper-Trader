@@ -11,6 +11,8 @@ use crate::dock::PaneId;
 use crate::theme::{amber, down, dp, mono, muted, text, ui_font, up};
 use crate::worker::Worker;
 
+const BACKTEST_INTERVAL: usize = 7;
+
 pub struct BacktestPaneState {
     pub symbol: String,
     pub interval: usize,
@@ -19,20 +21,22 @@ pub struct BacktestPaneState {
     pub result: Option<BacktestResult>,
     pub chart: ChartState,
     pub status: String,
+    promoted_signature: Option<(usize, usize, u64, u64)>,
 }
 
 impl BacktestPaneState {
-    pub fn new(id: PaneId, symbol: &str, tf: Timeframe) -> Self {
+    pub fn new(id: PaneId, symbol: &str, _tf: Timeframe) -> Self {
         let sec = tr_data::security(symbol);
         let key = sec.key();
         let (stats_iv, return_pct, _wr, _pf, _trades, _cum_pnl) = tr_strategy::symbol_promoted_stats(&sec.ticker);
-        let tf = if tf == Timeframe::CustomDaily { tr_strategy::strategy_timeframe(stats_iv) } else { tf };
+        let tf = tr_strategy::strategy_timeframe(BACKTEST_INTERVAL);
         let mut chart = ChartState::new(id, &key, tf);
         chart.is_backtest_chart = true;
         chart.show_strategy_markers = true;
 
-        let interval = tr_strategy::normalize_strategy_interval(tf.minutes() as usize);
+        let interval = BACKTEST_INTERVAL;
         let intv_str = tr_strategy::format_interval_label(interval);
+        let promoted_signature = Some((stats_iv, _trades, return_pct.to_bits(), _cum_pnl.to_bits()));
         Self {
             symbol: key,
             interval,
@@ -40,28 +44,26 @@ impl BacktestPaneState {
             result: None,
             chart,
             status: format!("Backtest loaded for {} (★ {} | {:+.1}%)", sec.ticker, intv_str, return_pct),
+            promoted_signature,
         }
     }
 
     pub fn show(&mut self, ui: &mut Ui, rect: Rect, focused: bool, w: &Worker) -> Vec<Action> {
         let mut actions = Vec::new();
-        // A promoted paper strategy is authoritative. Keep an open research
-        // pane synchronized instead of leaving it pinned to its old interval.
-        if let Some(promoted_tf) = crate::chart_view::active_strategy_timeframe(&self.symbol) {
-            let promoted_interval = tr_strategy::normalize_strategy_interval(promoted_tf.minutes() as usize);
-            if promoted_interval != self.interval {
-                self.interval = promoted_interval;
-                self.tf = promoted_tf;
-                self.chart.set_timeframe(promoted_tf, w);
-                let (_stats_iv, return_pct, _wr, _pf, _trades, _cum_pnl) =
-                    tr_strategy::symbol_promoted_stats(&self.symbol);
-                self.status = format!(
-                    "Backtest synchronized to promoted {} (★ {} | {:+.1}%)",
-                    self.symbol,
-                    tr_strategy::format_interval_label(promoted_interval),
-                    return_pct
-                );
-            }
+        // Refresh markers when hourly research publishes a new result, even if the
+        // winning interval remains unchanged. Otherwise paper executions advance while
+        // the backtest pane silently shows the previous research snapshot.
+        let (stats_iv, return_pct, _wr, _pf, trades, cum_pnl) = tr_strategy::symbol_promoted_stats(&self.symbol);
+        let signature = (stats_iv, trades, return_pct.to_bits(), cum_pnl.to_bits());
+        if self.promoted_signature != Some(signature) {
+            self.promoted_signature = Some(signature);
+            self.chart.invalidate_backtest_markers();
+        }
+        // Research is hard-fixed to the paper trader's 7m aggregate.
+        if self.interval != BACKTEST_INTERVAL {
+            self.interval = BACKTEST_INTERVAL;
+            self.tf = tr_strategy::strategy_timeframe(BACKTEST_INTERVAL);
+            self.chart.set_timeframe(self.tf, w);
         }
         let header_h = dp(32.0);
         let header_rect = Rect::from_min_size(rect.min, vec2(rect.width(), header_h));
@@ -103,7 +105,10 @@ impl BacktestPaneState {
                     .color(pnl_col),
             );
             ui.label(RichText::new("·").color(muted()));
-            ui.label(RichText::new("Simulated Trades").font(mono(10.0)).color(amber())).on_hover_text(&self.status);
+            ui.label(
+                RichText::new("Simulated PnL · entry campaigns, partial exit fills").font(mono(10.0)).color(amber()),
+            )
+            .on_hover_text(&self.status);
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(dp(6.0));

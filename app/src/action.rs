@@ -1,14 +1,8 @@
-/// Legacy placeholder filter retained for saved layout compatibility.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-pub struct FeedFilter;
-
 /// Shared UI action messages dispatched between workspace panes and `TerminalApp`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     OpenChart(String),
     OpenTicker(String),
-    OpenProfile(String),
-    Track(String, bool),
     AddToWatchlist(String),
     /// Replace the watchlist with the exact promoted top-6 symbols.
     SyncWatchlist(Vec<String>),

@@ -29,18 +29,13 @@ impl TerminalApp {
             actions.append(&mut c.actions);
             return (actions, clicked);
         }
-        let _freshness = self.congress_freshness();
         let inner = rect.shrink2(vec2(dp(8.0), dp(4.0)));
         let mut child = ui.new_child(UiBuilder::new().max_rect(inner).id_salt(("pane", id)));
         child.set_clip_rect(inner.intersect(ui.clip_rect()));
         let ui = &mut child;
         match &mut self.panes[i].kind {
-            PaneKind::Feed { .. }
-            | PaneKind::Ticker { .. }
-            | PaneKind::Profile { .. }
-            | PaneKind::Politicians
-            | PaneKind::Alerts => {
-                ui.label(RichText::new("Legacy Congress pane removed.").color(muted()));
+            PaneKind::Ticker { .. } | PaneKind::Alerts => {
+                ui.label(RichText::new("No data available").color(muted()));
             }
             PaneKind::Wei => actions.extend(markets_view::wei(ui, &self.quotes, self.wei_updated.as_deref())),
             PaneKind::Curve => actions.extend(crate::equity_view::equity_curve(ui, &self.demo.book)),

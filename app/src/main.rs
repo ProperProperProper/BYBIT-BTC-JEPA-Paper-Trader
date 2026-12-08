@@ -1,10 +1,5 @@
-//! Terminal: an automated, strategy-driven, and AI-driven quantitative trading platform
+//! Terminal: an automated, strategy-driven quantitative trading platform
 //! and autonomous execution engine with GPU charts and 24x7 Bybit BTCUSDT paper trading.
-
-// The terminal still deserializes older saved layouts and retains compatibility
-// actions for non-trading panes. These paths are intentionally not part of the
-// BTC trading engine and are not constructed by the current BTC-only UI.
-#![allow(dead_code)]
 
 mod action;
 mod anim;

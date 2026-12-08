@@ -15,6 +15,10 @@ use crate::{BarCache, LiveFeed, MarketData, NewsItem, OptionChain, OrderBook, Qu
 
 pub const DEFAULT_BTC_WATCHLIST: [&str; 1] = [BYBIT_SYMBOL];
 
+fn project_runtime_dir() -> PathBuf {
+    crate::runtime_dir()
+}
+
 fn is_bybit_btc_symbol(symbol: &str) -> bool {
     let compact: String = symbol.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_uppercase();
     matches!(compact.as_str(), "BTCUSDT" | "BTCUSDTUSD" | "BTCUSDTCURNCY" | "BTCUSD")
@@ -29,14 +33,7 @@ pub struct Markets {
 
 impl Markets {
     pub fn new() -> Result<Self> {
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-        let dir = if cfg!(target_os = "macos") {
-            home.join("Library/Application Support/bybit-btc-trader")
-        } else {
-            std::env::var_os("XDG_DATA_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(".local/share/bybit-btc-trader"))
-        };
+        let dir = project_runtime_dir();
         std::fs::create_dir_all(&dir)?;
         let cache_path = dir.join("bars.sqlite3");
         let cache = BarCache::open(&cache_path).ok();
@@ -167,5 +164,17 @@ impl MarketData for Markets {
 
     async fn yield_curves(&self) -> Result<YieldCurves> {
         bail!("yield curves are not supported by the BTCUSDT-only runtime")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::project_runtime_dir;
+
+    #[test]
+    fn runtime_is_portable_and_absolute() {
+        let path = project_runtime_dir();
+        assert!(path.is_absolute());
+        assert!(path.to_string_lossy().contains("Bybit BTC Alpha Momentum Trader") || path.ends_with(".runtime"));
     }
 }

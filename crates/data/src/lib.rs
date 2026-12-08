@@ -33,6 +33,29 @@ pub mod paper;
 pub mod qfex;
 pub mod remote;
 pub mod rt;
+
+/// Portable runtime root for the desktop BTC application. An explicit
+/// override is useful for controlled deployments and tests; otherwise state
+/// lives in the user's platform application-data directory rather than a
+/// compile-time source checkout path.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn runtime_dir() -> std::path::PathBuf {
+    if let Some(path) = std::env::var_os("BYBIT_BTC_DATA_DIR") {
+        return std::path::PathBuf::from(path);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME") {
+        return std::path::PathBuf::from(home).join("Library/Application Support/Bybit BTC Alpha Momentum Trader");
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        return std::path::PathBuf::from(home).join(".bybit-btc-alpha-momentum-trader");
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join(".runtime")
+}
 pub mod sample;
 pub mod web;
 /// The websocket client the providers use (the app's Hyperliquid user stream uses it too).
@@ -49,9 +72,10 @@ use tr_core::{AssetClass, Bar, Security, Timeframe, catalog};
 #[cfg(not(target_arch = "wasm32"))]
 pub use bybit::{
     BYBIT_CATEGORY, BYBIT_NATIVE_KLINE_INTERVALS_MINUTES, BYBIT_SYMBOL, BybitClient, BybitCredentials,
-    ISOLATED_LEVERAGE, LIVE_MIRROR_ENABLED, MAKER_FEE_RATE, MAX_CONCURRENT_POSITIONS, PAPER_ONLY, RECV_WINDOW_MS,
-    REQUIRED_ONE_MINUTE_BARS, TAKER_FEE_RATE, TESTING_WINDOW_ONE_MINUTE_BARS, TESTING_WINDOW_SECONDS,
-    WARMUP_ONE_MINUTE_BARS, calculate_bybit_execution_fee, sign_read_request, validate_symbol,
+    BybitExecutionFill, BybitPositionRisk, ISOLATED_LEVERAGE, LIVE_MIRROR_ENABLED, MAKER_FEE_RATE,
+    MAX_CONCURRENT_POSITIONS, PAPER_ONLY, RECV_WINDOW_MS, REQUIRED_ONE_MINUTE_BARS, TAKER_FEE_RATE,
+    TESTING_WINDOW_ONE_MINUTE_BARS, TESTING_WINDOW_SECONDS, WARMUP_ONE_MINUTE_BARS, calculate_bybit_execution_fee,
+    sign_read_request, validate_symbol,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use cache::BarCache;

@@ -43,7 +43,7 @@ use crate::theme::{self, amber, dp, mono, muted, text, ui_font};
 use crate::widgets;
 use crate::worker::{CapsError, Request, TradeRequest, TradeResponse, data_dir};
 
-/// Marks a toast as coming from order entry (titled "Trading" rather than a Congress alert),
+/// Marks a toast as coming from order entry rather than a generic alert,
 /// followed by `+` for a success or `!` for a rejection.
 pub const TOAST_PREFIX: &str = "\u{1}trading:";
 
@@ -1022,7 +1022,7 @@ impl TerminalApp {
             }
             if demo_mode {
                 let subtitle = if tr_data::LIVE_MIRROR_ENABLED {
-                    "Paper + Live Mirror · Bybit UTA"
+                    "Paper only · Bybit UTA"
                 } else {
                     "Paper trading · virtual cash"
                 };
@@ -1702,7 +1702,7 @@ impl TerminalApp {
 
     /// Settings › Brokerage access line.
     pub(super) fn brokerage_access_note(&self) -> String {
-        "Bybit BTCUSDT USDT perpetual paper-signal mirror: WebSocket-first real market data, SQLite persistence, and 9x isolated live execution."
+        "Bybit BTCUSDT USDT perpetual paper-signal mirror: WebSocket-first real market data, SQLite persistence, and 11x isolated live execution."
             .into()
     }
 

@@ -23,7 +23,10 @@ pub use bot::{
     PaperAccountSnapshot, PaperChartState, PaperTradingBot, PortfolioCullReport, load_paper_account_snapshot,
     load_paper_chart_state, publish_remote_alert,
 };
-pub use exits::RiskTracker;
+pub use exits::{
+    AdaptiveExitAction, AdaptiveExitInput, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
+    rounded_partial_qty,
+};
 pub use governor::{
     CpuTopology, GovernorState, ThermalStatus, apply_cooling_qos, check_thermal_status, detect_cpu_topology,
     get_governor_state, pace_for_cooling,
@@ -36,19 +39,20 @@ pub use model::{
     PromotionGate, SignalAlert, SignalAlertType, StrategyMarker, StrategyParams, StrategySignal, SymbolPaperConfig,
     Trade, TradeDirection, TradingSystemConfig, symbol_promoted_stats,
 };
+pub use optimizer::optimizer_progress;
 pub use optimizer::{
-    MAX_PROMOTION_DRAWDOWN_PCT, MIN_PROMOTION_TRADES, QualificationResult, STRATEGY_INTERVALS, active_intervals_for_ts,
-    aggregate_bars, evaluate_alpha_strat_qualification, evaluate_promotion_gate, format_interval_label,
-    generate_candidates, generate_jepa_informed_candidates, generate_ranked_proposals,
-    generate_ranked_proposals_with_dir, generate_ranked_proposals_with_history, is_promotion_eligible,
-    merge_bar_series, normalize_strategy_interval, resolve_interval_bars, run_interval_sweep,
-    run_interval_sweep_with_hourly, strategy_timeframe,
+    MAX_PROMOTION_DRAWDOWN_PCT, QualificationResult, STRATEGY_INTERVALS, active_intervals_for_ts, aggregate_bars,
+    evaluate_alpha_strat_qualification, evaluate_promotion_gate, format_interval_label, generate_candidates,
+    generate_jepa_informed_candidates, generate_ranked_proposals, generate_ranked_proposals_with_dir,
+    generate_ranked_proposals_with_history, is_promotion_eligible, merge_bar_series, normalize_strategy_interval,
+    resolve_interval_bars, run_interval_sweep, run_interval_sweep_with_hourly, strategy_timeframe,
 };
 pub use runner::{BotCommand, BotSnapshot, PaperTradingRunner};
 pub use storage::{
-    load_latest_unified_promoted, load_profitable_params, load_promoted_params, load_promoted_params_for_direction,
-    load_symbol_strategy, load_trading_system, load_unified_promoted_params, save_symbol_strategy, save_trading_system,
-    symbol_slug,
+    LiveExecutionFill, LivePositionRisk, load_latest_unified_promoted, load_live_execution_fills,
+    load_live_position_risk, load_profitable_params, load_promoted_params, load_promoted_params_for_direction,
+    load_symbol_strategy, load_trading_system, load_unified_promoted_params, save_live_execution_fills,
+    save_live_position_risk, save_symbol_strategy, save_trading_system, symbol_slug,
 };
 
 #[cfg(test)]
@@ -253,21 +257,20 @@ mod tests {
         let mut candidate = base.clone();
         candidate.total_return_pct = 3.2;
 
-        // Fails with < 2 sessions
+        // Session count is informational, not a promotion veto.
         let gate = evaluate_promotion_gate(&candidate, &base, 1);
-        assert!(!gate.allowed);
+        assert!(gate.allowed);
 
-        // Hard rule: fails with < 1 trade (0 trades rejected)
+        // Trade count is informational; no minimum sample gate is applied.
         let mut low_trades = candidate.clone();
         low_trades.total_trades = 0;
         let gate_low_trades = evaluate_promotion_gate(&low_trades, &base, 5);
-        assert!(!gate_low_trades.allowed);
-        assert!(gate_low_trades.reason.contains("insufficient trades"));
+        assert!(gate_low_trades.allowed);
 
-        // Succeeds with 2 sessions, >= 1 trade, and higher return
+        // A one-trade result is also evaluated normally.
         let mut one_trade = candidate.clone();
         one_trade.total_trades = 1;
-        let gate_one = evaluate_promotion_gate(&one_trade, &base, 2);
+        let gate_one = evaluate_promotion_gate(&one_trade, &base, 1);
         assert!(gate_one.allowed);
         assert!(gate_one.beats_baseline);
     }

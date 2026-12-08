@@ -28,6 +28,15 @@ enum Commands {
         #[arg(long)]
         bin: Option<PathBuf>,
     },
+    /// Verify that a macOS app contains the exact binary used to build it
+    VerifyMacos {
+        /// Path to the .app bundle
+        #[arg(long, default_value = "target/release/Bybit BTC Alpha Momentum Trader.app")]
+        app: PathBuf,
+        /// Release binary to compare with the bundle provenance
+        #[arg(long)]
+        bin: Option<PathBuf>,
+    },
     /// Build release binaries and package universal macOS DMG & zip
     ReleaseMacos {
         /// Target DMG output directory
@@ -57,6 +66,7 @@ fn main() -> Result<()> {
 
     match cli.command {
         Commands::BundleMacos { bin } => bundle_macos(&root, bin),
+        Commands::VerifyMacos { app, bin } => verify_macos(&root, app, bin),
         Commands::ReleaseMacos { out_dir, no_notarize } => release_macos(&root, &out_dir, !no_notarize),
         Commands::BuildIcon => build_icon(&root),
         Commands::CheckCross { target } => check_cross(&root, &target),
@@ -91,6 +101,40 @@ fn workspace_version(root: &Path) -> Result<String> {
         return Ok(ver.to_string());
     }
     Ok("0.1.0".to_string())
+}
+
+fn command_output(root: &Path, program: &str, args: &[&str]) -> Option<String> {
+    let output = Command::new(program).current_dir(root).args(args).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn sha256(path: &Path) -> Result<String> {
+    let output = Command::new("shasum")
+        .args(["-a", "256"])
+        .arg(path)
+        .output()
+        .with_context(|| format!("Failed to hash {} with shasum", path.display()))?;
+    if !output.status.success() {
+        bail!("Unable to hash {}", path.display());
+    }
+    let hash = String::from_utf8_lossy(&output.stdout).split_whitespace().next().unwrap_or_default().to_string();
+    if hash.len() != 64 {
+        bail!("Invalid SHA-256 output for {}", path.display());
+    }
+    Ok(hash)
+}
+
+fn build_provenance(root: &Path, bin: &Path, version: &str) -> Result<String> {
+    let binary_sha256 = sha256(bin)?;
+    let git_commit = command_output(root, "git", &["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".to_string());
+    let git_status = command_output(root, "git", &["status", "--porcelain=v1"]).unwrap_or_default();
+    let source_state = if git_status.is_empty() { "clean" } else { "dirty" };
+    Ok(format!(
+        "format=bybit-btc-alpha-build-v1\nversion={version}\nbinary_sha256={binary_sha256}\ngit_commit={git_commit}\ngit_worktree={source_state}\n"
+    ))
 }
 
 /// Packages a compiled terminal binary into a macOS .app bundle.
@@ -132,6 +176,7 @@ fn bundle_macos(root: &Path, bin_opt: Option<PathBuf>) -> Result<()> {
     let app = bin_dir.join("Bybit BTC Alpha Momentum Trader.app");
     let bundle_id = "com.bybit.btc-alpha-momentum-trader";
     let version = workspace_version(root)?;
+    let provenance = build_provenance(root, &bin, &version)?;
 
     println!("Creating macOS bundle: {}", app.display());
     if app.exists() {
@@ -161,6 +206,10 @@ fn bundle_macos(root: &Path, bin_opt: Option<PathBuf>) -> Result<()> {
         let dest_icon = resources_dir.join("AppIcon.icns");
         fs::copy(&icon_src, &dest_icon)?;
     }
+
+    let provenance_path = resources_dir.join("build-id.txt");
+    fs::write(&provenance_path, provenance)
+        .with_context(|| format!("Failed to write {}", provenance_path.display()))?;
 
     let plist = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -194,6 +243,36 @@ fn bundle_macos(root: &Path, bin_opt: Option<PathBuf>) -> Result<()> {
     }
 
     println!("Bundled macOS Application successfully: {}", app.display());
+    Ok(())
+}
+
+fn verify_macos(root: &Path, app_opt: PathBuf, bin_opt: Option<PathBuf>) -> Result<()> {
+    let app = if app_opt.is_absolute() { app_opt } else { root.join(app_opt) };
+    let provenance_path = app.join("Contents/Resources/build-id.txt");
+    let bundled_bin = app.join("Contents/MacOS/bybit-btc-trader");
+    if !provenance_path.exists() || !bundled_bin.exists() {
+        bail!("App is missing build provenance or executable: {}", app.display());
+    }
+    let provenance = fs::read_to_string(&provenance_path)?;
+    let expected = provenance
+        .lines()
+        .find_map(|line| line.strip_prefix("binary_sha256="))
+        .ok_or_else(|| anyhow::anyhow!("build-id.txt has no binary_sha256"))?;
+    let source_bin = bin_opt.map(|p| if p.is_absolute() { p } else { root.join(p) });
+    let default_bin = root.join("target/release/bybit-btc-trader");
+    let actual_path = source_bin.as_deref().unwrap_or(&default_bin);
+    if !actual_path.exists() {
+        bail!(
+            "Release binary for provenance verification was not found at {}; pass --bin explicitly",
+            actual_path.display()
+        );
+    }
+    let actual = sha256(actual_path)?;
+    if actual != expected {
+        bail!("Build provenance mismatch: {} has {}, expected {}", actual_path.display(), actual, expected);
+    }
+    println!("Build provenance verified: {}", app.display());
+    println!("  {}", provenance.trim_end());
     Ok(())
 }
 

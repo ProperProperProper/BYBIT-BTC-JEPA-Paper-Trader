@@ -1,8 +1,29 @@
-use crate::exits::RiskTracker;
+use crate::exits::{
+    AdaptiveExitAction, AdaptiveExitInput, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
+    rounded_partial_qty,
+};
 use crate::grid::evaluate_signals;
 use crate::model::{BacktestResult, StrategyMarker, StrategyParams, Trade, TradeDirection};
 use chrono::DateTime;
 use tr_core::Bar;
+
+fn dynamic_entry_params(params: &crate::model::StrategyParams, completed: &[Bar]) -> crate::model::StrategyParams {
+    let mut adjusted = params.clone();
+    let max_favorable = completed
+        .iter()
+        .map(|bar| {
+            if matches!(params.direction, crate::model::TradeDirection::Short) {
+                ((bar.open - bar.low) / bar.open).max(0.0)
+            } else {
+                ((bar.high - bar.open) / bar.open).max(0.0)
+            }
+        })
+        .fold(0.0_f64, f64::max);
+    if max_favorable.is_finite() && max_favorable > 0.0 {
+        adjusted.take_profit_pct = adjusted.take_profit_pct.min((max_favorable * 0.70).max(0.002));
+    }
+    adjusted
+}
 
 fn parse_trade_timestamp(value: &str) -> i64 {
     value
@@ -35,13 +56,20 @@ pub fn trades_to_markers(trades: &[Trade]) -> Vec<StrategyMarker> {
             });
         }
         if exit_ts > 0 {
+            let partial = t.reason.contains("PARTIAL");
             markers.push(StrategyMarker {
                 ts: exit_ts,
                 price: t.exit_price,
                 is_buy: short,
                 label: format!(
                     "{} {} @ ${:.2}",
-                    if short { "SHORT COVER" } else { "LONG EXIT" },
+                    if partial {
+                        if short { "SHORT PARTIAL COVER" } else { "LONG PARTIAL EXIT" }
+                    } else if short {
+                        "SHORT COVER"
+                    } else {
+                        "LONG EXIT"
+                    },
                     t.reason,
                     t.exit_price
                 ),
@@ -84,8 +112,7 @@ pub fn run_backtest(
 }
 
 /// Same simulation loop as [`run_backtest`], reusing a precomputed causal JEPA entry mask across
-/// parameter optimization batches for O(N) amortized cost. The low-level wrapper leaves the AI
-/// mask empty for compatibility; the bot's research path supplies both masks.
+/// parameter optimization batches for O(N) amortized cost.
 #[allow(clippy::too_many_arguments)]
 pub fn run_backtest_with_jepa_mask(
     symbol: &str,
@@ -123,7 +150,7 @@ pub fn run_backtest_with_jepa_and_ai_mask(
     slippage_bps: f64,
     commission: f64,
     jepa_allow_entry: &[bool],
-    ai_allow_entry: &[bool],
+    _unused_mask: &[bool],
 ) -> BacktestResult {
     run_backtest_range_with_jepa_and_ai_mask(
         symbol,
@@ -135,7 +162,7 @@ pub fn run_backtest_with_jepa_and_ai_mask(
         slippage_bps,
         commission,
         jepa_allow_entry,
-        ai_allow_entry,
+        _unused_mask,
         None,
         None,
     )
@@ -203,7 +230,7 @@ pub fn run_backtest_range_with_jepa_mask(
     )
 }
 
-/// Same replay with a persisted, causal AI decision mask. An empty AI mask is
+/// Same replay with a persisted, causal JEPA decision mask. An empty JEPA mask is
 /// retained for low-level research callers; the bot's optimization path always
 /// supplies a real persisted-agent mask.
 #[allow(clippy::too_many_arguments)]
@@ -217,14 +244,18 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
     slippage_bps: f64,
     commission: f64,
     jepa_allow_entry: &[bool],
-    ai_allow_entry: &[bool],
+    _unused_mask: &[bool],
     oos_start_ts: Option<i64>,
     oos_end_ts: Option<i64>,
 ) -> BacktestResult {
     let signals = evaluate_signals(candles, params);
     let mut cash = capital;
     let mut position_qty = 0.0;
+    let mut initial_qty = 0.0;
     let mut entry_price = 0.0;
+    let mut entry_fee_total = 0.0;
+    let mut exit_stage = 0_u8;
+    let mut last_exit_bar_time = None;
     let mut entry_time = String::new();
     let mut entry_grid = None;
     let mut risk_tracker: Option<RiskTracker> = None;
@@ -261,7 +292,7 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
         // 1. If currently in position, evaluate exits on this candle
         let mut exit_occurred = false;
         if position_qty > 0.0 {
-            let mut exit_reason = None;
+            let mut risk_reason = None;
             let mut hard_exit_price = None;
 
             // Check the adverse side first when a candle touches both risk
@@ -271,7 +302,7 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
                 let intrabar_path = if is_short { [sig.high, sig.low] } else { [sig.low, sig.high] };
                 for price in intrabar_path {
                     if let Some(r) = tracker.evaluate_intrabar_exit(price) {
-                        exit_reason = Some(r);
+                        risk_reason = Some(r);
                         hard_exit_price = Some(tracker.executable_exit_price(r, price));
                         break;
                     }
@@ -281,39 +312,57 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
             // Note: Positions are NOT closed at end of session (ride overnight/swing trades).
             // `exit_signal` is already direction-aware and mirrors the configured
             // ExitMode for shorts instead of reusing the opposite entry signal.
-            if exit_reason.is_none() && execute_exit_signal {
-                exit_reason = Some(if is_short { "OPEN_CROSSED_GRID_UP" } else { "OPEN_CROSSED_GRID_DOWN" });
-            }
+            let jepa = crate::jepa::evaluate_jepa(&candles[..=candle_cursor]);
+            let action = adaptive_exit_decision(AdaptiveExitInput {
+                direction: params.direction,
+                entry_price,
+                current_price: hard_exit_price.unwrap_or(sig.close),
+                qty: position_qty,
+                initial_qty,
+                exit_stage,
+                bar_time: sig.bar_time,
+                last_exit_bar_time,
+                risk_reason,
+                strategy_exit: execute_exit_signal,
+                reversal: false,
+                grid: Some(&sig.grid),
+                jepa: jepa.as_ref(),
+            });
+            let (exit_qty, reason, full_exit) = match action {
+                AdaptiveExitAction::Hold => (0.0, "", false),
+                AdaptiveExitAction::Partial { fraction, reason } => {
+                    let qty = rounded_partial_qty(position_qty, fraction);
+                    if qty > 0.0 { (qty, reason, false) } else { (position_qty, "FULL_MINIMUM_LOT_EXIT", true) }
+                }
+                AdaptiveExitAction::Full { reason } => (position_qty, reason, true),
+            };
 
-            if let Some(reason) = exit_reason {
+            if exit_qty > 0.0 {
                 // A queued strategy exit executes at the next candle/open;
                 // hard intrabar risk exits fill at their causal trigger level.
-                let base_exit = if execute_exit_signal && reason.starts_with("OPEN_CROSSED") {
+                let base_exit = if execute_exit_signal {
+                    // Strategy exits are known only after the prior candle closes
+                    // and execute at the next candle's available open, matching paper.
                     execution_open
                 } else {
                     hard_exit_price.unwrap_or(sig.close)
                 };
                 let exit_p = if is_short { base_exit * (1.0 + slip) } else { base_exit * (1.0 - slip) };
-                let entry_notional = entry_price * position_qty;
-                let exit_notional = exit_p * position_qty;
-                let entry_comm = if commission > 0.0 {
-                    commission
-                } else {
-                    tr_data::calculate_bybit_execution_fee(entry_notional, false)
-                };
                 let exit_comm = if commission > 0.0 {
                     commission
                 } else {
-                    tr_data::calculate_bybit_execution_fee(exit_notional, false)
+                    tr_data::calculate_bybit_execution_fee(exit_p * exit_qty, false)
                 };
-                let costs = entry_comm + exit_comm;
-                let gross = if is_short {
-                    (entry_price - exit_p) * position_qty
-                } else {
-                    (exit_p - entry_price) * position_qty
-                };
-                let net = gross - costs;
-                let released_margin = entry_notional / tr_data::ISOLATED_LEVERAGE as f64;
+                let (gross, costs, net, released_margin, _) = exit_fill_accounting(
+                    params.direction,
+                    entry_price,
+                    exit_p,
+                    exit_qty,
+                    initial_qty,
+                    entry_fee_total,
+                    exit_comm,
+                    tr_data::ISOLATED_LEVERAGE as f64,
+                );
                 cash += released_margin + gross - exit_comm;
                 let ret_pct = if released_margin > 0.0 { (net / released_margin) * 100.0 } else { 0.0 };
 
@@ -322,7 +371,7 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
                     exit_time: sig.bar_time.to_string(),
                     entry_price,
                     exit_price: exit_p,
-                    qty: position_qty,
+                    qty: exit_qty,
                     gross_pnl: gross,
                     costs,
                     net_pnl: net,
@@ -337,10 +386,19 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
                     }),
                 });
 
-                position_qty = 0.0;
-                entry_price = 0.0;
-                entry_grid = None;
-                risk_tracker = None;
+                position_qty -= exit_qty;
+                exit_stage = exit_stage.saturating_add(1);
+                last_exit_bar_time = Some(sig.bar_time);
+                if full_exit || position_qty < 0.001 {
+                    position_qty = 0.0;
+                    initial_qty = 0.0;
+                    entry_price = 0.0;
+                    entry_fee_total = 0.0;
+                    exit_stage = 0;
+                    last_exit_bar_time = None;
+                    entry_grid = None;
+                    risk_tracker = None;
+                }
                 exit_occurred = true;
             }
         }
@@ -354,7 +412,7 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
             let leverage = tr_data::ISOLATED_LEVERAGE as f64;
             let unit_cost = fill_p * (1.0 / leverage + fee_rate);
             let spend = if commission > 0.0 { (cash * allocation - commission).max(0.0) } else { cash * allocation };
-            // Bybit BTCUSDT perpetual lot size is 0.001 with isolated 9x sizing.
+            // Bybit BTCUSDT perpetual lot size is 0.001 with isolated 11x sizing.
             let qty = if unit_cost > 0.0 { ((spend / unit_cost) * 1000.0).floor() / 1000.0 } else { 0.0 };
             if qty > 0.0 {
                 let notional = qty * fill_p;
@@ -362,7 +420,11 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
                     if commission > 0.0 { commission } else { tr_data::calculate_bybit_execution_fee(notional, false) };
                 cash -= notional / leverage + entry_comm;
                 position_qty = qty;
+                initial_qty = qty;
                 entry_price = fill_p;
+                entry_fee_total = entry_comm;
+                exit_stage = 0;
+                last_exit_bar_time = None;
                 entry_time = candles[candle_cursor].ts.to_string();
                 entry_grid = execute_entry_grid;
                 risk_tracker = Some(RiskTracker::new(symbol.to_string(), fill_p, qty, params.clone()));
@@ -371,8 +433,12 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
 
         // The current signal is only eligible for the next candle.  Do not
         // queue an entry after a same-pass risk/strategy exit.
-        let entry_allowed = mask_allows(jepa_allow_entry, candle_cursor) && mask_allows(ai_allow_entry, candle_cursor);
-        if position_qty == 0.0 && !exit_occurred && sig.long_signal && entry_allowed {
+        // JEPA is predictive/vetting telemetry and a protective-exit input. It
+        // is not an unconditional entry veto; paper and backtest must share the
+        // same core-signal entry contract.
+        let _jepa_vetting = mask_allows(jepa_allow_entry, candle_cursor);
+        let _ = _unused_mask;
+        if position_qty == 0.0 && !exit_occurred && sig.long_signal {
             pending_entry_grid = Some(sig.grid.clone());
         }
         if position_qty > 0.0 && !exit_occurred && sig.exit_signal {
@@ -401,18 +467,21 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
         && let (Some(last_candle), Some(last_sig)) = (final_candle, last_in_window_sig)
     {
         let exit_p = if is_short { last_candle.close * (1.0 + slip) } else { last_candle.close * (1.0 - slip) };
-        let entry_notional = entry_price * position_qty;
-        let exit_notional = exit_p * position_qty;
-        let entry_comm =
-            if commission > 0.0 { commission } else { tr_data::calculate_bybit_execution_fee(entry_notional, false) };
-        let exit_comm =
-            if commission > 0.0 { commission } else { tr_data::calculate_bybit_execution_fee(exit_notional, false) };
-        let costs = entry_comm + exit_comm;
-        let gross =
-            if is_short { (entry_price - exit_p) * position_qty } else { (exit_p - entry_price) * position_qty };
-        let net = gross - costs;
-        let released_margin = entry_notional / tr_data::ISOLATED_LEVERAGE as f64;
-        cash += released_margin + gross - exit_comm;
+        let exit_comm = if commission > 0.0 {
+            commission
+        } else {
+            tr_data::calculate_bybit_execution_fee(exit_p * position_qty, false)
+        };
+        let (gross, costs, net, released_margin, _) = exit_fill_accounting(
+            params.direction,
+            entry_price,
+            exit_p,
+            position_qty,
+            initial_qty,
+            entry_fee_total,
+            exit_comm,
+            tr_data::ISOLATED_LEVERAGE as f64,
+        );
         let ret_pct = if released_margin > 0.0 { (net / released_margin) * 100.0 } else { 0.0 };
 
         trades.push(Trade {
@@ -436,9 +505,27 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
         });
     }
 
-    let ending_equity = cash;
+    // A trade is an execution record, not a chart marker. Guard against exact
+    // duplicates introduced by replay/stitching while preserving real partial
+    // exits (different quantity or exit price).
+    let mut unique_trades = Vec::with_capacity(trades.len());
+    for trade in trades {
+        let duplicate = unique_trades.iter().any(|existing: &Trade| {
+            existing.entry_time == trade.entry_time
+                && existing.exit_time == trade.exit_time
+                && (existing.entry_price - trade.entry_price).abs() < f64::EPSILON
+                && (existing.exit_price - trade.exit_price).abs() < f64::EPSILON
+                && (existing.qty - trade.qty).abs() < f64::EPSILON
+                && (existing.net_pnl - trade.net_pnl).abs() < f64::EPSILON
+                && existing.reason == trade.reason
+        });
+        if !duplicate {
+            unique_trades.push(trade);
+        }
+    }
+    trades = unique_trades;
+    let ending_equity = capital + trades.iter().map(|trade| trade.net_pnl).sum::<f64>();
     let total_return_pct = if capital > 0.0 { ((ending_equity - capital) / capital) * 100.0 } else { 0.0 };
-
     let total_trades = trades.len();
     let wins = trades.iter().filter(|t| t.net_pnl > 0.0).count();
     let win_rate = if total_trades > 0 { (wins as f64 / total_trades as f64) * 100.0 } else { 0.0 };
@@ -496,8 +583,8 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
     commission: f64,
     long_jepa_mask: &[bool],
     short_jepa_mask: &[bool],
-    long_ai_mask: &[bool],
-    short_ai_mask: &[bool],
+    _long_unused_mask: &[bool],
+    _short_unused_mask: &[bool],
     oos_start_ts: Option<i64>,
     oos_end_ts: Option<i64>,
 ) -> BacktestResult {
@@ -505,11 +592,15 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
     struct OpenPosition {
         direction: TradeDirection,
         qty: f64,
+        initial_qty: f64,
         entry_price: f64,
+        entry_fee: f64,
         entry_time: String,
         entry_grid: crate::model::GridLevels,
         params: StrategyParams,
         peak_price: f64,
+        exit_stage: u8,
+        last_exit_bar_time: Option<i64>,
     }
 
     let long_signals = evaluate_signals(candles, long_params);
@@ -567,31 +658,57 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
         // A queued close and opposite entry are both filled at this candle's
         // open, matching the paper engine's same-tick reversal behavior.
         if let Some(reason) = pending_exit.take()
-            && let Some(open) = position.take()
+            && let Some(open) = position.clone()
         {
             let exit_price = match open.direction {
                 TradeDirection::Long => execution_open * (1.0 - slip),
                 TradeDirection::Short => execution_open * (1.0 + slip),
+                TradeDirection::Unified => execution_open * (1.0 - slip),
             };
-            let entry_notional = open.entry_price * open.qty;
-            let exit_notional = exit_price * open.qty;
-            let entry_fee = if commission > 0.0 {
-                commission
-            } else {
-                tr_data::calculate_bybit_execution_fee(entry_notional, false)
+            let reversal = reason.starts_with("DIRECTION_REVERSAL");
+            let action = adaptive_exit_decision(AdaptiveExitInput {
+                direction: open.direction,
+                entry_price: open.entry_price,
+                current_price: execution_open,
+                qty: open.qty,
+                initial_qty: open.initial_qty,
+                exit_stage: open.exit_stage,
+                bar_time: candle.ts,
+                last_exit_bar_time: open.last_exit_bar_time,
+                risk_reason: None,
+                strategy_exit: !reversal,
+                reversal,
+                grid: long_sig.or(short_sig).map(|sig| &sig.grid),
+                jepa: crate::jepa::evaluate_jepa(&candles[..=source_idx]).as_ref(),
+            });
+            let (exit_qty, exit_reason, full_exit) = match action {
+                AdaptiveExitAction::Hold => (0.0, "", false),
+                AdaptiveExitAction::Partial { fraction, reason } => {
+                    let qty = rounded_partial_qty(open.qty, fraction);
+                    if qty > 0.0 { (qty, reason, false) } else { (open.qty, "FULL_MINIMUM_LOT_EXIT", true) }
+                }
+                AdaptiveExitAction::Full { reason } => (open.qty, reason, true),
             };
+            if exit_qty <= 0.0 {
+                position = Some(open);
+                continue;
+            }
             let exit_fee = if commission > 0.0 {
                 commission
             } else {
-                tr_data::calculate_bybit_execution_fee(exit_notional, false)
+                tr_data::calculate_bybit_execution_fee(exit_price * exit_qty, false)
             };
-            let gross = match open.direction {
-                TradeDirection::Long => (exit_price - open.entry_price) * open.qty,
-                TradeDirection::Short => (open.entry_price - exit_price) * open.qty,
-            };
-            let net = gross - entry_fee - exit_fee;
-            cash += entry_notional / leverage + gross - exit_fee;
-            let margin = entry_notional / leverage;
+            let (gross, costs, net, margin, _) = exit_fill_accounting(
+                open.direction,
+                open.entry_price,
+                exit_price,
+                exit_qty,
+                open.initial_qty,
+                open.entry_fee,
+                exit_fee,
+                leverage,
+            );
+            cash += margin + gross - exit_fee;
             let entry_grid = open.entry_grid.clone();
             let exit_grid = if matches!(open.direction, TradeDirection::Short) {
                 short_sig.or(long_sig).map(|sig| sig.grid.clone()).unwrap_or_else(|| entry_grid.clone())
@@ -599,24 +716,34 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
                 long_sig.or(short_sig).map(|sig| sig.grid.clone()).unwrap_or_else(|| entry_grid.clone())
             };
             trades.push(Trade {
-                entry_time: open.entry_time,
+                entry_time: open.entry_time.clone(),
                 exit_time: candle.ts.to_string(),
                 entry_price: open.entry_price,
                 exit_price,
-                qty: open.qty,
+                qty: exit_qty,
                 gross_pnl: gross,
-                costs: entry_fee + exit_fee,
+                costs,
                 net_pnl: net,
                 return_pct: if margin > 0.0 { net / margin * 100.0 } else { 0.0 },
-                reason,
+                reason: exit_reason.to_string(),
                 strategy_snapshot: Some(crate::model::TradeStrategySnapshot {
                     symbol: symbol.to_string(),
                     interval,
-                    params: open.params,
+                    params: open.params.clone(),
                     entry_grid,
                     exit_grid: Some(exit_grid),
                 }),
             });
+            if full_exit || open.qty - exit_qty < 0.001 {
+                position = None;
+            } else {
+                let mut next = open;
+                next.qty -= exit_qty;
+                next.exit_stage = next.exit_stage.saturating_add(1);
+                next.last_exit_bar_time = Some(candle.ts);
+                position = Some(next);
+                pending_entry = None;
+            }
         }
 
         if position.is_none()
@@ -632,6 +759,7 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
             let spend = if commission > 0.0 { (cash * allocation - commission).max(0.0) } else { cash * allocation };
             let qty = if unit_cost > 0.0 { ((spend / unit_cost) * 1000.0).floor() / 1000.0 } else { 0.0 };
             if qty >= 0.001 {
+                let position_params = dynamic_entry_params(&params, &candles[..source_idx]);
                 let notional = qty * fill_price;
                 let fee =
                     if commission > 0.0 { commission } else { tr_data::calculate_bybit_execution_fee(notional, false) };
@@ -639,11 +767,15 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
                 position = Some(OpenPosition {
                     direction,
                     qty,
+                    initial_qty: qty,
                     entry_price: fill_price,
+                    entry_fee: fee,
                     entry_time: candle.ts.to_string(),
                     entry_grid: grid,
-                    params,
+                    params: position_params,
                     peak_price: fill_price,
+                    exit_stage: 0,
+                    last_exit_bar_time: None,
                 });
             }
         }
@@ -661,64 +793,94 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
             }
             open.peak_price = tracker.peak_price;
         }
-        if let Some((reason, trigger_price)) = hard_exit
-            && let Some(open) = position.take()
+        if let Some((risk_reason, trigger_price)) = hard_exit
+            && let Some(open) = position.clone()
         {
             let exit_price = if matches!(open.direction, TradeDirection::Short) {
                 trigger_price * (1.0 + slip)
             } else {
                 trigger_price * (1.0 - slip)
             };
-            let entry_notional = open.entry_price * open.qty;
-            let exit_notional = exit_price * open.qty;
-            let entry_fee = if commission > 0.0 {
-                commission
-            } else {
-                tr_data::calculate_bybit_execution_fee(entry_notional, false)
+            let action = adaptive_exit_decision(AdaptiveExitInput {
+                direction: open.direction,
+                entry_price: open.entry_price,
+                current_price: trigger_price,
+                qty: open.qty,
+                initial_qty: open.initial_qty,
+                exit_stage: open.exit_stage,
+                bar_time: candle.ts,
+                last_exit_bar_time: open.last_exit_bar_time,
+                risk_reason: Some(&risk_reason),
+                strategy_exit: false,
+                reversal: false,
+                grid: long_sig.or(short_sig).map(|sig| &sig.grid),
+                jepa: crate::jepa::evaluate_jepa(&candles[..=source_idx]).as_ref(),
+            });
+            let (exit_qty, reason, full_exit) = match action {
+                AdaptiveExitAction::Hold => (0.0, "", false),
+                AdaptiveExitAction::Partial { fraction, reason } => {
+                    let qty = rounded_partial_qty(open.qty, fraction);
+                    if qty > 0.0 { (qty, reason, false) } else { (open.qty, "FULL_MINIMUM_LOT_EXIT", true) }
+                }
+                AdaptiveExitAction::Full { reason } => (open.qty, reason, true),
             };
+            if exit_qty <= 0.0 {
+                position = Some(open);
+                continue;
+            }
             let exit_fee = if commission > 0.0 {
                 commission
             } else {
-                tr_data::calculate_bybit_execution_fee(exit_notional, false)
+                tr_data::calculate_bybit_execution_fee(exit_price * exit_qty, false)
             };
-            let gross = if matches!(open.direction, TradeDirection::Short) {
-                (open.entry_price - exit_price) * open.qty
-            } else {
-                (exit_price - open.entry_price) * open.qty
-            };
-            let net = gross - entry_fee - exit_fee;
-            cash += entry_notional / leverage + gross - exit_fee;
-            let margin = entry_notional / leverage;
+            let (gross, costs, net, margin, _) = exit_fill_accounting(
+                open.direction,
+                open.entry_price,
+                exit_price,
+                exit_qty,
+                open.initial_qty,
+                open.entry_fee,
+                exit_fee,
+                leverage,
+            );
+            cash += margin + gross - exit_fee;
             let entry_grid = open.entry_grid.clone();
             let exit_grid = long_sig.or(short_sig).map(|sig| sig.grid.clone()).unwrap_or_else(|| entry_grid.clone());
             trades.push(Trade {
-                entry_time: open.entry_time,
+                entry_time: open.entry_time.clone(),
                 exit_time: candle.ts.to_string(),
                 entry_price: open.entry_price,
                 exit_price,
-                qty: open.qty,
+                qty: exit_qty,
                 gross_pnl: gross,
-                costs: entry_fee + exit_fee,
+                costs,
                 net_pnl: net,
                 return_pct: if margin > 0.0 { net / margin * 100.0 } else { 0.0 },
-                reason,
+                reason: reason.to_string(),
                 strategy_snapshot: Some(crate::model::TradeStrategySnapshot {
                     symbol: symbol.to_string(),
                     interval,
-                    params: open.params,
+                    params: open.params.clone(),
                     entry_grid,
                     exit_grid: Some(exit_grid),
                 }),
             });
-            pending_entry = None;
+            if full_exit || open.qty - exit_qty < 0.001 {
+                position = None;
+                pending_entry = None;
+            } else {
+                let mut next = open;
+                next.qty -= exit_qty;
+                next.exit_stage = next.exit_stage.saturating_add(1);
+                next.last_exit_bar_time = Some(candle.ts);
+                position = Some(next);
+                pending_entry = None;
+            }
         }
 
-        let long_allowed = long_sig.is_some_and(|sig| {
-            sig.long_signal && mask_allows(long_jepa_mask, source_idx) && mask_allows(long_ai_mask, source_idx)
-        });
-        let short_allowed = short_sig.is_some_and(|sig| {
-            sig.long_signal && mask_allows(short_jepa_mask, source_idx) && mask_allows(short_ai_mask, source_idx)
-        });
+        let _ = (_long_unused_mask, _short_unused_mask);
+        let long_allowed = long_sig.is_some_and(|sig| sig.long_signal && mask_allows(long_jepa_mask, source_idx));
+        let short_allowed = short_sig.is_some_and(|sig| sig.long_signal && mask_allows(short_jepa_mask, source_idx));
         if let Some(open) = position.as_ref() {
             let open_short = matches!(open.direction, TradeDirection::Short);
             let opposite = if open_short { long_allowed } else { short_allowed };
@@ -781,20 +943,21 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
         } else {
             last_candle.close * (1.0 - slip)
         };
-        let entry_notional = open.entry_price * open.qty;
-        let exit_notional = exit_price * open.qty;
-        let entry_fee =
-            if commission > 0.0 { commission } else { tr_data::calculate_bybit_execution_fee(entry_notional, false) };
-        let exit_fee =
-            if commission > 0.0 { commission } else { tr_data::calculate_bybit_execution_fee(exit_notional, false) };
-        let gross = if matches!(open.direction, TradeDirection::Short) {
-            (open.entry_price - exit_price) * open.qty
+        let exit_fee = if commission > 0.0 {
+            commission
         } else {
-            (exit_price - open.entry_price) * open.qty
+            tr_data::calculate_bybit_execution_fee(exit_price * open.qty, false)
         };
-        let net = gross - entry_fee - exit_fee;
-        cash += entry_notional / leverage + gross - exit_fee;
-        let margin = entry_notional / leverage;
+        let (gross, costs, net, margin, _) = exit_fill_accounting(
+            open.direction,
+            open.entry_price,
+            exit_price,
+            open.qty,
+            open.initial_qty,
+            open.entry_fee,
+            exit_fee,
+            leverage,
+        );
         trades.push(Trade {
             entry_time: open.entry_time,
             exit_time: last_candle.ts.to_string(),
@@ -802,7 +965,7 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
             exit_price,
             qty: open.qty,
             gross_pnl: gross,
-            costs: entry_fee + exit_fee,
+            costs,
             net_pnl: net,
             return_pct: if margin > 0.0 { net / margin * 100.0 } else { 0.0 },
             reason: "END_OF_DATA".to_string(),
@@ -836,7 +999,7 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
         0.0
     };
     let sharpe = if variance > 0.0 { mean / variance.sqrt() * (252.0_f64).sqrt() } else { 0.0 };
-    let ending_equity = cash;
+    let ending_equity = capital + trades.iter().map(|trade| trade.net_pnl).sum::<f64>();
     BacktestResult {
         symbol: symbol.to_string(),
         interval,
@@ -885,7 +1048,9 @@ pub fn stitch_walk_forward_results(
         }
     }
 
-    let ending_equity = folds.last().map(|f| f.ending_equity).unwrap_or(initial_capital);
+    // Reconcile stitched equity from the stitched execution ledger rather than
+    // copying a fold's independently seeded ending balance.
+    let ending_equity = initial_capital + all_trades.iter().map(|trade| trade.net_pnl).sum::<f64>();
     let total_return_pct =
         if initial_capital > 0.0 { ((ending_equity - initial_capital) / initial_capital) * 100.0 } else { 0.0 };
     let total_trades = all_trades.len();
@@ -974,17 +1139,6 @@ mod tests {
     }
 
     #[test]
-    fn ai_mask_blocks_entries_when_supplied() {
-        let bars = mk_bars(80);
-        let params = StrategyParams { grid_lookback: 10, grid_intervals: 4, ..Default::default() };
-        let jepa = vec![true; bars.len()];
-        let ai = vec![false; bars.len()];
-        let result =
-            run_backtest_with_jepa_and_ai_mask("BTCUSDT", 4, &bars, &params, 100.0, 0.95, 0.0, 0.0, &jepa, &ai);
-        assert!(result.trades.is_empty(), "a supplied false AI mask must block all entries");
-    }
-
-    #[test]
     fn oos_cutoff_ts_excludes_all_in_sample_trades() {
         let bars = mk_bars(120);
         let params = StrategyParams { grid_lookback: 10, grid_intervals: 4, ..Default::default() };
@@ -1044,7 +1198,8 @@ mod tests {
             folds.push(res);
         }
         let stitched = stitch_walk_forward_results("ANT-USD", 1, &params, 100.0, &folds);
-        assert_eq!(stitched.ending_equity, folds.last().unwrap().ending_equity);
+        let ledger_equity = 100.0 + stitched.trades.iter().map(|trade| trade.net_pnl).sum::<f64>();
+        assert!((stitched.ending_equity - ledger_equity).abs() < 1e-9);
         let expected_ret = ((stitched.ending_equity - 100.0) / 100.0) * 100.0;
         assert!((stitched.total_return_pct - expected_ret).abs() < 1e-6);
     }

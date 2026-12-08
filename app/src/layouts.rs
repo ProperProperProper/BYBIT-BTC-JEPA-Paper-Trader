@@ -1,6 +1,6 @@
 //! Named, saved workspace layouts: the dock tree, each pane's kind and settings, link
 //! groups and popped-out windows. Stored one JSON file per layout in
-//! `<data dir>/layouts/` (`~/Library/Application Support/us-qfex-trader/layouts` on macOS),
+//! `<data dir>/layouts/` under the repository-local runtime directory,
 //! so they can be shared, hand-edited, imported and exported.
 
 use std::collections::HashSet;
@@ -12,7 +12,6 @@ use tr_chart::drawings::Drawing;
 use tr_chart::scene::ChartType;
 use tr_core::Timeframe;
 
-use crate::action::FeedFilter;
 use crate::command::IndicatorSpec;
 use crate::dock::{Node, PaneId};
 use crate::layout::Layout;
@@ -67,16 +66,10 @@ pub enum PaneSettings {
         compare: Option<String>,
         #[serde(default = "yes")]
         show_volume: bool,
-        #[serde(default = "yes")]
-        show_congress: bool,
         #[serde(default)]
         magnet: bool,
     },
-    /// Congress feed with its filter (`None` = unfiltered).
-    Feed(Option<FeedSettings>),
     Ticker(String),
-    Profile(String),
-    Politicians,
     Alerts,
     Watchlist,
     Help,
@@ -124,26 +117,6 @@ pub enum PaneSettings {
 
 fn yes() -> bool {
     true
-}
-
-/// Serializable mirror of the Congress feed filter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct FeedSettings {
-    pub buys: Option<bool>,
-    pub tickers_only: bool,
-}
-
-impl From<FeedFilter> for FeedSettings {
-    fn from(_f: FeedFilter) -> Self {
-        Self::default()
-    }
-}
-
-impl From<FeedSettings> for FeedFilter {
-    fn from(_f: FeedSettings) -> Self {
-        Self
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -287,7 +260,6 @@ pub fn chart_settings(symbol: &str, d: &crate::prefs::PanelDefaults) -> PaneSett
         drawings: Vec::new(),
         compare: None,
         show_volume: d.show_volume,
-        show_congress: false,
         magnet: false,
     }
 }
@@ -507,22 +479,6 @@ mod tests {
             LayoutDoc::from_json(br#"{"version":99,"name":"F","dock":{"type":"tabs","panes":[]},"panes":[]}"#).is_err()
         );
         assert!(LayoutDoc::from_json(b"not json").is_err());
-    }
-
-    #[test]
-    fn older_pane_settings_still_load() {
-        // Chart settings written before volume/congress/magnet were persisted.
-        let raw = r#"{"name":"Old","dock":{"type":"tabs","panes":[1]},"panes":[{"id":1,"Chart":{"symbol":"AAPL",
-            "tf":"M1","chart_type":"Line","log":true,"indicators":[],"drawings":[],"compare":null}},
-            {"id":2,"Feed":null}]}"#;
-        let doc = LayoutDoc::from_json(raw.as_bytes()).unwrap();
-        match &doc.panes[0].settings {
-            PaneSettings::Chart { show_volume, show_congress, magnet, log, .. } => {
-                assert!(*show_volume && *show_congress && !*magnet && *log)
-            }
-            other => panic!("{other:?}"),
-        }
-        assert_eq!(doc.panes[1].settings, PaneSettings::Feed(None));
     }
 
     #[test]

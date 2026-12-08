@@ -1,0 +1,21 @@
+{
+  "interval": 7,
+  "mode": "PAPER",
+  "params": {
+    "direction": "unified",
+    "entry_mode": "any_grid_cross",
+    "exit_mode": "any_grid_cross_down",
+    "fast_sma_period": 7,
+    "grid_intervals": 4,
+    "grid_lookback": 22,
+    "min_rel_volume": 0.15,
+    "slow_sma_period": 14,
+    "stop_loss_pct": 0.02,
+    "take_profit_pct": 0.03,
+    "trailing_activation_pct": 0.01,
+    "trailing_stop_pct": 0.002
+  },
+  "short_params": null,
+  "symbol": "BTCUSDT",
+  "updated_at": ""
+}

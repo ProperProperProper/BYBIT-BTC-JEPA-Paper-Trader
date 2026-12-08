@@ -178,19 +178,12 @@ pub struct PanelDefaults {
     pub chart_type: ChartType,
     pub timeframe: Timeframe,
     pub show_volume: bool,
-    pub congress_markers: bool,
     pub book_depth: usize,
 }
 
 impl Default for PanelDefaults {
     fn default() -> Self {
-        Self {
-            chart_type: ChartType::Candles,
-            timeframe: Timeframe::M4,
-            show_volume: true,
-            congress_markers: false,
-            book_depth: 20,
-        }
+        Self { chart_type: ChartType::Candles, timeframe: Timeframe::M4, show_volume: true, book_depth: 20 }
     }
 }
 
@@ -283,11 +276,8 @@ pub struct HlAgent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Action {
     Help,
-    Congress,
-    Politicians,
     Alerts,
     Watchlist,
-    Refresh,
     FrameTiming,
     Portfolio,
     Positions,
@@ -314,8 +304,6 @@ pub enum Action {
     NewOrderBook,
     NewWorldMarkets,
     NewYieldCurve,
-    NewCongress,
-    NewPoliticians,
     NewAlerts,
     NewSearch,
     NewOptions,
@@ -338,13 +326,10 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 53] = [
+    pub const ALL: [Action; 48] = [
         Action::Help,
-        Action::Congress,
-        Action::Politicians,
         Action::Alerts,
         Action::Watchlist,
-        Action::Refresh,
         Action::FrameTiming,
         Action::Portfolio,
         Action::Positions,
@@ -371,8 +356,6 @@ impl Action {
         Action::NewOrderBook,
         Action::NewWorldMarkets,
         Action::NewYieldCurve,
-        Action::NewCongress,
-        Action::NewPoliticians,
         Action::NewAlerts,
         Action::NewSearch,
         Action::NewOptions,
@@ -397,11 +380,8 @@ impl Action {
     pub fn label(self) -> String {
         match self {
             Action::Help => "Help".into(),
-            Action::Congress => "Congress feed".into(),
-            Action::Politicians => "Politicians".into(),
             Action::Alerts => "Alerts".into(),
             Action::Watchlist => "Watchlist".into(),
-            Action::Refresh => "Refresh Congress filings".into(),
             Action::FrameTiming => "Frame timing readout".into(),
             Action::Portfolio => "Brokerage portfolio".into(),
             Action::Positions => "Brokerage positions".into(),
@@ -428,8 +408,6 @@ impl Action {
             Action::NewOrderBook => "New Order book pane".into(),
             Action::NewWorldMarkets => "New World markets pane".into(),
             Action::NewYieldCurve => "New Yield curve pane".into(),
-            Action::NewCongress => "New Congress feed pane".into(),
-            Action::NewPoliticians => "New Politicians pane".into(),
             Action::NewAlerts => "New Alerts pane".into(),
             Action::NewSearch => "New Security search pane".into(),
             Action::NewOptions => "New Options chain pane".into(),
@@ -487,8 +465,6 @@ impl Action {
             Action::NewOrderBook => "BOOK",
             Action::NewWorldMarkets => "WEI",
             Action::NewYieldCurve => "GC",
-            Action::NewCongress => "CONG",
-            Action::NewPoliticians => "POL",
             Action::NewAlerts => "ALRT",
             Action::NewSearch => "SECF",
             Action::NewOptions => "OMON",
@@ -637,11 +613,8 @@ impl Default for Keymap {
             m.insert(a, k.to_string());
         };
         bind(Action::Help, "F1");
-        bind(Action::Congress, "F2");
-        bind(Action::Politicians, "F3");
         bind(Action::Alerts, "F4");
         bind(Action::Watchlist, "F5");
-        bind(Action::Refresh, "F6");
         bind(Action::FrameTiming, "F12");
         bind(Action::Portfolio, "F7");
         bind(Action::Positions, "F8");
@@ -671,6 +644,7 @@ impl Default for Keymap {
         bind(Action::Magnet, "Alt+M");
         // ⌘1…⌘9, ⌘0 open panels; ⌥1…⌥9 switch saved layouts.
         bind(Action::NewOptions, "Cmd+Shift+O");
+        bind(Action::NewSearch, "Cmd+0");
         bind(Action::SwapSidebarSide, "Cmd+Alt+S");
         bind(Action::NextTheme, "Cmd+Alt+T");
         for (i, a) in Action::ALL.iter().filter(|a| a.panel_spec().is_some() && **a != Action::NewOptions).enumerate() {
@@ -856,7 +830,7 @@ mod tests {
         assert_eq!(k.action_for(Key::Tab, Modifiers::SHIFT), Some(Action::PrevPane));
         assert_eq!(k.action_for(Key::Tab, Modifiers::NONE), Some(Action::NextPane));
         assert_eq!(k.action_for(Key::Num1, Modifiers::COMMAND), Some(Action::NewChart));
-        assert_eq!(k.action_for(Key::Num0, Modifiers::COMMAND), Some(Action::NewSearch));
+        assert_eq!(k.action_for(Key::Num8, Modifiers::COMMAND), Some(Action::NewSearch));
         assert_eq!(k.action_for(Key::Num3, Modifiers::ALT), Some(Action::Layout3));
         assert_eq!(k.action_for(Key::K, Modifiers::COMMAND), Some(Action::CommandPalette));
         // Every action has a default binding, and no two share one.

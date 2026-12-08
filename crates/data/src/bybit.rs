@@ -27,7 +27,7 @@ pub const PAPER_ONLY: bool = true;
 // Hard safety lock: paper orders only until the project owner explicitly
 // authorizes live mirroring in a separate change.
 pub const LIVE_MIRROR_ENABLED: bool = false;
-pub const ISOLATED_LEVERAGE: u8 = 9;
+pub const ISOLATED_LEVERAGE: u8 = 11;
 pub const MAX_CONCURRENT_POSITIONS: usize = 1;
 pub const MAKER_FEE_RATE: f64 = 0.0002;
 pub const TAKER_FEE_RATE: f64 = 0.00055;
@@ -43,6 +43,29 @@ pub const REQUIRED_ONE_MINUTE_BARS: usize = TESTING_WINDOW_ONE_MINUTE_BARS + WAR
 
 pub fn calculate_bybit_execution_fee(notional: f64, is_maker: bool) -> f64 {
     notional.max(0.0) * if is_maker { MAKER_FEE_RATE } else { TAKER_FEE_RATE }
+}
+
+/// A real Bybit execution fill returned by the authenticated execution-history
+/// endpoint. This is read-only and is deliberately separate from paper fills.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct BybitExecutionFill {
+    pub exec_id: String,
+    pub order_id: String,
+    pub ts_ms: i64,
+    pub side: String,
+    pub price: f64,
+    pub qty: f64,
+    pub fee: f64,
+    pub is_maker: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct BybitPositionRisk {
+    pub side: String,
+    pub size: f64,
+    pub entry_price: f64,
+    pub stop_loss: f64,
+    pub take_profit: f64,
 }
 
 #[derive(Clone)]
@@ -268,6 +291,57 @@ impl BybitClient {
         Ok(response)
     }
 
+    /// Fetch only actual BTCUSDT fills in the requested time range. The caller
+    /// anchors `end_ms` to the latest completed strategy candle and supplies a
+    /// 24-hour lookback; unfilled orders are never returned.
+    pub async fn fetch_execution_fills(&self, start_ms: i64, end_ms: i64) -> Result<Vec<BybitExecutionFill>> {
+        let start_ms = start_ms.max(0);
+        let end_ms = end_ms.max(start_ms);
+        let query =
+            format!("category={BYBIT_CATEGORY}&symbol={BYBIT_SYMBOL}&limit=100&startTime={start_ms}&endTime={end_ms}");
+        let response = self.fetch_order_status_endpoint("/v5/execution/list", &query).await?;
+        if response["retCode"].as_i64() != Some(0) {
+            bail!("Bybit execution history rejected: {}", response["retMsg"].as_str().unwrap_or("unknown error"));
+        }
+        Ok(response["result"]["list"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| {
+                Some(BybitExecutionFill {
+                    exec_id: row["execId"].as_str()?.to_string(),
+                    order_id: row["orderId"].as_str().unwrap_or_default().to_string(),
+                    ts_ms: row["execTime"].as_str()?.parse().ok()?,
+                    side: row["side"].as_str().unwrap_or_default().to_string(),
+                    price: row["execPrice"].as_str()?.parse().ok()?,
+                    qty: row["execQty"].as_str()?.parse().ok()?,
+                    fee: row["execFee"].as_str().and_then(|v| v.parse().ok()).unwrap_or(0.0),
+                    is_maker: row["isMaker"].as_str().is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
+                })
+            })
+            .collect())
+    }
+
+    pub async fn fetch_position_risk(&self) -> Result<Option<BybitPositionRisk>> {
+        let query = format!("category={BYBIT_CATEGORY}&symbol={BYBIT_SYMBOL}");
+        let response = self.fetch_order_status_endpoint("/v5/position/list", &query).await?;
+        if response["retCode"].as_i64() != Some(0) {
+            bail!("Bybit position query rejected: {}", response["retMsg"].as_str().unwrap_or("unknown error"));
+        }
+        let Some(row) = response["result"]["list"].as_array().and_then(|rows| rows.first()) else { return Ok(None) };
+        let size = row["size"].as_str().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        if size <= 0.0 {
+            return Ok(None);
+        }
+        Ok(Some(BybitPositionRisk {
+            side: row["side"].as_str().unwrap_or_default().to_string(),
+            size,
+            entry_price: row["avgPrice"].as_str().and_then(|v| v.parse().ok()).unwrap_or(0.0),
+            stop_loss: row["stopLoss"].as_str().and_then(|v| v.parse().ok()).unwrap_or(0.0),
+            take_profit: row["takeProfit"].as_str().and_then(|v| v.parse().ok()).unwrap_or(0.0),
+        }))
+    }
+
     async fn fetch_live_order_status(&self, order_id: &str) -> Result<Option<(String, f64)>> {
         let query = format!("category={BYBIT_CATEGORY}&symbol={BYBIT_SYMBOL}&orderId={order_id}");
         let response = self.fetch_order_status_endpoint("/v5/order/realtime", &query).await?;
@@ -393,7 +467,7 @@ impl BybitClient {
     }
 
     #[allow(dead_code)]
-    async fn enforce_isolated_9x(&self) -> Result<()> {
+    async fn enforce_isolated_11x(&self) -> Result<()> {
         let margin = serde_json::json!({
             "category": BYBIT_CATEGORY,
             "symbol": BYBIT_SYMBOL,
@@ -850,7 +924,7 @@ mod tests {
         assert!(PAPER_ONLY);
         assert!(!LIVE_MIRROR_ENABLED);
         assert_eq!(BYBIT_SYMBOL, "BTCUSDT");
-        assert_eq!(ISOLATED_LEVERAGE, 9);
+        assert_eq!(ISOLATED_LEVERAGE, 11);
         assert_eq!(MAX_CONCURRENT_POSITIONS, 1);
     }
     #[test]

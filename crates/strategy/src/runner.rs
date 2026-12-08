@@ -4,6 +4,7 @@
 //! on background threads without blocking user interfaces or synchronous operations.
 
 use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -102,6 +103,32 @@ impl PaperTradingRunner {
         let (cmd_tx, mut cmd_rx): (UnboundedSender<BotCommand>, UnboundedReceiver<BotCommand>) = unbounded_channel();
 
         let mut bot = PaperTradingBot::new(config_root);
+        let lock_path = bot.config_root.join("paper_runner.lock");
+        let instance_lock =
+            match OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&lock_path) {
+                Ok(file) => {
+                    #[cfg(unix)]
+                    {
+                        use std::os::fd::AsRawFd;
+                        let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+                        if !locked {
+                            bot.stop();
+                            bot.status_message = "Paper runner already active; second instance blocked".into();
+                            tracing::error!(path = %lock_path.display(), "Refusing to start a second paper runner");
+                            let snapshot = Arc::new(RwLock::new(BotSnapshot::from_bot(&bot, 0)));
+                            return Self { cmd_tx, snapshot };
+                        }
+                    }
+                    file
+                }
+                Err(error) => {
+                    bot.stop();
+                    bot.status_message = format!("Paper runner lock unavailable: {error}");
+                    tracing::error!(%error, path = %lock_path.display(), "Refusing to start paper runner");
+                    let snapshot = Arc::new(RwLock::new(BotSnapshot::from_bot(&bot, 0)));
+                    return Self { cmd_tx, snapshot };
+                }
+            };
         // The BTC paper engine is unattended by design. A prior UI pause must
         // not leave the process silently idle after an application restart.
         bot.start();
@@ -120,6 +147,7 @@ impl PaperTradingRunner {
         let _ = std::thread::Builder::new()
             .name("bybit-btc-paper-bot-runner".into())
             .spawn(move || {
+                let _instance_lock: File = instance_lock;
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()

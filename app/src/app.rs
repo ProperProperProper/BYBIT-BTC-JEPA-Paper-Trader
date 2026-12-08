@@ -28,7 +28,7 @@ use tr_chart::drawings::Tool;
 use tr_data::{NewsItem, OrderBook, Quote, SearchHit, YieldCurves};
 use web_time::Instant;
 
-use crate::action::{Action, FeedFilter};
+use crate::action::Action;
 use crate::anim;
 use crate::chart_view::ChartState;
 use crate::command::{self, Command, Function};
@@ -48,18 +48,10 @@ const BOOK_POLL: Duration = Duration::from_millis(400);
 
 pub enum PaneKind {
     Chart(Box<ChartState>),
-    Feed {
-        filter: FeedFilter,
-    },
     Ticker {
         symbol: String,
         loading: bool,
     },
-    Profile {
-        query: String,
-        loading: bool,
-    },
-    Politicians,
     Alerts,
     Watchlist,
     Help,
@@ -202,10 +194,7 @@ impl PaneKind {
         };
         match self {
             PaneKind::Chart(c) => short(&c.symbol),
-            PaneKind::Feed { .. } => "Congress".into(),
-            PaneKind::Ticker { symbol, .. } => format!("{} Congress", short(symbol)),
-            PaneKind::Profile { query, .. } => query.clone(),
-            PaneKind::Politicians => "Politicians".into(),
+            PaneKind::Ticker { symbol, .. } => format!("{} Ticker", short(symbol)),
             PaneKind::Alerts => "Alerts".into(),
             PaneKind::Watchlist => "Watchlist".into(),
             PaneKind::Help => "Help".into(),
@@ -239,8 +228,7 @@ impl PaneKind {
     fn code(&self) -> &'static str {
         match self {
             PaneKind::Chart(_) => "GP",
-            PaneKind::Feed { .. } | PaneKind::Ticker { .. } => "CONG",
-            PaneKind::Profile { .. } | PaneKind::Politicians => "POL",
+            PaneKind::Ticker { .. } => "TICK",
             PaneKind::Alerts => "ALRT",
             PaneKind::Watchlist => "WL",
             PaneKind::Help => "HELP",
@@ -294,13 +282,9 @@ impl PaneKind {
                 drawings: c.drawings.clone(),
                 compare: c.compare.clone(),
                 show_volume: c.show_volume,
-                show_congress: c.show_congress,
                 magnet: c.magnet,
             },
-            PaneKind::Feed { filter } => PaneSettings::Feed((*filter != FeedFilter).then(|| (*filter).into())),
             PaneKind::Ticker { symbol, .. } => PaneSettings::Ticker(symbol.clone()),
-            PaneKind::Profile { query, .. } => PaneSettings::Profile(query.clone()),
-            PaneKind::Politicians => PaneSettings::Politicians,
             PaneKind::Alerts => PaneSettings::Alerts,
             PaneKind::Watchlist => PaneSettings::Watchlist,
             PaneKind::Help => PaneSettings::Help,
@@ -329,18 +313,7 @@ impl PaneKind {
 
     fn from_settings(p: PaneSettings) -> PaneKind {
         match p {
-            PaneSettings::Chart {
-                symbol,
-                tf,
-                chart_type,
-                log,
-                indicators,
-                drawings,
-                compare,
-                show_volume,
-                show_congress,
-                magnet,
-            } => {
+            PaneSettings::Chart { symbol, tf, chart_type, log, indicators, drawings, compare, show_volume, magnet } => {
                 let mut c = ChartState::new(0, &symbol, tf);
                 c.chart_type = chart_type;
                 c.log = log;
@@ -348,15 +321,11 @@ impl PaneKind {
                 c.drawings = drawings;
                 c.compare = compare;
                 c.show_volume = show_volume;
-                c.show_congress = show_congress;
                 c.magnet = magnet;
                 c.adopt_strategy_timeframe();
                 PaneKind::Chart(Box::new(c))
             }
-            PaneSettings::Feed(f) => PaneKind::Feed { filter: f.map(Into::into).unwrap_or_default() },
             PaneSettings::Ticker(s) => PaneKind::Ticker { symbol: s, loading: true },
-            PaneSettings::Profile(q) => PaneKind::Profile { query: q, loading: true },
-            PaneSettings::Politicians => PaneKind::Politicians,
             PaneSettings::Alerts => PaneKind::Alerts,
             PaneSettings::Watchlist => PaneKind::Watchlist,
             PaneSettings::Help => PaneKind::Help,
@@ -522,11 +491,6 @@ pub struct TerminalApp {
     status: String,
     toasts: Vec<(String, Instant)>,
 
-    pol_search: String,
-    congress_status: String,
-    /// When the last Congress ingest finished.
-    congress_checked: Option<chrono::DateTime<chrono::Local>>,
-
     watchlist: Vec<String>,
     quotes: HashMap<String, Quote>,
     last_quotes: Option<Instant>,
@@ -690,9 +654,6 @@ impl TerminalApp {
             focus_cmd: true,
             status: "Ready. Type a ticker and press <GO> (Enter). F1 for help.".into(),
             toasts: Vec::new(),
-            pol_search: String::new(),
-            congress_status: String::new(),
-            congress_checked: None,
             watchlist: DEFAULT_WATCHLIST.map(String::from).to_vec(),
             quotes: HashMap::new(),
             last_quotes: None,
@@ -768,10 +729,10 @@ impl TerminalApp {
         app.refresh_layout_names();
         #[cfg(target_arch = "wasm32")]
         {}
-        app.worker.send(Request::Latest { limit: 2_000 });
-        app.worker.send(Request::SearchPoliticians(String::new()));
+        app.worker.send(Request::Latest);
         app.worker.send(Request::Alerts);
         app.worker.send(Request::SyncPaperTrading);
+        app.worker.send(Request::LiveFills);
         if let Some(note) = demo_note {
             app.trade_toast(note, false);
         }
@@ -821,7 +782,6 @@ impl TerminalApp {
                     });
                 }
                 Action::OpenTicker(s) => self.open_panel(PaneKind::Ticker { symbol: s, loading: true }),
-                Action::OpenProfile(q) => self.open_panel(PaneKind::Profile { query: q, loading: true }),
                 Action::AddToWatchlist(s) => {
                     let key = tr_data::security(&s).key();
                     if !self.watchlist.contains(&key) {
@@ -854,15 +814,6 @@ impl TerminalApp {
                         tf.minutes()
                     );
                 }
-                Action::Track(q, on) => {
-                    self.worker.send(Request::Track { query: q.clone(), on });
-                    // Refresh any open profile so the star updates.
-                    for p in &self.panes {
-                        if let PaneKind::Profile { query, .. } = &p.kind {
-                            self.worker.send(Request::Profile { pane: p.id, query: query.clone() });
-                        }
-                    }
-                }
             }
         }
     }
@@ -879,10 +830,6 @@ impl TerminalApp {
     fn dispatch(&mut self, cmd: Command) {
         match cmd {
             Command::Symbol(s) => self.open_security(&s),
-            Command::SymbolFunction(s, Function::Congress) => {
-                self.open_panel(PaneKind::Ticker { symbol: s.clone(), loading: true });
-                self.status = format!("{s}: congressional trades");
-            }
             Command::SymbolFunction(s, Function::News) => {
                 self.open_panel(PaneKind::News(Box::new(NewsPane::new(Some(s.clone())))));
                 self.status = format!("{s}: news");
@@ -935,16 +882,18 @@ impl TerminalApp {
             Function::Draw(t) => self.with_chart(|c, _| c.start_tool(t)),
             Function::ClearDrawings => self.with_chart(|c, _| c.drawings.clear()),
             Function::Magnet => self.with_chart(|c, _| c.magnet = !c.magnet),
-            Function::Congress => self.open_panel(PaneKind::Feed { filter: FeedFilter }),
-            Function::Politician(q) if q.trim().is_empty() => self.open_panel(PaneKind::Politicians),
-            Function::Politician(q) => self.open_panel(PaneKind::Profile { query: q, loading: true }),
-            Function::Track(q) => self.worker.send(Request::Track { query: q, on: true }),
-            Function::Untrack(q) => self.worker.send(Request::Track { query: q, on: false }),
             Function::Alerts => {
                 self.worker.send(Request::Alerts);
                 self.open_panel(PaneKind::Alerts);
             }
-            Function::Refresh => self.worker.send(Request::RefreshCongress),
+            Function::LiveFills => {
+                self.with_chart(|c, _| {
+                    c.set_execution_chart_mode(crate::chart_view::ExecutionChartMode::Live);
+                    c.sync_order_fills(None);
+                });
+                self.worker.send(Request::LiveFills);
+                self.status = "LIVE FILLS · READ-ONLY · Bybit executions · 24h".into();
+            }
             Function::Watchlist => self.open_panel(PaneKind::Watchlist),
             Function::WatchAdd(words) => {
                 for key in keys_from_words(&words) {
@@ -1211,6 +1160,10 @@ impl TerminalApp {
                         tracing::debug!("Paper trading sync: {e}");
                     }
                 },
+                Response::LiveFills(result) => match result {
+                    Ok(fills) => self.status = format!("LIVE FILLS READ-ONLY · {} fills · 24h", fills.len()),
+                    Err(e) => tracing::debug!("Live fill sync: {e}"),
+                },
                 Response::BrokerRegistered(result) => self.on_broker_registered(result),
                 Response::BrokerPortal(result) => self.on_broker_portal(result),
                 Response::BrokerDisconnected(result) => self.on_broker_disconnected(result),
@@ -1231,50 +1184,6 @@ impl TerminalApp {
                 Response::Trade(r) => self.on_trade(*r),
             }
         }
-    }
-
-    /// Freshness line for the Congress feed: last check, newest filing, next check.
-    fn congress_freshness(&self) -> String {
-        if cfg!(target_arch = "wasm32") {
-            return "desktop app only for now".into();
-        }
-        let newest: Option<String> = None;
-        let minutes = std::env::var("TR_CONGRESS_REFRESH_MIN")
-            .ok()
-            .and_then(|v| v.parse::<i64>().ok())
-            .unwrap_or(crate::worker::CONGRESS_REFRESH_MIN as i64);
-        let mut parts = Vec::new();
-        match self.congress_checked {
-            Some(t) => {
-                parts.push(format!("checked {}", t.format("%H:%M")));
-                if minutes > 0 {
-                    parts.push(format!("next {}", (t + chrono::Duration::minutes(minutes)).format("%H:%M")));
-                }
-            }
-            None => parts.push("checking Senate eFD + House Clerk…".into()),
-        }
-        if let Some(d) = newest {
-            parts.push(format!("newest filing {d}"));
-        }
-        if !self.congress_status.is_empty() {
-            parts.push(self.congress_status.clone());
-        }
-        parts.join(" · ")
-    }
-
-    fn refresh_congress_views(&mut self) {
-        self.worker.send(Request::Latest { limit: 2_000 });
-        self.worker.send(Request::SearchPoliticians(String::new()));
-        for p in &self.panes {
-            match &p.kind {
-                PaneKind::Ticker { symbol, .. } => {
-                    self.worker.send(Request::TickerTrades { pane: p.id, symbol: symbol.clone() })
-                }
-                PaneKind::Chart(c) => self.worker.send(Request::Markers { pane: p.id, symbol: c.symbol.clone() }),
-                _ => {}
-            }
-        }
-        self.last_feed = Some(Instant::now());
     }
 
     // ---- input ---------------------------------------------------------------------------
@@ -1435,11 +1344,8 @@ impl TerminalApp {
         use prefs::Action as A;
         match a {
             A::Help => self.apply(Function::Help),
-            A::Congress => self.apply(Function::Congress),
-            A::Politicians => self.apply(Function::Politician(String::new())),
             A::Alerts => self.apply(Function::Alerts),
             A::Watchlist => self.apply(Function::Watchlist),
-            A::Refresh => self.apply(Function::Refresh),
             A::FrameTiming => self.show_perf = !self.show_perf,
             A::Portfolio => self.apply(Function::Portfolio(command::PortView::Summary, String::new())),
             A::Positions => self.apply(Function::Portfolio(command::PortView::Positions, String::new())),
@@ -1587,7 +1493,7 @@ impl TerminalApp {
             }
         }
         if self.last_feed.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
-            self.worker.send(Request::Latest { limit: 2_000 });
+            self.worker.send(Request::Latest);
             self.last_feed = Some(Instant::now());
         }
         self.save_dirty_themes(false);
@@ -1831,24 +1737,6 @@ mod tests {
         assert!(pane(ago(450), false).due(), "a poll on every 500 ms repaint tick");
         assert!(!pane(ago(450), true).due(), "one request out at a time");
         assert!(pane(ago(11_000), true).due(), "a lost answer doesn't stop the pane");
-    }
-
-    #[test]
-    fn legacy_settings_migrate_to_a_layout() {
-        let old = r#"{"layout":"MainRight2","watchlist":["AAPL","BTCUSD Curncy"],"sidebar":false,
-            "panes":[{"Chart":{"symbol":"NVDA","tf":"M1","chart_type":"Candles","log":false,"indicators":[],
-            "drawings":[],"compare":null}},"Feed","Wei"]}"#;
-        let s: Settings = serde_json::from_str(old).unwrap();
-        assert!(!s.sidebar);
-        let doc = migrate_legacy(&s, &prefs::PanelDefaults::default()).unwrap();
-        assert_eq!(doc.panes.len(), 3);
-        assert_eq!(doc.dock.visible(), vec![1, 2, 3]);
-        assert!(matches!(&doc.panes[0].settings, PaneSettings::Chart { symbol, .. } if symbol == "NVDA"));
-        assert_eq!(doc.panes[1].settings, PaneSettings::Feed(None));
-        // New-format files carry no legacy fields and are not migrated.
-        let new: Settings = serde_json::from_str(r#"{"watchlist":[],"active_layout":"Desk"}"#).unwrap();
-        assert!(migrate_legacy(&new, &prefs::PanelDefaults::default()).is_none());
-        assert_eq!(new.active_layout.as_deref(), Some("Desk"));
     }
 
     /// When the server can't quote a perp, the watchlist drops its old price instead of showing

@@ -5,6 +5,7 @@ use crate::model::{
 };
 use rand::Rng;
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tr_core::{Bar, Timeframe};
 
 /// Aggregates canonical 1-minute bars into a higher minute interval.
@@ -63,18 +64,43 @@ pub fn aggregate_bars(bars_1m: &[Bar], interval_minutes: usize) -> Vec<Bar> {
     aggregated
 }
 
-/// The complete research/live strategy timeframe set, all aggregated from
-/// canonical 1-minute candles. Testing and paper execution use only 1m..9m
-/// local aggregates; no wider strategy interval is permitted.
-pub const STRATEGY_INTERVALS: [usize; 9] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+/// The single BTCUSDT research/live timeframe, aggregated from canonical
+/// 1-minute candles. Backtesting, optimization, and paper execution are all
+/// deliberately locked to 7 minutes.
+pub const STRATEGY_INTERVALS: [usize; 1] = [7];
+// Seven-minute BTCUSDT research bounds. The lower bound is one candle (the
+// grid implementation enforces its two-candle warmup); the upper bounds cover
+// the full 12-hour decision window without allowing multi-day stale context.
+pub const GRID_LOOKBACK_MIN: usize = 1;
+pub const GRID_LOOKBACK_MAX: usize = 180;
+pub const GRID_INTERVALS_MIN: usize = 1;
+pub const GRID_INTERVALS_MAX: usize = 60;
+pub const SMA_PERIOD_MIN: usize = 1;
+pub const SMA_PERIOD_MAX: usize = 90;
 
-/// Returns the full allowed optimization/live interval set for the BTCUSDT perpetual.
+static OPTIMIZER_COMPLETED: AtomicUsize = AtomicUsize::new(0);
+static OPTIMIZER_TOTAL: AtomicUsize = AtomicUsize::new(0);
+
+pub fn reset_optimizer_progress(total: usize) {
+    OPTIMIZER_COMPLETED.store(0, Ordering::Relaxed);
+    OPTIMIZER_TOTAL.store(total, Ordering::Relaxed);
+}
+
+pub fn optimizer_progress() -> (usize, usize) {
+    (OPTIMIZER_COMPLETED.load(Ordering::Relaxed), OPTIMIZER_TOTAL.load(Ordering::Relaxed))
+}
+
+pub(crate) fn record_optimizer_candidate() {
+    OPTIMIZER_COMPLETED.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Returns the only allowed optimization/live interval for BTCUSDT.
 pub fn active_intervals_for_ts(ts: i64) -> &'static [usize] {
     let _ = ts;
     &STRATEGY_INTERVALS
 }
 
-/// Normalizes legacy or user-provided intervals to the nearest supported strategy interval.
+/// Normalizes every legacy or user-provided interval to the single 7-minute strategy interval.
 pub fn normalize_strategy_interval(interval: usize) -> usize {
     STRATEGY_INTERVALS
         .iter()
@@ -221,19 +247,21 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
     while candidates.len() < count {
         let lookback = if rng.random_bool(0.40) {
             let offset: i32 = rng.random_range(-25..=25);
-            (base.grid_lookback as i32 + offset).clamp(5, 120) as usize
+            (base.grid_lookback as i32 + offset).clamp(GRID_LOOKBACK_MIN as i32, GRID_LOOKBACK_MAX as i32) as usize
         } else {
-            rng.random_range(5..=120)
+            rng.random_range(GRID_LOOKBACK_MIN..=GRID_LOOKBACK_MAX)
         };
-        let intervals = rng.random_range(2..=20);
+        let intervals = rng.random_range(GRID_INTERVALS_MIN..=GRID_INTERVALS_MAX);
         let entry_mode = entry_modes[rng.random_range(0..entry_modes.len())];
         let exit_mode = exit_modes[rng.random_range(0..exit_modes.len())];
         let trailing_act = sample_pct_step(&mut rng, 0.002, 0.100);
         let trailing_stop = sample_pct_step(&mut rng, 0.002, trailing_act.min(0.100));
-        let take_profit = sample_pct_step(&mut rng, 0.004, 0.180);
+        let take_profit = sample_pct_step(&mut rng, 0.004, 0.180) * TAKE_PROFIT_EXECUTION_FACTOR;
         let stop_loss = sample_pct_step(&mut rng, 0.004, 0.120);
         let vol_thresholds = [0.15, 0.25, 0.40, 0.60, 0.80, 1.00, 1.25, 1.50, 2.00];
         let min_rel_volume = vol_thresholds[rng.random_range(0..vol_thresholds.len())];
+        let fast_sma_period = rng.random_range(SMA_PERIOD_MIN..SMA_PERIOD_MAX);
+        let slow_sma_period = rng.random_range((fast_sma_period + 1)..=SMA_PERIOD_MAX);
 
         let candidate = StrategyParams {
             // Keep the randomized search balanced so every cycle tests both
@@ -248,6 +276,8 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
             trailing_activation_pct: trailing_act,
             trailing_stop_pct: trailing_stop,
             min_rel_volume,
+            fast_sma_period,
+            slow_sma_period,
         };
         let key = serde_json::to_string(&candidate).unwrap_or_default();
         if seen.insert(key) {
@@ -259,18 +289,19 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
     candidates
 }
 
-/// Minimum completed trades required before an interval can be promoted.
-pub const MIN_PROMOTION_TRADES: usize = 1;
 /// A strategy may only become a paper winner when its measured drawdown is
 /// strictly below this limit.
 pub const MAX_PROMOTION_DRAWDOWN_PCT: f64 = 15.0;
+/// Effective target discount applied before a searched candidate is tested.
+pub const TAKE_PROFIT_EXECUTION_FACTOR: f64 = 0.70;
 
 /// Shared winner gate used by optimization, promotion, ranking, and storage.
 pub fn is_promotion_eligible(res: &BacktestResult) -> bool {
-    res.total_trades >= MIN_PROMOTION_TRADES
-        && res.total_return_pct > 0.0
-        && res.max_drawdown.is_finite()
-        && res.max_drawdown < MAX_PROMOTION_DRAWDOWN_PCT
+    // Trade count is evidence reported to the operator, not a promotion veto.
+    // A small sample may still be the best result available for the current
+    // completed-candle window. Zero-trade results naturally fail the positive
+    // return requirement.
+    res.total_return_pct > 0.0 && res.max_drawdown.is_finite() && res.max_drawdown < MAX_PROMOTION_DRAWDOWN_PCT
 }
 
 /// Result of evaluating an instrument against Alpha Strategy quantitative requirements.
@@ -287,26 +318,13 @@ pub struct QualificationResult {
 }
 
 /// Evaluates whether a backtest result satisfies the strict Alpha Strategy qualification requirements:
-/// 1. Total Trades >= MIN_PROMOTION_TRADES
-/// 2. Positive Net Return (> 0.0%)
-/// 3. Maximum drawdown < 15.0%
+/// 1. Positive Net Return (> 0.0%)
+/// 2. Maximum drawdown < 15.0%
+///
+/// Trade count is reported, but is deliberately not a veto: the optimizer is
+/// required to use whatever evidence exists in the current completed-candle
+/// window rather than silently retaining stale parameters.
 pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> QualificationResult {
-    if res.total_trades < MIN_PROMOTION_TRADES {
-        return QualificationResult {
-            symbol: res.symbol.clone(),
-            qualified: false,
-            reason: format!(
-                "Culled: Insufficient trades ({} < {} minimum required)",
-                res.total_trades, MIN_PROMOTION_TRADES
-            ),
-            win_rate: res.win_rate,
-            total_trades: res.total_trades,
-            total_return_pct: res.total_return_pct,
-            profit_factor: res.profit_factor,
-            max_drawdown_pct: res.max_drawdown,
-        };
-    }
-
     if res.total_return_pct <= 0.0 {
         return QualificationResult {
             symbol: res.symbol.clone(),
@@ -362,25 +380,6 @@ pub fn evaluate_promotion_gate(
     baseline: &BacktestResult,
     completed_sessions: usize,
 ) -> PromotionGate {
-    if completed_sessions < 2 {
-        return PromotionGate {
-            allowed: false,
-            reason: format!("insufficient completed sessions ({completed_sessions} < 2)"),
-            beats_baseline: false,
-        };
-    }
-
-    if candidate.total_trades < MIN_PROMOTION_TRADES {
-        return PromotionGate {
-            allowed: false,
-            reason: format!(
-                "insufficient trades ({} < {}; minimum {} trades required over evaluation period)",
-                candidate.total_trades, MIN_PROMOTION_TRADES, MIN_PROMOTION_TRADES
-            ),
-            beats_baseline: false,
-        };
-    }
-
     if candidate.total_return_pct <= 0.0 {
         return PromotionGate {
             allowed: false,
@@ -415,7 +414,7 @@ pub fn evaluate_promotion_gate(
     PromotionGate {
         allowed: true,
         reason: format!(
-            "meets all evidence gates: {} sessions, {} trades, +{:.2}% return (beats baseline {:.2}%)",
+            "meets return/drawdown checks: {} sessions, {} trades, +{:.2}% return (beats baseline {:.2}%)",
             completed_sessions, candidate.total_trades, candidate.total_return_pct, baseline.total_return_pct
         ),
         beats_baseline: true,
@@ -473,15 +472,15 @@ pub fn generate_jepa_informed_candidates(
         let grid_lookback = if use_local_anchor {
             let anchor = &local_seeds[rng.random_range(0..local_seeds.len())];
             let offset: i32 = rng.random_range(-20..=20);
-            (anchor.grid_lookback as i32 + offset).clamp(5, 120) as usize
+            (anchor.grid_lookback as i32 + offset).clamp(GRID_LOOKBACK_MIN as i32, GRID_LOOKBACK_MAX as i32) as usize
         } else if rng.random_bool(0.20) {
             let offset: i32 = rng.random_range(-20..=20);
-            (base.grid_lookback as i32 + offset).clamp(5, 120) as usize
+            (base.grid_lookback as i32 + offset).clamp(GRID_LOOKBACK_MIN as i32, GRID_LOOKBACK_MAX as i32) as usize
         } else if high_surprise && rng.random_bool(0.50) {
             // Bias toward responsive grids under high surprise without censoring 46..=120
-            rng.random_range(5..=45)
+            rng.random_range(GRID_LOOKBACK_MIN..=45)
         } else {
-            rng.random_range(5..=120)
+            rng.random_range(GRID_LOOKBACK_MIN..=GRID_LOOKBACK_MAX)
         };
 
         // JEPA-biased risk sub-bands mixed with full legal exploration so no optimal tail is excluded
@@ -490,13 +489,14 @@ pub fn generate_jepa_informed_candidates(
         } else {
             sample_pct_step(&mut rng, 0.004, 0.120)
         };
-        let take_profit_pct = if bullish && !high_surprise && rng.random_bool(0.55) {
+        let searched_take_profit_pct = if bullish && !high_surprise && rng.random_bool(0.55) {
             sample_pct_step(&mut rng, 0.014, 0.180)
         } else if (bearish || high_surprise) && rng.random_bool(0.55) {
             sample_pct_step(&mut rng, 0.004, 0.040)
         } else {
             sample_pct_step(&mut rng, 0.004, 0.180)
         };
+        let take_profit_pct = searched_take_profit_pct * TAKE_PROFIT_EXECUTION_FACTOR;
         // Every candidate must have a live trailing stop.  A zero activation
         // candidate is not a valid BTC paper strategy and made optimizer output
         // incomparable with the execution engine.
@@ -513,6 +513,8 @@ pub fn generate_jepa_informed_candidates(
 
         let vol_thresholds = [0.15, 0.25, 0.40, 0.60, 0.80, 1.00, 1.25, 1.50, 2.00];
         let min_rel_volume = vol_thresholds[rng.random_range(0..vol_thresholds.len())];
+        let fast_sma_period = rng.random_range(SMA_PERIOD_MIN..SMA_PERIOD_MAX);
+        let slow_sma_period = rng.random_range((fast_sma_period + 1)..=SMA_PERIOD_MAX);
 
         let direction = if long_count < target_long {
             TradeDirection::Long
@@ -526,7 +528,7 @@ pub fn generate_jepa_informed_candidates(
         let candidate = StrategyParams {
             direction,
             grid_lookback,
-            grid_intervals: rng.random_range(2..=20),
+            grid_intervals: rng.random_range(GRID_INTERVALS_MIN..=GRID_INTERVALS_MAX),
             entry_mode: entry_modes[rng.random_range(0..entry_modes.len())],
             exit_mode: exit_modes[rng.random_range(0..exit_modes.len())],
             stop_loss_pct,
@@ -534,6 +536,8 @@ pub fn generate_jepa_informed_candidates(
             trailing_activation_pct,
             trailing_stop_pct,
             min_rel_volume,
+            fast_sma_period,
+            slow_sma_period,
         };
         let key = serde_json::to_string(&candidate).unwrap_or_default();
         if seen.insert(key) {
@@ -721,15 +725,32 @@ mod tests {
         let base = StrategyParams::default();
         let candidates = generate_jepa_informed_candidates(512, &base, Some(&high_surprise_jepa), &[]);
         assert_eq!(candidates.len(), 512);
-        assert!(candidates.iter().any(|c| c.grid_intervals >= 13 && c.grid_intervals <= 20));
+        assert!(candidates.iter().any(|c| c.grid_intervals >= 13 && c.grid_intervals <= GRID_INTERVALS_MAX));
         assert!(candidates.iter().any(|c| c.grid_intervals == 7 || c.grid_intervals == 9));
-        assert!(candidates.iter().any(|c| c.grid_lookback > 45 && c.grid_lookback <= 120));
+        assert!(candidates.iter().any(|c| c.grid_lookback > 45 && c.grid_lookback <= GRID_LOOKBACK_MAX));
         assert!(candidates.iter().any(|c| c.stop_loss_pct > 0.05 && c.stop_loss_pct <= 0.12));
         assert!(candidates.iter().any(|c| c.take_profit_pct > 0.08 && c.take_profit_pct <= 0.18));
         assert!(candidates.iter().any(|c| c.trailing_stop_pct > 0.0 && c.trailing_stop_pct <= 0.004));
         assert!(candidates.iter().any(|c| c.trailing_stop_pct > 0.04 && c.trailing_stop_pct <= 0.10));
         assert!(candidates.iter().any(|c| c.min_rel_volume <= 0.25));
         assert!(candidates.iter().any(|c| c.min_rel_volume >= 1.25));
+        assert!(candidates.iter().all(|c| {
+            (SMA_PERIOD_MIN..=SMA_PERIOD_MAX).contains(&c.fast_sma_period)
+                && (SMA_PERIOD_MIN..=SMA_PERIOD_MAX).contains(&c.slow_sma_period)
+                && c.fast_sma_period < c.slow_sma_period
+        }));
+    }
+
+    #[test]
+    fn randomized_candidates_are_unique_within_each_run() {
+        let base = StrategyParams::default();
+        let plain = generate_candidates(2_000, &base);
+        let plain_keys: HashSet<String> = plain.iter().map(|p| serde_json::to_string(p).unwrap()).collect();
+        assert_eq!(plain.len(), plain_keys.len());
+
+        let informed = generate_jepa_informed_candidates(2_000, &base, None, &[]);
+        let informed_keys: HashSet<String> = informed.iter().map(|p| serde_json::to_string(p).unwrap()).collect();
+        assert_eq!(informed.len(), informed_keys.len());
     }
 
     #[test]
@@ -754,9 +775,9 @@ mod tests {
         let bars = (0..8)
             .map(|i| Bar::new(i * 60, 100.0 + i as f64, 101.0 + i as f64, 99.0 + i as f64, 100.5 + i as f64, 1.0))
             .collect::<Vec<_>>();
-        let completed = resolve_interval_bars(&bars, None, 4);
+        let completed = resolve_interval_bars(&bars, None, 7);
         assert_eq!(completed.len(), 1);
         assert_eq!(completed[0].ts, 0);
-        assert_eq!(completed[0].close, 103.5);
+        assert_eq!(completed[0].close, 106.5);
     }
 }

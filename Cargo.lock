@@ -4867,6 +4867,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "libc",
  "rand 0.9.5",
  "reqwest",
  "rusqlite",

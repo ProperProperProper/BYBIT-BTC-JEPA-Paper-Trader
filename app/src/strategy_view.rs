@@ -1,16 +1,18 @@
-//! Quantitative trading bot, 1m-derived multi-interval research, and local JEPA-assisted exit management.
+//! Quantitative trading bot, 7m research from canonical 1m data, and local JEPA-assisted exit management.
 
+use chrono::Timelike;
 use egui::{Color32, RichText, Stroke, Ui};
 use tr_strategy::{
-    BacktestResult, EntryMode, ExitMode, PaperTradingBot, PromotionGate, STRATEGY_INTERVALS, StrategyParams,
-    SymbolPaperConfig, evaluate_promotion_gate, format_interval_label, generate_ranked_proposals_with_history,
-    normalize_strategy_interval, resolve_interval_bars, run_backtest, run_interval_sweep_with_hourly,
+    BacktestResult, EntryMode, ExitMode, PaperTradingBot, PromotionGate, StrategyParams, SymbolPaperConfig,
+    format_interval_label, generate_ranked_proposals_with_history, normalize_strategy_interval, resolve_interval_bars,
+    run_combined_backtest_range_with_jepa_and_ai_masks,
 };
 
 use crate::action::Action;
 use crate::theme::{amber, down, dp, mono, muted, text, ui_font, up};
 
-const INTERVALS_LABEL: &str = "1m..9m local Bybit BTCUSDT aggregates";
+const INTERVALS_LABEL: &str = "7m Bybit BTCUSDT aggregates";
+const ACTIVE_INTERVAL: usize = 7;
 
 #[derive(Debug, Clone)]
 pub struct StrategyPaneState {
@@ -18,9 +20,10 @@ pub struct StrategyPaneState {
     pub bot: PaperTradingBot,
     pub runner: tr_strategy::PaperTradingRunner,
     pub active_params: StrategyParams,
+    pub short_params: StrategyParams,
     pub active_interval: usize,
     pub sweep_results: Vec<BacktestResult>,
-    pub ai_proposals: Vec<StrategyParams>,
+    pub jepa_proposals: Vec<StrategyParams>,
     pub promotion_status: Option<PromotionGate>,
     pub available_symbols: Vec<String>,
     pub cull_report: Option<tr_strategy::PortfolioCullReport>,
@@ -49,13 +52,25 @@ impl StrategyPaneState {
 
         let strat = tr_strategy::load_symbol_strategy(&root, &active_symbol).unwrap_or_else(|_| SymbolPaperConfig {
             symbol: active_symbol.clone(),
-            interval: STRATEGY_INTERVALS[0],
+            interval: ACTIVE_INTERVAL,
             mode: "PAPER".into(),
             params: StrategyParams::default(),
-            short_params: None,
+            short_params: Some(StrategyParams::default_pair().1),
             run_id: "DEFAULT".into(),
             updated_at: String::new(),
         });
+
+        let (active_params, short_params, active_interval) =
+            tr_strategy::load_latest_unified_promoted(&root, &active_symbol)
+                .map(|(_, long_params, short_params, _)| (long_params, short_params, ACTIVE_INTERVAL))
+                .unwrap_or_else(|| {
+                    let short = strat.short_params.clone().unwrap_or_else(|| {
+                        let mut p = strat.params.clone();
+                        p.direction = tr_strategy::TradeDirection::Short;
+                        p
+                    });
+                    (strat.params.clone(), short, ACTIVE_INTERVAL)
+                });
 
         // Do not run or display a launch-time sweep.  It can expose an
         // unqualified baseline as if it were the current promoted research
@@ -63,16 +78,15 @@ impl StrategyPaneState {
         // The table is populated only from a newly completed runner cycle.
         let bars_1m = load_real_history(&active_symbol, 10_000);
         let loaded_bars_count = bars_1m.len();
-        let active_iv = normalize_strategy_interval(strat.interval);
-
         Self {
             symbol: active_symbol.clone(),
             bot,
             runner,
-            active_params: strat.params,
-            active_interval: active_iv,
+            active_params,
+            short_params,
+            active_interval,
             sweep_results: Vec::new(),
-            ai_proposals: Vec::new(),
+            jepa_proposals: Vec::new(),
             promotion_status: None,
             available_symbols,
             cull_report: None,
@@ -101,7 +115,7 @@ pub(crate) fn paper_runner() -> tr_strategy::PaperTradingRunner {
 fn seed_strategy_config(root: &std::path::Path) {
     const FILES: &[(&str, &str)] = &[
         ("trading_system.json", include_str!("../../trading_system.json")),
-        ("strategies/US-BTCUSDT/paper.json", include_str!("../../strategies/US-BTCUSDT/paper.json")),
+        ("strategies/US-BTCUSDT/paper.template.json", include_str!("../../strategies/US-BTCUSDT/paper.template.json")),
     ];
     for (relative, contents) in FILES {
         let path = root.join(relative);
@@ -123,9 +137,62 @@ fn seed_strategy_config(root: &std::path::Path) {
         system.active_symbol = tr_data::BYBIT_SYMBOL.to_string();
         system.active_symbols = vec![tr_data::BYBIT_SYMBOL.to_string()];
         system.market = "BYBIT_LINEAR".to_string();
-        system.minute_intervals = STRATEGY_INTERVALS.to_vec();
+        system.minute_intervals = vec![ACTIVE_INTERVAL];
         let _ = tr_strategy::save_trading_system(root, &system);
     }
+}
+
+/// The Strategy Lab must replay the same promoted long/short pair as paper.
+/// Keep this adapter in the app layer so the UI cannot silently fall back to
+/// the legacy long-only interval sweep.
+fn run_unified_ui_backtest(symbol: &str, bars_1m: &[tr_core::Bar]) -> BacktestResult {
+    let root = crate::worker::data_dir();
+    let (long_params, short_params) = tr_strategy::load_latest_unified_promoted(&root, symbol)
+        .map(|(_, long, short, _)| (long.clone(), short.clone()))
+        .or_else(|| {
+            tr_strategy::load_symbol_strategy(&root, symbol).ok().map(|cfg| {
+                let short = cfg.short_params.clone().unwrap_or_else(|| cfg.params.clone());
+                (cfg.params, short)
+            })
+        })
+        .unwrap_or_else(|| (StrategyParams::default(), StrategyParams::default()));
+    let (candles, scored_start_ts) = ui_rolling_backtest_window(bars_1m);
+    let long_jepa = tr_strategy::jepa::evaluate_jepa_causal_mask_for_direction(&candles, false);
+    let short_jepa = tr_strategy::jepa::evaluate_jepa_causal_mask_for_direction(&candles, true);
+    let allow = vec![true; candles.len()];
+    run_combined_backtest_range_with_jepa_and_ai_masks(
+        symbol,
+        ACTIVE_INTERVAL,
+        &candles,
+        &long_params,
+        &short_params,
+        tr_strategy::DEFAULT_TESTING_BALANCE,
+        0.95,
+        2.0,
+        0.0,
+        &long_jepa,
+        &short_jepa,
+        &allow,
+        &allow,
+        Some(scored_start_ts),
+        None,
+    )
+}
+
+/// Build the exact history shape used by paper/optimizer replay:
+/// real one-minute warmup immediately preceding the latest completed 12-hour
+/// scored window, with the still-forming 7m bucket excluded.  The warmup is
+/// passed to the strategy so indicators/JEPA have context, but `score_start`
+/// prevents any older signal from becoming a reported trade.
+fn ui_rolling_backtest_window(bars_1m: &[tr_core::Bar]) -> (Vec<tr_core::Bar>, i64) {
+    let completed = resolve_interval_bars(bars_1m, None, ACTIVE_INTERVAL);
+    let Some(last_completed) = completed.last() else {
+        return (Vec::new(), 0);
+    };
+    let scored_start_ts = last_completed.ts.saturating_sub(tr_data::TESTING_WINDOW_SECONDS);
+    let history_start_ts = scored_start_ts.saturating_sub(tr_data::WARMUP_ONE_MINUTE_BARS as i64 * 60);
+    let window_1m: Vec<tr_core::Bar> = bars_1m.iter().filter(|bar| bar.ts >= history_start_ts).cloned().collect();
+    (resolve_interval_bars(&window_1m, None, ACTIVE_INTERVAL), scored_start_ts)
 }
 
 fn do_switch_symbol(state: &mut StrategyPaneState, sym: &str, actions: &mut Vec<Action>) {
@@ -135,38 +202,24 @@ fn do_switch_symbol(state: &mut StrategyPaneState, sym: &str, actions: &mut Vec<
     let _ = state.bot.switch_symbol(bybit_sym);
     state.runner.switch_symbol(bybit_sym);
     let root = crate::worker::data_dir();
-    if let Ok(strat) = tr_strategy::load_symbol_strategy(&root, bybit_sym) {
+    if let Some((_interval, long_params, _, _)) = tr_strategy::load_latest_unified_promoted(&root, bybit_sym) {
+        state.active_params = long_params;
+        if let Some((_, _, short_params, _)) = tr_strategy::load_latest_unified_promoted(&root, bybit_sym) {
+            state.short_params = short_params;
+        }
+        state.active_interval = ACTIVE_INTERVAL;
+    } else if let Ok(strat) = tr_strategy::load_symbol_strategy(&root, bybit_sym) {
         state.active_params = strat.params;
-        state.active_interval = normalize_strategy_interval(strat.interval);
+        state.short_params = strat.short_params.unwrap_or_else(|| {
+            let mut p = state.active_params.clone();
+            p.direction = tr_strategy::TradeDirection::Short;
+            p
+        });
+        state.active_interval = ACTIVE_INTERVAL;
     }
     let bars_1m = load_real_history(bybit_sym, 1000);
     state.loaded_bars_count = bars_1m.len();
-    let intervals: Vec<usize> = STRATEGY_INTERVALS.to_vec();
-    let results = run_interval_sweep_with_hourly(
-        bybit_sym,
-        &bars_1m,
-        None,
-        &intervals,
-        &state.active_params,
-        tr_strategy::DEFAULT_TESTING_BALANCE,
-    );
-    let eval_sessions = (bars_1m.len() / 60).max(2);
-
-    let results = tr_strategy::PaperTradingBot::rank_top_six_candidates(results);
-    if let Some(winner) = results.first() {
-        let baseline_res = run_backtest(
-            bybit_sym,
-            state.active_interval,
-            &resolve_interval_bars(&bars_1m, None, state.active_interval),
-            &state.active_params,
-            tr_strategy::DEFAULT_TESTING_BALANCE,
-            0.95,
-            2.0,
-            0.0,
-        );
-        state.promotion_status = Some(evaluate_promotion_gate(winner, &baseline_res, eval_sessions));
-    }
-    state.sweep_results = results;
+    state.sweep_results = vec![run_unified_ui_backtest(bybit_sym, &bars_1m)];
     actions.push(Action::OpenChart(bybit_sym.to_string()));
 }
 
@@ -198,12 +251,8 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
         }
     }
 
-    ui.label("Bybit BTCUSDT · linear perpetual · isolated 9x · PAPER AUTHORITY + LIVE MIRROR");
-    ui.label(if state.bot.bybit.has_read_credentials() {
-        "Authenticated Bybit trading access: available from Keychain"
-    } else {
-        "Bybit trading credentials unavailable; live mirroring is blocked"
-    });
+    ui.label("Bybit BTCUSDT · linear perpetual · isolated 11x · PAPER ONLY");
+    ui.label("Live order placement is disabled; credentials are not used for execution");
 
     state.bot.last_alert = snap.last_alert;
     state.bot.recent_alerts = snap.recent_alerts;
@@ -218,6 +267,14 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
 
     egui::ScrollArea::vertical().show(ui, |ui| {
         // --- 1. Header & Active Bot Status ---
+        let (optimizer_done, optimizer_total) = tr_strategy::optimizer_progress();
+        let cycle_status = if snap.backtest_cycle_status.contains("Running") && optimizer_total > 0 {
+            let displayed_done = optimizer_done.min(optimizer_total);
+            let pct = (displayed_done as f64 / optimizer_total as f64 * 100.0).min(100.0);
+            format!("{} · {} / {} candidates ({pct:.1}%)", snap.backtest_cycle_status, displayed_done, optimizer_total)
+        } else {
+            snap.backtest_cycle_status.clone()
+        };
         ui.horizontal(|ui| {
             ui.label(RichText::new("DRBT-GRID · BYBIT BTCUSDT ALPHA MOMENTUM LAB").font(ui_font(13.0)).strong().color(amber()));
             ui.add_space(dp(12.0));
@@ -271,13 +328,16 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("⏱ BACKTEST & OPTIMIZER:").font(mono(10.5)).strong().color(amber()));
                 let now_ts = chrono::Utc::now().timestamp();
+                let local_now = chrono::Local::now();
+                let hour_start_ts = local_now.timestamp() - (local_now.minute() as i64 * 60 + local_now.second() as i64);
+                let next_hour_ts = hour_start_ts + 3_600;
+                let rem = (next_hour_ts - now_ts).max(0);
                 let cycle_text = match state.bot.last_backtest_completed_ts {
                     Some(ts) => {
                         let elapsed = (now_ts - ts).max(0);
-                        let rem = (900 - elapsed).max(0);
-                        format!("Last completed {}m ago · Next 15m cycle in {}m {:02}s", elapsed / 60, rem / 60, rem % 60)
+                        format!("Last completed {}m ago · Next hourly cycle at :00 in {}m {:02}s", elapsed / 60, rem / 60, rem % 60)
                     }
-                    None => "Pending initial sweep (runs every 15m after completion)".to_string(),
+                    None => "Pending initial sweep (runs at every local clock hour)".to_string(),
                 };
                 ui.label(RichText::new(cycle_text).font(mono(10.5)).color(text()));
                 if ui.button("⚡ Run Backtest & Optimize").on_hover_text(INTERVALS_LABEL).clicked() {
@@ -291,7 +351,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             });
             ui.label(RichText::new(format!(
                 "Fetch: {} · Active Symbols: {} · Ingestion: {} · Cycle: {}",
-                snap.fetch_status, snap.active_universe_count, snap.candle_ingestion_progress, snap.backtest_cycle_status
+                snap.fetch_status, snap.active_universe_count, snap.candle_ingestion_progress, cycle_status
             )).font(mono(10.0)).color(text()));
             if !snap.top_six_candidates.is_empty() {
                 let top_str: Vec<String> = snap
@@ -317,7 +377,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                         ui.label(RichText::new(format!("📡 Fetch: {} · {}", snap.fetch_status, snap.candle_ingestion_progress)).font(mono(10.5)).color(amber()));
                     }
                     if backtest_active {
-                        ui.label(RichText::new(format!("⚡ Backtest: {}", snap.backtest_cycle_status)).font(mono(10.5)).color(up()));
+                        ui.label(RichText::new(format!("⚡ Backtest: {}", cycle_status)).font(mono(10.5)).color(up()));
                     }
                 });
             });
@@ -329,7 +389,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
 
         // --- 2. Portfolio Symbol Selector & Live Metrics ---
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("BYBIT BTCUSDT PERPETUAL (24x7 · 9x Isolated · Local Paper):").font(ui_font(11.0)).color(muted()));
+    ui.label(RichText::new("BYBIT BTCUSDT PERPETUAL (24x7 · 11x Isolated · Local Paper):").font(ui_font(11.0)).color(muted()));
         });
 
         ui.add_space(dp(4.0));
@@ -406,6 +466,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
 
         // --- 3. Active Strategy Parameters & Controls ---
         ui.label(RichText::new("STRATEGY PARAMETERS & RISK EXITS").font(ui_font(12.0)).strong());
+        ui.label(RichText::new("ACTIVE ENGINE: LONG + SHORT · independent parameter sets · 7m").font(mono(10.5)).color(up()));
         ui.add_space(dp(4.0));
 
         ui.horizontal(|ui| {
@@ -490,7 +551,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                         interval: normalize_strategy_interval(state.active_interval),
                         mode: "PAPER".into(),
                         params: state.active_params.clone(),
-                        short_params: None,
+                        short_params: Some({ let mut p = state.short_params.clone(); p.direction = tr_strategy::TradeDirection::Short; p }),
                         run_id: format!("{}-MANUAL", state.symbol.replace('.', "-")),
                         updated_at: chrono::Utc::now().to_rfc3339(),
                     };
@@ -507,14 +568,14 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
 
         // --- 4. Backtesting and configured aggregate walk-forward evaluation ---
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("RESEARCH ENGINE & 1m-DERIVED WALK-FORWARD EVALUATION").font(ui_font(12.0)).strong());
+            ui.label(RichText::new("RESEARCH ENGINE · 7m WALK-FORWARD EVALUATION").font(ui_font(12.0)).strong());
             ui.add_space(dp(12.0));
 
             if ui.button(RichText::new("🤖 RUN BOT BACKTEST & OPTIMIZATION").color(up()).strong()).on_hover_text(format!("Autonomous Bot: tests {INTERVALS_LABEL} from 1m data and auto-promotes the highest-PnL result with <15% max drawdown")).clicked() {
                 // The production sweep is 100,000 candidates. Never run it on
                 // the egui/render thread: dispatch it to the unattended runner
                 // so the window remains responsive and the result is persisted
-                // through the same path as the automatic 15-minute cycle.
+                // through the same path as the automatic hourly cycle.
                 state.status_message = format!("Running {INTERVALS_LABEL} backtest & optimization in background for {}...", state.symbol);
                 state.runner.trigger_backtest();
             }
@@ -536,25 +597,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             if ui.button(RichText::new("⚡ RUN WALK-FORWARD EVALUATION").color(amber())).on_hover_text(INTERVALS_LABEL).clicked() {
                 let bars_1m = load_real_history(&state.symbol, 1000);
                 state.loaded_bars_count = bars_1m.len();
-                let intervals: Vec<usize> = tr_strategy::active_intervals_for_ts(chrono::Utc::now().timestamp()).to_vec();
-                let results = run_interval_sweep_with_hourly(&state.symbol, &bars_1m, None, &intervals, &state.active_params, tr_strategy::DEFAULT_TESTING_BALANCE);
-                let eval_sessions = (bars_1m.len() / 60).max(2);
-                let ranked_results = tr_strategy::PaperTradingBot::rank_top_six_candidates(results);
-
-                if let Some(winner) = ranked_results.first() {
-                    let baseline_res = run_backtest(
-                        &state.symbol,
-                        state.active_interval,
-                        &resolve_interval_bars(&bars_1m, None, state.active_interval),
-                        &state.active_params,
-                        tr_strategy::DEFAULT_TESTING_BALANCE,
-                        0.95,
-                        2.0,
-                        0.0,
-                    );
-                    state.promotion_status = Some(evaluate_promotion_gate(winner, &baseline_res, eval_sessions));
-                }
-                state.sweep_results = ranked_results;
+                state.sweep_results = vec![run_unified_ui_backtest(&state.symbol, &bars_1m)];
                 state.status_message = format!("{INTERVALS_LABEL} evaluation complete on {} canonical 1m bars for {}", state.loaded_bars_count, state.symbol);
             }
 
@@ -570,10 +613,10 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                     8,
                     Some(&dir),
                 );
-                state.ai_proposals = candidates;
+                state.jepa_proposals = candidates;
                 state.status_message = format!(
                     "Generated {} JEPA-seeded backtest-ranked parameter sets ({})",
-                    state.ai_proposals.len(),
+                    state.jepa_proposals.len(),
                     format_interval_label(state.active_interval)
                 );
             }
@@ -591,7 +634,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                 if !report.qualified.is_empty() {
                     ui.label(RichText::new("🟢 QUALIFIED RESULTS (positive PnL, <15% Max DD; highest PnL wins):").font(mono(10.5)).strong().color(up()));
                     for q in &report.qualified {
-                        ui.label(RichText::new(format!("  • {:<9} ({}) | Return: {:>+6.2}% | Win Rate: {:>5.1}% | Trades: {:>2} | PF: {:>5.2}", q.symbol, format_interval_label(q.interval), q.total_return_pct, q.win_rate, q.total_trades, q.profit_factor)).font(mono(10.0)).color(up()));
+                        ui.label(RichText::new(format!("  • {:<9} ({}) | Return: {:>+6.2}% | Win Rate: {:>5.1}% | Campaigns: {:>2} | Exit fills: {:>2} | PF: {:>5.2}", q.symbol, format_interval_label(q.interval), q.total_return_pct, q.win_rate, q.entry_campaign_count(), q.exit_fill_count(), q.profit_factor)).font(mono(10.0)).color(up()));
                     }
                 }
                 if !report.culled.is_empty() {
@@ -612,7 +655,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("📊 BYBIT BTCUSDT 24x7 DATA COVERAGE:").font(mono(10.5)).strong().color(amber()));
             ui.label(RichText::new(format!(
-                    "{} persisted 1m candles loaded for {} · Aggregated across {} (0.020% maker / 0.055% taker model, 9x isolated)",
+                    "{} persisted 1m candles loaded for {} · Aggregated into {} (0.020% maker / 0.055% taker model, 11x isolated)",
                 state.loaded_bars_count, state.symbol, INTERVALS_LABEL
             )).font(mono(10.0)).color(text()));
         });
@@ -641,7 +684,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                 ui.label(RichText::new("Win Rate").strong().color(muted()));
                 ui.label(RichText::new("Profit Factor").strong().color(muted()));
                 ui.label(RichText::new("Max DD %").strong().color(muted()));
-                ui.label(RichText::new("Trades").strong().color(muted()));
+                ui.label(RichText::new("Entry Campaigns").strong().color(muted()));
                 ui.label(RichText::new("Sharpe").strong().color(muted()));
                 ui.label("");
                 ui.label("");
@@ -661,19 +704,15 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                     ui.label(RichText::new(format!("{:.1}%", r.win_rate)).font(mono(11.0)).color(text()));
                     ui.label(RichText::new(format!("{:.2}", r.profit_factor)).font(mono(11.0)).color(text()));
                     ui.label(RichText::new(format!("{:.2}%", r.max_drawdown)).font(mono(11.0)).color(down()));
-                    ui.label(RichText::new(format!("{}", r.total_trades)).font(mono(11.0)).color(text()));
+                    ui.label(RichText::new(format!("{}", r.entry_campaign_count())).font(mono(11.0)).color(text()));
                     ui.label(RichText::new(format!("{:.2}", r.sharpe)).font(mono(11.0)).color(text()));
 
                     if ui.button("Apply").clicked() {
-                        state.active_interval = normalize_strategy_interval(r.interval);
+                        state.active_interval = ACTIVE_INTERVAL;
                         state.active_params = r.params.clone();
                         state.status_message = format!("Selected {} params", intv_str);
                     }
-                    let tf = tr_core::Timeframe::ALL
-                        .iter()
-                        .copied()
-                        .find(|tf| tf.minutes() as usize == r.interval)
-                        .unwrap_or(tr_core::Timeframe::M1);
+                    let tf = tr_core::Timeframe::M4;
                     if ui.button(RichText::new("Chart").color(up())).on_hover_text("View on chart with Buy/Sell markers").clicked() {
                         actions.push(Action::ShowStratChart(state.symbol.clone(), tf));
                     }
@@ -683,10 +722,10 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
         }
 
         // JEPA proposals section
-        if !state.ai_proposals.is_empty() {
+        if !state.jepa_proposals.is_empty() {
             ui.add_space(dp(8.0));
             ui.label(RichText::new("JEPA-PROPOSED CANDIDATE PARAMETERS:").font(ui_font(11.0)).color(up()));
-            for (i, p) in state.ai_proposals.iter().enumerate() {
+            for (i, p) in state.jepa_proposals.iter().enumerate() {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!(
                         "Proposal #{}: Lookback={}, Levels={}, Entry={:?}, Exit={:?}, TP={:.2}%, TrailArm={:.1}%",
@@ -757,4 +796,35 @@ fn load_real_history_tf(symbol: &str, tf: tr_core::Timeframe, count: usize) -> V
 
 fn load_real_history(symbol: &str, count: usize) -> Vec<tr_core::Bar> {
     load_real_history_tf(symbol, tr_core::Timeframe::M1, count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ACTIVE_INTERVAL, INTERVALS_LABEL, ui_rolling_backtest_window};
+    use tr_core::Bar;
+
+    #[test]
+    fn strategy_lab_is_hard_fixed_to_seven_minutes() {
+        assert_eq!(ACTIVE_INTERVAL, 7);
+        assert_eq!(INTERVALS_LABEL, "7m Bybit BTCUSDT aggregates");
+    }
+
+    #[test]
+    fn unified_ui_backtest_uses_warmup_but_scores_only_trailing_twelve_hours() {
+        let start = 1_700_000_000_i64;
+        let bars: Vec<Bar> = (0..(tr_data::REQUIRED_ONE_MINUTE_BARS + 20))
+            .map(|i| {
+                let ts = start + i as i64 * 60;
+                Bar { ts, open: 100.0, high: 101.0, low: 99.0, close: 100.0, volume: 1.0 }
+            })
+            .collect();
+
+        let (candles, scored_start_ts) = ui_rolling_backtest_window(&bars);
+        let last = candles.last().expect("completed candle");
+        let expected_start = last.ts - tr_data::TESTING_WINDOW_SECONDS;
+        assert_eq!(scored_start_ts, expected_start);
+        assert!(candles.first().expect("warmup candle").ts < scored_start_ts);
+        assert!(candles.iter().all(|bar| bar.ts <= last.ts));
+        assert_eq!(candles.len(), tr_data::REQUIRED_ONE_MINUTE_BARS.div_ceil(ACTIVE_INTERVAL) + 1);
+    }
 }

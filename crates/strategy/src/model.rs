@@ -25,6 +25,7 @@ pub enum ExitMode {
 #[serde(rename_all = "snake_case")]
 pub enum TradeDirection {
     #[default]
+    Unified,
     Long,
     Short,
 }
@@ -59,7 +60,7 @@ impl MarketSessionPhase {
             Self::IdleOffSession => "Off-session idle state.",
             Self::WakingPreSession => "Pre-session warm-up: ingesting quotes & calculating grid levels.",
             Self::OpenSessionActive => {
-                "Bybit BTCUSDT linear perpetual session active (9x isolated paper mode; 1m candles evaluated across the full interval sweep)."
+                "Bybit BTCUSDT linear perpetual session active (11x isolated paper mode; fixed 7m candles)."
             }
             Self::PostSessionWindDown => "Post-session wind-down state.",
         }
@@ -107,6 +108,15 @@ fn default_interval() -> usize {
 fn default_min_rel_volume() -> f64 {
     0.25
 }
+fn default_fast_sma_period() -> usize {
+    5
+}
+fn default_slow_sma_period() -> usize {
+    9
+}
+fn default_initial_qty() -> f64 {
+    0.0
+}
 fn default_trailing_activation() -> f64 {
     0.005
 }
@@ -136,12 +146,18 @@ pub struct StrategyParams {
     pub trailing_stop_pct: f64,
     #[serde(default = "default_min_rel_volume")]
     pub min_rel_volume: f64,
+    /// Fast/slow SMA periods used by the long-side cross-down exit.
+    /// Defaults are deliberately conservative and remain inside the optimizer's legal range.
+    #[serde(default = "default_fast_sma_period")]
+    pub fast_sma_period: usize,
+    #[serde(default = "default_slow_sma_period")]
+    pub slow_sma_period: usize,
 }
 
 impl Default for StrategyParams {
     fn default() -> Self {
         Self {
-            direction: TradeDirection::Long,
+            direction: TradeDirection::Unified,
             grid_lookback: default_grid_lookback(),
             grid_intervals: default_grid_intervals(),
             entry_mode: EntryMode::AnyGridCross,
@@ -151,7 +167,34 @@ impl Default for StrategyParams {
             trailing_activation_pct: default_trailing_activation(),
             trailing_stop_pct: default_trailing_stop(),
             min_rel_volume: default_min_rel_volume(),
+            fast_sma_period: default_fast_sma_period(),
+            slow_sma_period: default_slow_sma_period(),
         }
+    }
+}
+
+impl StrategyParams {
+    /// The mandatory unified default: one independent template per direction.
+    /// A single StrategyParams remains directional for backtest APIs, while
+    /// paper/live configuration must use this pair and never invent a side.
+    pub fn default_pair() -> (Self, Self) {
+        let long = Self { direction: TradeDirection::Long, ..Self::default() };
+        let mut short = long.clone();
+        short.direction = TradeDirection::Short;
+        (long, short)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{StrategyParams, TradeDirection};
+
+    #[test]
+    fn default_strategy_is_unified_and_pair_expands_both_directions() {
+        assert_eq!(StrategyParams::default().direction, TradeDirection::Unified);
+        let (long, short) = StrategyParams::default_pair();
+        assert_eq!(long.direction, TradeDirection::Long);
+        assert_eq!(short.direction, TradeDirection::Short);
     }
 }
 
@@ -215,7 +258,11 @@ pub struct SymbolPaperConfig {
 pub struct PaperPosition {
     pub symbol: String,
     pub qty: f64,
+    #[serde(default = "default_initial_qty")]
+    pub initial_qty: f64,
     pub entry_price: f64,
+    #[serde(default)]
+    pub entry_fee: f64,
     pub peak_price: f64,
     pub trailing_armed: bool,
     #[serde(default)]
@@ -223,6 +270,17 @@ pub struct PaperPosition {
     pub entry_time: String,
     #[serde(default)]
     pub strategy_snapshot: Option<TradeStrategySnapshot>,
+    /// Number of adaptive exit tranches already executed for this position.
+    #[serde(default)]
+    pub exit_stage: u8,
+    /// Prevents repeated adaptive exits on repeated quotes for one completed candle.
+    #[serde(default)]
+    pub last_exit_bar_time: Option<i64>,
+    /// Realized values from prior partial fills, persisted for restart/audit parity.
+    #[serde(default)]
+    pub realized_gross_pnl: f64,
+    #[serde(default)]
+    pub realized_costs: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -296,6 +354,26 @@ pub struct BacktestResult {
     pub ending_equity: f64,
 }
 
+impl BacktestResult {
+    /// Number of distinct entry campaigns. Partial exits are fills belonging
+    /// to the same campaign and must not be reported as separate trades.
+    pub fn entry_campaign_count(&self) -> usize {
+        let mut campaigns: Vec<(&str, u64)> = Vec::new();
+        for trade in &self.trades {
+            let key = (trade.entry_time.as_str(), trade.entry_price.to_bits());
+            if !campaigns.contains(&key) {
+                campaigns.push(key);
+            }
+        }
+        campaigns.len()
+    }
+
+    /// Number of persisted execution fills, including partial exits.
+    pub fn exit_fill_count(&self) -> usize {
+        self.trades.len()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PromotionGate {
     pub allowed: bool,
@@ -343,10 +421,7 @@ pub const DEFAULT_TESTING_BALANCE: f64 = 100.0;
 /// Returns configured interval and persisted BTCUSDT backtest statistics.
 /// (interval_min, return_pct, win_rate, profit_factor, total_trades, cumulative_pnl_usd)
 pub fn symbol_promoted_stats(_ticker: &str) -> (usize, f64, f64, f64, usize, f64) {
-    let root = std::env::var_os("HOME")
-        .map(std::path::PathBuf::from)
-        .map(|home| home.join("Library/Application Support/bybit-btc-trader"))
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let root = tr_data::runtime_dir();
     if let Some(stats) = crate::storage::load_promoted_stats(&root, tr_data::BYBIT_SYMBOL) {
         return (
             stats.interval,

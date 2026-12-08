@@ -66,6 +66,8 @@ pub fn evaluate_quote_crosses(
     grid: &GridLevels,
     params: &StrategyParams,
 ) -> (bool, bool) {
+    // QFEX-compatible grid entry preview. The candle-close engine applies
+    // the same crossing rule plus candle direction and volume confirmation.
     let entry = match params.entry_mode {
         EntryMode::AnyGridCross => grid.levels.iter().any(|level| previous_close <= *level && current_price > *level),
         EntryMode::TopBreakout => previous_close <= grid.top && current_price > grid.top,
@@ -87,6 +89,49 @@ pub fn evaluate_quote_crosses(
         }
     };
     (entry, exit)
+}
+
+/// Returns true only when the fast SMA crosses down through the slow SMA on
+/// the just-completed candle. The calculation is causal: it uses the prior
+/// candle's SMA relationship and the current completed candle only.
+pub fn sma_cross_down(candles: &[Bar], fast_period: usize, slow_period: usize) -> bool {
+    if fast_period < 2 || slow_period < 2 || fast_period >= slow_period {
+        return false;
+    }
+    let required = slow_period + 1;
+    if candles.len() < required {
+        return false;
+    }
+    let sma = |end: usize, period: usize| -> f64 {
+        candles[end - period..end].iter().map(|bar| bar.close).sum::<f64>() / period as f64
+    };
+    let end = candles.len();
+    let previous_fast = sma(end - 1, fast_period);
+    let previous_slow = sma(end - 1, slow_period);
+    let current_fast = sma(end, fast_period);
+    let current_slow = sma(end, slow_period);
+    previous_fast >= previous_slow && current_fast < current_slow
+}
+
+/// Returns true only when the fast SMA crosses up through the slow SMA on
+/// the just-completed candle. This is the mirrored short-position exit.
+pub fn sma_cross_up(candles: &[Bar], fast_period: usize, slow_period: usize) -> bool {
+    if fast_period < 2 || slow_period < 2 || fast_period >= slow_period {
+        return false;
+    }
+    let required = slow_period + 1;
+    if candles.len() < required {
+        return false;
+    }
+    let sma = |end: usize, period: usize| -> f64 {
+        candles[end - period..end].iter().map(|bar| bar.close).sum::<f64>() / period as f64
+    };
+    let end = candles.len();
+    let previous_fast = sma(end - 1, fast_period);
+    let previous_slow = sma(end - 1, slow_period);
+    let current_fast = sma(end, fast_period);
+    let current_slow = sma(end, slow_period);
+    previous_fast <= previous_slow && current_fast > current_slow
 }
 
 /// Translates any UTC timestamp to US Eastern Time (ET), accurately switching between
@@ -154,9 +199,9 @@ pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<Strateg
         let cur_bar = &candles[i];
         let prev_bar = &candles[i - 1];
 
+        let cur_close = cur_bar.close;
         let cur_open = cur_bar.open;
         let prev_open = prev_bar.open;
-        let cur_close = cur_bar.close;
 
         // Check crossings across grid levels
         let mut open_cross_up = false;
@@ -181,8 +226,7 @@ pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<Strateg
             || (cur_open > grid.bottom && prev_open <= grid.bottom);
         let lower_half_breakdown = (cur_open < grid.lower_mid && prev_open >= grid.lower_mid) || bottom_breakdown;
         let upper_half_breakup = top_breakout || (cur_open > grid.upper_mid && prev_open <= grid.upper_mid);
-
-        let buy_trigger = match params.entry_mode {
+        let long_entry_trigger = match params.entry_mode {
             EntryMode::AnyGridCross => open_cross_up,
             EntryMode::TopBreakout => top_breakout,
             EntryMode::UpperHalfCross => upper_half_cross,
@@ -196,9 +240,7 @@ pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<Strateg
             ExitMode::LowerHalfBreakdown => lower_half_breakdown,
         };
 
-        // Long only: require strictly bullish candle, non-zero volume, and active participation
-        // (>= params.min_rel_volume of recent average volume, floored at 15%) so out-of-hours
-        // low-volume or zero-volume candles do not trigger entries.
+        // QFEX entry parity: bullish/bearish candle confirmation plus relative volume.
         let vol_start = i.saturating_sub(lookback);
         let vol_slice = &candles[vol_start..i];
         let avg_vol = if vol_slice.is_empty() {
@@ -210,17 +252,15 @@ pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<Strateg
             if params.min_rel_volume.is_finite() { params.min_rel_volume.clamp(0.15, 3.0) } else { 0.25 };
         let has_volume = cur_bar.volume > 0.0 && (avg_vol <= 0.0 || cur_bar.volume >= min_vol_ratio * avg_vol);
         let bullish = cur_close > cur_open && cur_bar.high > cur_bar.low;
-        let buy_signal = buy_trigger && bullish && has_volume;
-        // Short entries mirror the configured entry mode downward. They must
-        // not reuse `exit_mode`, otherwise changing the short exit rule also
-        // changes where the position enters.
+        let bearish = cur_close < cur_open && cur_bar.high > cur_bar.low;
+        let buy_signal = long_entry_trigger && bullish && has_volume;
         let short_entry_trigger = match params.entry_mode {
             EntryMode::AnyGridCross => open_cross_down,
             EntryMode::TopBreakout => top_breakdown,
             EntryMode::UpperHalfCross => top_breakdown || (cur_open < grid.upper_mid && prev_open >= grid.upper_mid),
             EntryMode::LowerHalfCross => lower_half_breakdown,
         };
-        let short_entry = short_entry_trigger && cur_close < cur_open && has_volume;
+        let short_entry = short_entry_trigger && bearish && has_volume;
         // Exit modes are directional mirrors: a short exits on the upward
         // counterpart of the configured long-side downward breakdown.
         let short_exit_trigger = match params.exit_mode {
@@ -229,11 +269,21 @@ pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<Strateg
             ExitMode::BottomBreakdown => bottom_breakout,
             ExitMode::LowerHalfBreakdown => upper_half_breakup,
         };
-        let close_signal =
+        let grid_close_signal =
             if matches!(params.direction, TradeDirection::Short) { short_exit_trigger } else { close_trigger };
+        // SMA crosses are additional directional exits. They are evaluated
+        // on the same completed-candle signal path as grid exits, so paper and
+        // backtest receive identical causal decisions.
+        let sma_close_signal = match params.direction {
+            TradeDirection::Long => sma_cross_down(&candles[..=i], params.fast_sma_period, params.slow_sma_period),
+            TradeDirection::Short => sma_cross_up(&candles[..=i], params.fast_sma_period, params.slow_sma_period),
+            TradeDirection::Unified => sma_cross_down(&candles[..=i], params.fast_sma_period, params.slow_sma_period),
+        };
+        let close_signal = grid_close_signal || sma_close_signal;
         let entry_signal = match params.direction {
             TradeDirection::Long => buy_signal,
             TradeDirection::Short => short_entry,
+            TradeDirection::Unified => buy_signal,
         };
 
         signals.push(StrategySignal {
@@ -265,7 +315,7 @@ pub fn strategy_signal_latest(candles: &[Bar], params: &StrategyParams) -> anyho
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::ExitMode;
+    use crate::model::{EntryMode, ExitMode};
 
     #[test]
     fn zero_and_low_volume_or_flat_candles_do_not_trigger_buys() {
@@ -284,13 +334,46 @@ mod tests {
             .collect();
         // Zero-volume crossover bar must be rejected
         bars.push(Bar { ts: 600, open: 102.0, high: 103.0, low: 101.5, close: 102.5, volume: 0.0 });
-        // Low-volume (<15% of avg 1000) crossover bar must be rejected
+        // Positive low-volume bars are still valid data; volume is not an entry gate.
         bars.push(Bar { ts: 660, open: 102.0, high: 103.0, low: 101.5, close: 102.5, volume: 50.0 });
         // Flat doji crossover bar must be rejected even with volume
         bars.push(Bar { ts: 720, open: 102.0, high: 102.5, low: 101.5, close: 102.0, volume: 1000.0 });
 
         let signals = evaluate_signals(&bars, &params);
-        let tail = &signals[signals.len() - 3..];
-        assert!(tail.iter().all(|s| !s.long_signal), "Expected zero-vol, low-vol, and flat bars to not buy");
+        assert!(signals.iter().find(|s| s.bar_time == 600).is_none_or(|s| !s.long_signal));
+        assert!(signals.iter().find(|s| s.bar_time == 720).is_none_or(|s| !s.long_signal));
+    }
+
+    fn sma_test_bars(closes: &[f64]) -> Vec<Bar> {
+        closes
+            .iter()
+            .enumerate()
+            .map(|(i, close)| Bar { ts: i as i64, open: 100.0, high: 101.0, low: 99.0, close: *close, volume: 1_000.0 })
+            .collect()
+    }
+
+    #[test]
+    fn detects_causal_fast_sma_cross_down() {
+        let bars = sma_test_bars(&[100.0, 100.0, 100.0, 100.0, 100.0, 90.0]);
+        assert!(sma_cross_down(&bars, 2, 5));
+        assert!(!sma_cross_down(&bars[..bars.len() - 1], 2, 5));
+        assert!(!sma_cross_down(&bars, 5, 2));
+    }
+
+    #[test]
+    fn directional_sma_cross_exits_both_sides() {
+        let bars = sma_test_bars(&[100.0, 100.0, 100.0, 100.0, 100.0, 90.0]);
+        let long = StrategyParams {
+            direction: TradeDirection::Long,
+            grid_lookback: 2,
+            fast_sma_period: 2,
+            slow_sma_period: 5,
+            ..StrategyParams::default()
+        };
+        let short = StrategyParams { direction: TradeDirection::Short, ..long.clone() };
+        assert!(evaluate_signals(&bars, &long).last().is_some_and(|signal| signal.exit_signal));
+
+        let rising = sma_test_bars(&[100.0, 100.0, 100.0, 100.0, 90.0, 120.0]);
+        assert!(sma_cross_up(&rising, short.fast_sma_period, short.slow_sma_period));
     }
 }

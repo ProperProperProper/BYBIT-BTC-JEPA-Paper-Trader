@@ -3,7 +3,7 @@
 //! never blocks.
 //!
 //! In the browser (`wasm32`) the same requests run as tasks on the page's event loop
-//! ([`tr_data::rt`]). There is no bar cache or Congress ingest there, and CPU work such as
+//! ([`tr_data::rt`]). There is no bar cache ingest there, and CPU work such as
 //! indicators runs inline.
 
 use std::collections::HashMap;
@@ -23,9 +23,6 @@ use crate::command::IndicatorSpec;
 use crate::theme;
 
 pub type PaneId = u64;
-
-/// Minutes between Congress disclosure checks (`TR_CONGRESS_REFRESH_MIN`; 0 disables).
-pub const CONGRESS_REFRESH_MIN: u64 = 0;
 
 /// The least time between a chart's reloads after its provider ended the live feed.
 const RELOAD_AFTER_FEED_ENDS: Duration = Duration::from_secs(5);
@@ -83,6 +80,8 @@ pub enum Request {
         symbol: String,
         tf: Timeframe,
         limit: usize,
+        /// Backtest charts are immutable snapshots between research promotions.
+        live_updates: bool,
     },
     /// Prepend older history to `existing`.
     MoreHistory {
@@ -110,30 +109,9 @@ pub enum Request {
         tf: Timeframe,
         base: Arc<Vec<Bar>>,
     },
-    Markers {
-        pane: PaneId,
-        symbol: String,
-    },
     Quotes(Vec<String>),
-    Latest {
-        limit: usize,
-    },
-    TickerTrades {
-        pane: PaneId,
-        symbol: String,
-    },
-    Profile {
-        pane: PaneId,
-        query: String,
-    },
-    SearchPoliticians(String),
-    Track {
-        query: String,
-        on: bool,
-    },
+    Latest,
     Alerts,
-    MarkAlertsSeen,
-    RefreshCongress,
     /// A pane closed or changed: stop its live feed and drop its series.
     Forget(PaneId),
     YieldCurves,
@@ -144,6 +122,8 @@ pub enum Request {
     Trade(TradeRequest),
     /// Sync live paper trading balance and positions.
     SyncPaperTrading,
+    /// Read-only actual Bybit BTCUSDT executions for the live-fill tracker.
+    LiveFills,
 }
 
 /// A trading call through the broker gateway. Previews never place anything; placing takes a preview
@@ -286,6 +266,7 @@ pub enum Response {
     PerpMarkets(Result<Vec<String>, String>),
     Trade(Box<TradeResponse>),
     PaperTradingSynced(Result<(tr_data::PaperFunds, Vec<tr_data::PaperPosition>, Vec<tr_data::PaperOrder>), String>),
+    LiveFills(Result<Vec<tr_strategy::LiveExecutionFill>, String>),
 }
 
 pub struct Worker {
@@ -329,19 +310,12 @@ pub fn data_dir() -> PathBuf {
         if cfg!(test) {
             return std::env::temp_dir().join(format!("tr-test-data-{}", std::process::id()));
         }
-        let parent = if cfg!(target_arch = "wasm32") {
+        if cfg!(target_arch = "wasm32") {
             PathBuf::new()
-        } else if let Some(d) = std::env::var_os("TR_DATA_DIR") {
-            return PathBuf::from(d);
         } else {
-            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-            if cfg!(target_os = "macos") {
-                home.join("Library/Application Support")
-            } else {
-                std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"))
-            }
-        };
-        parent.join("bybit-btc-trader")
+            // Keep every active BTCUSDT database and log inside this project.
+            tr_data::runtime_dir()
+        }
     })
     .clone()
 }
@@ -381,7 +355,7 @@ impl Worker {
         Ok(Self { tx, rx, _rt: rt })
     }
 
-    /// The browser worker: tasks on the page's event loop, no disk cache, an empty Congress store.
+    /// The browser worker: tasks on the page's event loop, with no disk cache.
     #[cfg(target_arch = "wasm32")]
     pub fn spawn(ctx: egui::Context, provider: Provider) -> anyhow::Result<Self> {
         let (tx, mut req_rx) = tokio::sync::mpsc::unbounded_channel::<Request>();
@@ -544,7 +518,7 @@ pub fn initial_limit(tf: Timeframe) -> usize {
 
 async fn handle(s: &Arc<Shared>, req: Request) {
     match req {
-        Request::History { pane, generation, symbol, tf, limit } => {
+        Request::History { pane, generation, symbol, tf, limit, live_updates } => {
             if !claim_series(s, pane, generation) {
                 return; // a newer load for this pane is already running
             }
@@ -567,12 +541,14 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                 });
             }
             match s.provider.history(&symbol, tf, None, limit).await {
-                Ok(bars) if !bars.is_empty() => loaded(s, pane, generation, symbol, tf, limit, bars).await,
+                Ok(bars) if !bars.is_empty() => {
+                    loaded(s, pane, generation, symbol, tf, limit, live_updates, bars).await
+                }
                 Ok(_) => s.send(Response::HistoryError { pane, generation, error: format!("no data for {symbol}") }),
                 Err(e) => {
                     s.send(Response::HistoryError { pane, generation, error: format!("{e:#}") });
                     if tr_data::is_perp(&symbol) {
-                        retry_perp(s.clone(), pane, generation, symbol, tf, limit);
+                        retry_perp(s.clone(), pane, generation, symbol, tf, limit, live_updates);
                     }
                 }
             }
@@ -647,15 +623,40 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                 s.send(Response::Quotes { asked: symbols, quotes: Vec::new() });
             }
         },
-        Request::SearchPoliticians(_) => {}
-        Request::Markers { .. }
-        | Request::Latest { .. }
-        | Request::TickerTrades { .. }
-        | Request::Profile { .. }
-        | Request::Track { .. }
-        | Request::Alerts
-        | Request::MarkAlertsSeen
-        | Request::RefreshCongress => {}
+        Request::Latest | Request::Alerts => {}
+        Request::LiveFills => {
+            let result = async {
+                let client = tr_data::BybitClient::new();
+                let anchor_ms = (chrono::Utc::now().timestamp_millis() / (7 * 60 * 1_000)) * (7 * 60 * 1_000) - 1;
+                let fills = client.fetch_execution_fills(anchor_ms - 24 * 60 * 60 * 1_000, anchor_ms).await?;
+                let fills: Vec<tr_strategy::LiveExecutionFill> = fills
+                    .into_iter()
+                    .map(|f| tr_strategy::LiveExecutionFill {
+                        exec_id: f.exec_id,
+                        order_id: f.order_id,
+                        ts_ms: f.ts_ms,
+                        side: f.side,
+                        price: f.price,
+                        qty: f.qty,
+                        fee: f.fee,
+                        is_maker: f.is_maker,
+                    })
+                    .collect();
+                tr_strategy::save_live_execution_fills(&data_dir(), &fills)?;
+                let risk = client.fetch_position_risk().await?.map(|p| tr_strategy::LivePositionRisk {
+                    side: p.side,
+                    size: p.size,
+                    entry_price: p.entry_price,
+                    stop_loss: p.stop_loss,
+                    take_profit: p.take_profit,
+                });
+                tr_strategy::save_live_position_risk(&data_dir(), risk.as_ref())?;
+                tr_strategy::load_live_execution_fills(&data_dir(), anchor_ms)
+            }
+            .await
+            .map_err(|e| format!("{e:#}"));
+            s.send(Response::LiveFills(result));
+        }
         Request::Forget(pane) => {
             s.series.lock().expect("series lock").remove(&pane);
         }
@@ -711,15 +712,15 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                     let cash = if has_perp_position { snap.paper_balance + margin } else { snap.paper_balance };
                     let mut pf = tr_broker::Portfolio {
                         fetched: Some(chrono::Utc::now()),
-                        demo: false,
-                        simulated: false,
+                        demo: true,
+                        simulated: true,
                         ..Default::default()
                     };
                     let live_cash = cash;
                     let acct = tr_broker::Account {
-                        id: "bybit-btc-live-01".into(),
-                        name: "Bybit BTCUSDT Live".into(),
-                        number: "bybit-btc-live-01".into(),
+                        id: "bybit-btc-paper-01".into(),
+                        name: "Bybit BTCUSDT Paper".into(),
+                        number: "bybit-btc-paper-01".into(),
                         institution: "Bybit UTA".into(),
                         currency: "USD".into(),
                         total: Some(if has_perp_position { live_cash + unrealised } else { live_cash + pos_val }),
@@ -727,7 +728,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                         buying_power: Some(live_cash * tr_data::ISOLATED_LEVERAGE as f64),
                         kind: "Unified Trading Account".into(),
                         status: "open".into(),
-                        is_paper: false,
+                        is_paper: true,
                         synced: Some(chrono::Utc::now()),
                         connection_id: String::new(),
                     };
@@ -811,8 +812,8 @@ async fn handle(s: &Arc<Shared>, req: Request) {
         Request::Trade(t) => s.send(Response::Trade(Box::new(trade(t).await))),
         Request::SyncPaperTrading => {
             let dir = data_dir();
-            let state_file = dir.join("bybit-btc-trader").join("state.sqlite3");
-            if state_file.exists() || dir.join("state.sqlite3").exists() {
+            let state_file = dir.join("state.sqlite3");
+            if state_file.exists() {
                 match tr_strategy::load_paper_account_snapshot(&dir) {
                     Ok(snap) => {
                         let live_price = s
@@ -909,8 +910,8 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                                 fill_qty: trade.qty,
                                 fill_avg_price: trade.entry_price,
                                 cash_flow: -(trade.entry_price * trade.qty / tr_data::ISOLATED_LEVERAGE as f64
-                                    + tr_data::calculate_bybit_execution_fee(trade.entry_price * trade.qty, true)),
-                                fee: tr_data::calculate_bybit_execution_fee(trade.entry_price * trade.qty, true),
+                                    + tr_data::calculate_bybit_execution_fee(trade.entry_price * trade.qty, false)),
+                                fee: tr_data::calculate_bybit_execution_fee(trade.entry_price * trade.qty, false),
                                 create_timestamp: entry_ts,
                                 update_timestamp: entry_ts,
                             });
@@ -1036,6 +1037,7 @@ fn apply_live_bar(tf: Timeframe, bars: &mut Vec<Bar>, bar: Bar) -> Applied {
 
 /// A full load's bars: cache them, show them and start the live feed, unless a newer load for
 /// the pane has taken over.
+#[allow(clippy::too_many_arguments)]
 async fn loaded(
     s: &Arc<Shared>,
     pane: PaneId,
@@ -1043,6 +1045,7 @@ async fn loaded(
     symbol: String,
     tf: Timeframe,
     limit: usize,
+    live_updates: bool,
     bars: Vec<Bar>,
 ) {
     cache_bars(s, &symbol, tf, &bars);
@@ -1065,13 +1068,23 @@ async fn loaded(
         full: true,
         live: false,
     });
-    start_live(s.clone(), pane, generation, symbol, tf, limit);
+    if live_updates {
+        start_live(s.clone(), pane, generation, symbol, tf, limit);
+    }
 }
 
 /// A HIP-3 perp has no source but the Terminal server, so nothing else picks up its chart when
 /// the server is away. Ask again every [`PERP_RETRY`] while the pane still shows this load; the
 /// chart keeps showing the first failure (or its cached bars) until one works.
-fn retry_perp(s: Arc<Shared>, pane: PaneId, generation: u64, symbol: String, tf: Timeframe, limit: usize) {
+fn retry_perp(
+    s: Arc<Shared>,
+    pane: PaneId,
+    generation: u64,
+    symbol: String,
+    tf: Timeframe,
+    limit: usize,
+    live_updates: bool,
+) {
     rt::spawn(async move {
         loop {
             rt::sleep(PERP_RETRY).await;
@@ -1079,7 +1092,9 @@ fn retry_perp(s: Arc<Shared>, pane: PaneId, generation: u64, symbol: String, tf:
                 return;
             }
             match s.provider.history(&symbol, tf, None, limit).await {
-                Ok(bars) if !bars.is_empty() => return loaded(&s, pane, generation, symbol, tf, limit, bars).await,
+                Ok(bars) if !bars.is_empty() => {
+                    return loaded(&s, pane, generation, symbol, tf, limit, live_updates, bars).await;
+                }
                 Ok(_) => {
                     return s.send(Response::HistoryError { pane, generation, error: format!("no data for {symbol}") });
                 }
@@ -1159,7 +1174,7 @@ fn start_live(s: Arc<Shared>, pane: PaneId, generation: u64, symbol: String, tf:
             if current_series(&s, pane, generation).is_some() {
                 let switch = || *s.sources.lock().expect("sources lock").entry(pane).or_default() += 1;
                 switch();
-                handle(&s, Request::History { pane, generation, symbol, tf, limit }).await;
+                handle(&s, Request::History { pane, generation, symbol, tf, limit, live_updates: true }).await;
                 switch();
             }
         }
@@ -1175,6 +1190,7 @@ async fn build_gpu(bars: Arc<Vec<Bar>>) -> SeriesGpu {
 }
 
 /// Run futures concurrently, at most 6 in flight (keeps data providers happy).
+#[cfg(test)]
 async fn futures_join<F, T>(futs: impl Iterator<Item = F>) -> Vec<T>
 where
     F: std::future::Future<Output = T>,
@@ -1333,6 +1349,7 @@ mod tests {
             symbol: symbol.into(),
             tf: Timeframe::M1,
             limit: 10,
+            live_updates: false,
         };
         handle(&s, load("xyz:AAPL")).await;
         let t0 = std::time::Instant::now();
@@ -1370,7 +1387,11 @@ mod tests {
             ctx: egui::Context::default(),
         });
         let symbol = "BTCUSD Curncy".to_string();
-        handle(&s, Request::History { pane: 1, generation: 1, symbol, tf: Timeframe::M1, limit: 10 }).await;
+        handle(
+            &s,
+            Request::History { pane: 1, generation: 1, symbol, tf: Timeframe::M1, limit: 10, live_updates: true },
+        )
+        .await;
         (s, rx, provider)
     }
 
@@ -1446,7 +1467,7 @@ mod tests {
     async fn paper_portfolio_and_sync_use_snapshot_without_spawning_mds() {
         let dir = data_dir();
         let _ = std::fs::create_dir_all(&dir);
-        let state_file = dir.join("bybit-btc-trader").join("state.sqlite3");
+        let state_file = dir.join("state.sqlite3");
         let _ = std::fs::remove_file(&state_file);
 
         let (s, rx) = worker_on(Arc::new(tr_data::sample::SampleProvider::at(0, 10)));
@@ -1481,6 +1502,12 @@ mod tests {
                     trailing_armed: true,
                     trailing_stop_price: None,
                     strategy_snapshot: None,
+                    initial_qty: 0.25,
+                    entry_fee: 0.0,
+                    exit_stage: 0,
+                    last_exit_bar_time: None,
+                    realized_gross_pnl: 0.0,
+                    realized_costs: 0.0,
                 },
             );
             bot.persist_state().unwrap();

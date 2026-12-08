@@ -10,7 +10,7 @@ use egui::{
 };
 
 use super::{BookPane, NewsPane, Pane, PaneKind, TerminalApp};
-use crate::action::{Action, FeedFilter};
+use crate::action::Action;
 use crate::anim;
 use crate::dock::{Dir, Node, PaneId, Zone};
 use crate::layout::Layout;
@@ -418,7 +418,6 @@ impl TerminalApp {
                 PaneKind::Backtest(b)
             }
             PaneKind::Ticker { symbol, .. } => PaneKind::Ticker { symbol, loading: false },
-            PaneKind::Profile { query, .. } => PaneKind::Profile { query, loading: false },
             k => k,
         }
     }
@@ -756,8 +755,6 @@ impl TerminalApp {
                     tr_core::Timeframe::H1,
                 )))
             }
-            "CONG" | "FEED" | "CONGRESS" => PaneKind::Feed { filter: FeedFilter },
-            "POL" | "POLITICIANS" => PaneKind::Politicians,
             "ALRT" | "ALERTS" => PaneKind::Alerts,
             "SECF" | "SEARCH" => PaneKind::Search { query: words[1..].join(" ") },
             "PREFS" | "SETTINGS" | "PDF" => PaneKind::Settings,

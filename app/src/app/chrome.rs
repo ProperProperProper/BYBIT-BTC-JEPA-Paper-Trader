@@ -146,11 +146,8 @@ impl TerminalApp {
         right -= cw + 10.0;
 
         let unread = 0usize;
-        let buttons: [(Icon, &str, bool); 3] = [
-            (Icon::Gauge, "Frame Timing (F12)", self.show_perf),
-            (Icon::Bell, "Alerts (F4)", unread > 0),
-            (Icon::Refresh, "Refresh Congress Filings (F6)", false),
-        ];
+        let buttons: [(Icon, &str, bool); 2] =
+            [(Icon::Gauge, "Frame Timing (F12)", self.show_perf), (Icon::Bell, "Alerts (F4)", unread > 0)];
         for (icon, tip, active) in buttons {
             right -= 28.0;
             let r = Rect::from_min_size(pos2(right, cy - 11.0), vec2(26.0, 22.0));
@@ -165,10 +162,7 @@ impl TerminalApp {
                 match icon {
                     Icon::Gauge => self.show_perf = !self.show_perf,
                     Icon::Bell => self.apply(Function::Alerts),
-                    _ => {
-                        self.apply(Function::Refresh);
-                        self.status = "Refreshing congressional filings…".into();
-                    }
+                    _ => {}
                 }
             }
         }
@@ -610,7 +604,7 @@ impl TerminalApp {
                 out.push(SidebarCmd::Function(Function::Watchlist));
             }
 
-            section(ui, "AI Quantitative Engine");
+            section(ui, "JEPA Quantitative Engine");
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("●").font(mono(10.0)).color(theme::up()));
                 ui.label(RichText::new("GRID_OPEN_CROSS (PGRID)").font(mono(10.5)).strong().color(theme::amber()));
@@ -631,7 +625,7 @@ impl TerminalApp {
             });
             ui.add_space(2.0);
             ui.horizontal(|ui| {
-                if ui.button(RichText::new("⚡ Open Bot / AI Lab").font(ui_font(11.0)).color(theme::amber())).clicked() {
+                if ui.button(RichText::new("⚡ Open Bot / JEPA Lab").font(ui_font(11.0)).color(theme::amber())).clicked() {
                     out.push(SidebarCmd::Function(Function::Strategy));
                 }
             });
@@ -937,16 +931,22 @@ impl TerminalApp {
             active_parts.push(format!("Fetch: {} ({})", snap.fetch_status, snap.candle_ingestion_progress));
         }
         if snap.backtest_cycle_status.contains("Running") {
-            active_parts.push(format!("Backtest: {}", snap.backtest_cycle_status));
+            let (done, total) = tr_strategy::optimizer_progress();
+            if total > 0 {
+                let displayed_done = done.min(total);
+                let pct = (displayed_done as f64 / total as f64 * 100.0).min(100.0);
+                active_parts.push(format!(
+                    "Backtest: {} · {}/{} candidates ({pct:.1}%)",
+                    snap.backtest_cycle_status, displayed_done, total
+                ));
+            } else {
+                active_parts.push(format!("Backtest: {}", snap.backtest_cycle_status));
+            }
         }
         if snap.status_message.contains("JEPA") {
             active_parts.push("JEPA: Active".to_string());
         }
-        let base_status = if active_parts.is_empty() {
-            if self.status.starts_with("Congress disclosures") { String::new() } else { self.status.clone() }
-        } else {
-            active_parts.join(" · ")
-        };
+        let base_status = if active_parts.is_empty() { self.status.clone() } else { active_parts.join(" · ") };
         let status = if self.show_perf {
             format!(
                 "UI {:.2} ms · frame {:.1} ms ({:.0} fps) · {}",
@@ -982,15 +982,14 @@ impl TerminalApp {
             let mut p = layer.clone();
             p.multiply_opacity(1.0 - leave);
             widgets::card_on(&p, r, 0.0);
-            // Order entry prefixes its toasts (`+` filled/ok, `!` rejected); everything else
-            // is a Congress alert.
+            // Order entry prefixes its toasts (`+` filled/ok, `!` rejected).
             let (title, msg, color) = match msg.strip_prefix(super::trading::TOAST_PREFIX) {
                 Some(rest) => match rest.split_at_checked(1) {
                     Some(("+", m)) => ("Trading", m, theme::up()),
                     Some(("!", m)) => ("Trading · not done", m, theme::down()),
                     _ => ("Trading", rest, amber()),
                 },
-                None => ("Congress Alert", msg.as_str(), amber()),
+                None => ("Alert", msg.as_str(), amber()),
             };
             p.rect_filled(Rect::from_min_size(r.min + vec2(1.0, 6.0), vec2(3.0, r.height() - 12.0)), 1.5, color);
             widgets::draw_icon(

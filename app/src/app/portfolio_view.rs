@@ -378,7 +378,7 @@ fn toolbar(
                     out.push(PortAction::TradingSettings);
                 }
                 let subtitle = if tr_data::LIVE_MIRROR_ENABLED {
-                    "Paper + Live Mirror · Bybit UTA"
+                    "Paper only · Bybit UTA"
                 } else {
                     "Paper trading · virtual cash"
                 };
@@ -963,7 +963,7 @@ fn orders(ui: &mut Ui, pane: &mut PortfolioPane, pf: &Portfolio, out: &mut Vec<P
         }
         if pf.demo {
             let orders_note = if tr_data::LIVE_MIRROR_ENABLED {
-                "Paper + Live Mirror orders · hover an open order to cancel it"
+                "Paper orders only · hover an open order to cancel it"
             } else {
                 "Demo orders · hover an open order to cancel it"
             };

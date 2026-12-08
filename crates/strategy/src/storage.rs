@@ -26,6 +26,42 @@ pub struct ProfitableParamSeed {
     pub total_trades: usize,
 }
 
+/// Persistent read-only Bybit execution used by the live-fill chart.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct LiveExecutionFill {
+    pub exec_id: String,
+    pub order_id: String,
+    pub ts_ms: i64,
+    pub side: String,
+    pub price: f64,
+    pub qty: f64,
+    pub fee: f64,
+    pub is_maker: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct LivePositionRisk {
+    pub side: String,
+    pub size: f64,
+    pub entry_price: f64,
+    pub stop_loss: f64,
+    pub take_profit: f64,
+}
+
+pub fn save_live_position_risk(root: &Path, risk: Option<&LivePositionRisk>) -> Result<()> {
+    let path = root.join("live_position_risk.json");
+    if let Some(risk) = risk {
+        std::fs::write(path, serde_json::to_vec_pretty(risk)?)?;
+    } else if path.exists() {
+        std::fs::rename(path, root.join("live_position_risk.cleared"))?;
+    }
+    Ok(())
+}
+
+pub fn load_live_position_risk(root: &Path) -> Option<LivePositionRisk> {
+    serde_json::from_slice(&std::fs::read(root.join("live_position_risk.json")).ok()?).ok()
+}
+
 fn open_param_db(root: &Path) -> Result<rusqlite::Connection> {
     let path = root.join("bars.sqlite3");
     if let Some(parent) = path.parent() {
@@ -57,9 +93,63 @@ fn open_param_db(root: &Path) -> Result<rusqlite::Connection> {
         CREATE TABLE IF NOT EXISTS optimizer_direction_runs (
             id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, interval INTEGER NOT NULL,
             direction TEXT NOT NULL, candidate_count INTEGER NOT NULL, completed_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS live_execution_fills (
+            exec_id TEXT PRIMARY KEY, order_id TEXT NOT NULL, ts_ms INTEGER NOT NULL,
+            side TEXT NOT NULL, price REAL NOT NULL, qty REAL NOT NULL,
+            fee REAL NOT NULL, is_maker INTEGER NOT NULL, stored_at INTEGER NOT NULL
         );",
     )?;
     Ok(conn)
+}
+
+/// Upserts actual Bybit fills by execution ID; repeated polling is idempotent.
+pub fn save_live_execution_fills(root: &Path, fills: &[LiveExecutionFill]) -> Result<()> {
+    let conn = open_param_db(root)?;
+    let tx = conn.unchecked_transaction()?;
+    for fill in fills {
+        tx.execute(
+            "INSERT INTO live_execution_fills(exec_id,order_id,ts_ms,side,price,qty,fee,is_maker,stored_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,unixepoch())
+             ON CONFLICT(exec_id) DO UPDATE SET order_id=excluded.order_id,ts_ms=excluded.ts_ms,
+             side=excluded.side,price=excluded.price,qty=excluded.qty,fee=excluded.fee,is_maker=excluded.is_maker",
+            params![
+                fill.exec_id,
+                fill.order_id,
+                fill.ts_ms,
+                fill.side,
+                fill.price,
+                fill.qty,
+                fill.fee,
+                fill.is_maker as i64
+            ],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Returns only the latest completed-7m-candle anchor and preceding 24 hours.
+pub fn load_live_execution_fills(root: &Path, anchor_ms: i64) -> Result<Vec<LiveExecutionFill>> {
+    let conn = open_param_db(root)?;
+    let cutoff = anchor_ms - 24 * 60 * 60 * 1_000;
+    let mut stmt = conn.prepare(
+        "SELECT exec_id,order_id,ts_ms,side,price,qty,fee,is_maker FROM live_execution_fills
+         WHERE ts_ms >= ?1 AND ts_ms <= ?2 ORDER BY ts_ms ASC, exec_id ASC",
+    )?;
+    let rows = stmt.query_map(params![cutoff, anchor_ms], |row| {
+        Ok(LiveExecutionFill {
+            exec_id: row.get(0)?,
+            order_id: row.get(1)?,
+            ts_ms: row.get(2)?,
+            side: row.get(3)?,
+            price: row.get(4)?,
+            qty: row.get(5)?,
+            fee: row.get(6)?,
+            is_maker: row.get::<_, i64>(7)? != 0,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 /// Durable audit marker proving that both directional candidate pools were evaluated.
@@ -81,12 +171,6 @@ pub fn record_optimizer_direction_run(
 /// Durable audit record for every qualified interval winner and ranked candidate
 /// supplied by an optimization cycle. Results are append-only for later analysis.
 pub fn save_winning_strategy(root: &Path, symbol: &str, res: &BacktestResult, rank: usize, source: &str) -> Result<()> {
-    // A winner must have a completed trade and satisfy the same promotion gate
-    // used by the optimizer. This is the final persistence boundary, so stale
-    // callers cannot label zero-trade or unqualified results as winners.
-    if !crate::optimizer::is_promotion_eligible(res) {
-        return Ok(());
-    }
     let conn = open_param_db(root)?;
     conn.execute(
         "INSERT INTO winning_strategies(symbol,interval,direction,rank,source,params_json,result_json,created_at)
@@ -115,20 +199,23 @@ pub fn save_unified_strategy_pair(
     long_params: &StrategyParams,
     short_params: &StrategyParams,
     combined: &BacktestResult,
+    long_result: &BacktestResult,
+    short_result: &BacktestResult,
     rank: usize,
     source: &str,
 ) -> Result<()> {
-    if !crate::optimizer::is_promotion_eligible(combined) {
+    // Promotion is intentionally ungated: long and short are optimized
+    // independently and paired directly. Only direction integrity is checked;
+    // there is no combined replay, JEPA entry veto, trade-count gate, or
+    // qualification gate at this persistence boundary.
+    let _ = combined;
+    if long_result.params.direction != crate::model::TradeDirection::Long
+        || short_result.params.direction != crate::model::TradeDirection::Short
+    {
         return Ok(());
     }
     let conn = open_param_db(root)?;
     let created_at = chrono::Utc::now().timestamp();
-    let mut long_result = combined.clone();
-    long_result.interval = interval;
-    long_result.params = long_params.clone();
-    let mut short_result = combined.clone();
-    short_result.interval = interval;
-    short_result.params = short_params.clone();
     for (params, result) in [(long_params, long_result), (short_params, short_result)] {
         conn.execute(
             "INSERT INTO winning_strategies(symbol,interval,direction,rank,source,params_json,result_json,created_at)
@@ -145,6 +232,22 @@ pub fn save_unified_strategy_pair(
             ],
         )?;
     }
+    // Keep the account-level replay separately identifiable. Directional rows
+    // are used for params/audit; summary consumers must never mistake one side
+    // for the unified account result.
+    conn.execute(
+        "INSERT INTO winning_strategies(symbol,interval,direction,rank,source,params_json,result_json,created_at)
+         VALUES (?1,?2,'Combined',?3,?4,?5,?6,?7)",
+        params![
+            symbol,
+            interval as i64,
+            rank as i64,
+            source,
+            serde_json::to_string(long_params)?,
+            serde_json::to_string(combined)?,
+            created_at,
+        ],
+    )?;
     Ok(())
 }
 
@@ -168,6 +271,7 @@ pub fn load_promoted_params_for_direction(
     Some(match direction {
         crate::model::TradeDirection::Long => long,
         crate::model::TradeDirection::Short => short,
+        crate::model::TradeDirection::Unified => long,
     })
 }
 
@@ -204,11 +308,11 @@ pub fn load_unified_promoted_params(
         if Some(created_at) != latest_batch {
             break;
         }
+        let params = serde_json::from_str::<StrategyParams>(&params_json).ok()?;
         let result = serde_json::from_str::<BacktestResult>(&result_json).ok()?;
-        if !crate::optimizer::is_promotion_eligible(&result) {
+        if direction != "Combined" && result.params.direction != params.direction {
             return None;
         }
-        let params = serde_json::from_str::<StrategyParams>(&params_json).ok()?;
         match direction.as_str() {
             "Long" => long = Some(params),
             "Short" => short = Some(params),
@@ -275,14 +379,14 @@ pub fn load_latest_unified_promoted(
                 interval = None;
                 break;
             };
-            if !crate::optimizer::is_promotion_eligible(&result) {
-                interval = None;
-                break;
-            }
             let Ok(params) = serde_json::from_str::<StrategyParams>(&params_json) else {
                 interval = None;
                 break;
             };
+            if direction != "Combined" && result.params.direction != params.direction {
+                interval = None;
+                break;
+            }
             interval.get_or_insert(entry_interval);
             if interval != Some(entry_interval) {
                 interval = None;
@@ -293,7 +397,9 @@ pub fn load_latest_unified_promoted(
                 "Short" if short.is_none() => short = Some(params),
                 _ => {}
             }
-            combined = Some(result);
+            if direction == "Combined" {
+                combined = Some(result);
+            }
         }
         if let (Some(interval), Some(long), Some(short), Some(result)) = (interval, long, short, combined)
             && (4..=14).contains(&interval)
@@ -312,7 +418,7 @@ pub fn load_promoted_stats(root: &Path, _symbol: &str) -> Option<BacktestStatsRe
     let mut stmt = conn
         .prepare(
             "SELECT created_at, result_json FROM winning_strategies
-             WHERE symbol = ?1 AND source = 'unified_long_short_winner'
+             WHERE symbol = ?1 AND source = 'unified_long_short_winner' AND direction = 'Combined'
              ORDER BY created_at DESC, rank ASC",
         )
         .ok()?;
@@ -323,9 +429,6 @@ pub fn load_promoted_stats(root: &Path, _symbol: &str) -> Option<BacktestStatsRe
     let mut latest_batch: Option<i64> = None;
     for (created_at, raw) in rows.flatten() {
         let Ok(result) = serde_json::from_str::<BacktestResult>(&raw) else { continue };
-        if !crate::optimizer::is_promotion_eligible(&result) {
-            continue;
-        }
         latest_batch.get_or_insert(created_at);
         if Some(created_at) != latest_batch {
             break;
@@ -335,7 +438,7 @@ pub fn load_promoted_stats(root: &Path, _symbol: &str) -> Option<BacktestStatsRe
             return_pct: result.total_return_pct,
             win_rate: result.win_rate,
             profit_factor: result.profit_factor,
-            total_trades: result.total_trades,
+            total_trades: result.entry_campaign_count(),
             cum_pnl_usd: result.ending_equity - DEFAULT_TESTING_BALANCE,
         };
         let replace = best.as_ref().is_none_or(|current| {
@@ -540,15 +643,24 @@ pub fn load_symbol_strategy(root: &Path, symbol: &str) -> Result<SymbolPaperConf
         config.symbol = tr_data::BYBIT_SYMBOL.to_string();
         config.mode = "PAPER".to_string();
         config.interval = crate::optimizer::normalize_strategy_interval(config.interval);
+        // Hard rule: every loaded paper configuration has independent Long and
+        // Short defaults. Legacy files are upgraded immediately, never used as
+        // a one-sided runtime configuration.
+        if config.short_params.is_none() {
+            let mut short = config.params.clone();
+            short.direction = crate::model::TradeDirection::Short;
+            config.short_params = Some(short);
+        }
         let _ = save_symbol_strategy(root, &config);
         Ok(config)
     } else {
+        let (long_params, short_params) = StrategyParams::default_pair();
         Ok(SymbolPaperConfig {
             symbol: tr_data::BYBIT_SYMBOL.to_string(),
             interval: STRATEGY_INTERVALS[0],
             mode: "PAPER".to_string(),
-            params: StrategyParams::default(),
-            short_params: None,
+            params: long_params,
+            short_params: Some(short_params),
             run_id: "DEFAULT".to_string(),
             updated_at: chrono::Utc::now().to_rfc3339(),
         })
@@ -644,6 +756,10 @@ mod profitable_seed_tests {
         let loaded = load_symbol_strategy(&root, tr_data::BYBIT_SYMBOL).unwrap();
         assert_eq!(loaded.short_params.as_ref().map(|p| p.direction), Some(crate::model::TradeDirection::Short));
         assert_eq!(loaded.short_params.as_ref().map(|p| p.grid_lookback), Some(17));
+        assert_eq!(loaded.params.fast_sma_period, StrategyParams::default().fast_sma_period);
+        assert_eq!(loaded.params.slow_sma_period, StrategyParams::default().slow_sma_period);
+        assert_eq!(loaded.short_params.as_ref().map(|p| p.fast_sma_period), Some(short.fast_sma_period));
+        assert_eq!(loaded.short_params.as_ref().map(|p| p.slow_sma_period), Some(short.slow_sma_period));
         let _ = std::fs::remove_dir_all(root);
     }
 }

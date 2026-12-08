@@ -10,9 +10,13 @@ use tr_chart::scene::ChartType;
 pub use tr_core::indicators::registry::Spec as IndicatorSpec;
 use tr_core::{Security, Timeframe, YellowKey};
 
-/// Indicators on a new chart: Price Grid (PGRID) for quantitative strategies.
+/// Indicators on every new strategy chart: Price Grid plus both directional
+/// SMA overlays used by the unified Long/Short exit logic.
 pub fn default_indicators() -> Vec<IndicatorSpec> {
-    IndicatorSpec::new("PGRID", &[45.0]).into_iter().collect()
+    let mut indicators = IndicatorSpec::new("PGRID", &[45.0]).into_iter().collect::<Vec<_>>();
+    indicators.extend(IndicatorSpec::new("SMA", &[5.0]));
+    indicators.extend(IndicatorSpec::new("SMA", &[9.0]));
+    indicators
 }
 
 /// Views of the brokerage portfolio pane (`PORT`, `ACCT`, `POS`, `ORD`, `ACTV`).
@@ -214,13 +218,8 @@ pub enum Function {
     Draw(Tool),
     ClearDrawings,
     Magnet,
-    /// Congress trades: feed when used alone, per-ticker list after a symbol.
-    Congress,
-    Politician(String),
-    Track(String),
-    Untrack(String),
     Alerts,
-    Refresh,
+    LiveFills,
     Watchlist,
     WatchAdd(Vec<String>),
     WatchRemove(Vec<String>),
@@ -271,7 +270,7 @@ pub enum Function {
     /// `AAPL PERP`: open the HIP-3 perp linked to a security. Alone, or on a perp, it switches
     /// the focused pane between the two.
     Perp,
-    /// Quantitative trading bot, strategy research & AI exit lab.
+    /// Quantitative trading bot, strategy research & local JEPA lab.
     Strategy,
 }
 
@@ -306,12 +305,8 @@ fn parse_function(head: &str, rest: &[&str]) -> Option<Function> {
         "VL" | "VLINE" => Function::Draw(Tool::Vertical),
         "FIB" => Function::Draw(Tool::Fib),
         "MAGNET" | "MAG" => Function::Magnet,
-        "CONG" | "CONGRESS" => Function::Congress,
-        "POL" | "PROFILE" => Function::Politician(joined()),
-        "TRACK" => Function::Track(joined()),
-        "UNTRACK" => Function::Untrack(joined()),
         "ALRT" | "ALERTS" | "ALERT" => Function::Alerts,
-        "REFRESH" | "SYNC" => Function::Refresh,
+        "LIVEFILL" | "LIVEFILLS" | "FILLS" => Function::LiveFills,
         "W" | "WL" | "WATCH" | "WATCHLIST" | "MON" => match words().first().map(String::as_str) {
             Some("ADD") => Function::WatchAdd(words()[1..].to_vec()),
             Some("DEL") | Some("RM") | Some("REMOVE") => Function::WatchRemove(words()[1..].to_vec()),
@@ -369,7 +364,7 @@ fn parse_function(head: &str, rest: &[&str]) -> Option<Function> {
         },
         "RANGE" => Function::Range(Range::parse(rest.first()?)?),
         "PERP" if rest.is_empty() => Function::Perp,
-        "BOT" | "STRAT" | "STRATEGY" | "QUANT" | "AILAB" | "OPTIMIZE" | "BACKTEST" => Function::Strategy,
+        "BOT" | "STRAT" | "STRATEGY" | "QUANT" | "OPTIMIZE" | "BACKTEST" => Function::Strategy,
         // Timeframes win where spellings overlap (`1D`, `1M`); otherwise try a range (`5D`, `YTD`),
         // then the indicator catalog (`RSI`, `BB 20 2.5`).
         _ => {
@@ -460,12 +455,8 @@ fn describe(f: &Function) -> String {
         Function::Draw(t) => format!("Draw {}", t.label()),
         Function::ClearDrawings => "Remove all drawings".into(),
         Function::Magnet => "Toggle magnet (snap to OHLC)".into(),
-        Function::Congress => "Congressional trades".into(),
-        Function::Politician(n) => format!("Politician profile: {n}"),
-        Function::Track(n) => format!("Track {n} (alert on new filings)"),
-        Function::Untrack(n) => format!("Stop tracking {n}"),
         Function::Alerts => "Alerts".into(),
-        Function::Refresh => "Refresh congressional disclosures now".into(),
+        Function::LiveFills => "Live Bybit fills (read-only, last 24h)".into(),
         Function::Watchlist => "Watchlist".into(),
         Function::WatchAdd(s) => format!("Add {} to watchlist", s.join(", ")),
         Function::WatchRemove(s) => format!("Remove {} from watchlist", s.join(", ")),
@@ -542,7 +533,7 @@ fn describe(f: &Function) -> String {
             "Kill switch: cancel every open Hyperliquid testnet order, then turn Hyperliquid orders off".into()
         }
         Function::Perp => "Switch between the security and its HIP-3 perp (PERP · HL xyz)".into(),
-        Function::Strategy => "AI Strategy, Backtesting & Quantitative Bot Lab".into(),
+        Function::Strategy => "JEPA Strategy, Backtesting & Quantitative Bot Lab".into(),
     }
 }
 
@@ -594,7 +585,6 @@ mod tests {
         assert_eq!(parse("CMP"), Some(Command::Function(Function::Compare(None))));
         assert_eq!(parse("FIB"), Some(Command::Function(Function::Draw(Tool::Fib))));
         assert_eq!(parse("CLEAR DRAW"), Some(Command::Function(Function::ClearDrawings)));
-        assert_eq!(parse("POL Nancy Pelosi"), Some(Command::Function(Function::Politician("Nancy Pelosi".into()))));
         assert_eq!(
             parse("WL ADD msft nvda"),
             Some(Command::Function(Function::WatchAdd(vec!["MSFT".into(), "NVDA".into()])))
@@ -704,7 +694,6 @@ mod tests {
 
     #[test]
     fn symbol_with_function() {
-        assert_eq!(parse("NVDA CONG <GO>"), Some(Command::SymbolFunction("NVDA US Equity".into(), Function::Congress)));
         assert_eq!(
             parse("BTCUSD CRNCY 5"),
             Some(Command::SymbolFunction("BTCUSD Curncy".into(), Function::Timeframe(Timeframe::M5)))

@@ -49,7 +49,6 @@ pub struct SessionTrade {
     pub price: f64,
     pub value: f64,
     pub equity: f64,
-    pub bybit_equity: Option<f64>,
     pub pnl_at_time: f64,
 }
 
@@ -205,7 +204,6 @@ pub fn calculate_session_equity(book: &DemoBook) -> SessionData {
             price: px,
             value: val,
             equity: eq,
-            bybit_equity: None,
             pnl_at_time,
         });
     }

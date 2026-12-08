@@ -84,7 +84,6 @@ pub enum Icon {
     Sidebar,
     /// The sidebar glyph mirrored, for a sidebar on the right.
     SidebarRight,
-    Refresh,
     Bell,
     Gauge,
     Search,
@@ -114,18 +113,6 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
             p.rect_stroke(b, 2.0, s, StrokeKind::Middle);
             let x = if icon == Icon::Sidebar { b.left() + 4.5 * u } else { b.right() - 4.5 * u };
             p.vline(x, b.y_range(), s);
-        }
-        Icon::Refresh => {
-            let pts: Vec<Pos2> = (0..=20)
-                .map(|i| {
-                    let a = 0.6 + i as f32 / 20.0 * 4.8;
-                    pt(5.5 * a.cos(), 5.5 * a.sin())
-                })
-                .collect();
-            let end = *pts.last().unwrap();
-            p.add(Shape::line(pts, s));
-            p.line_segment([end, end + vec2(2.5 * u, -u)], s);
-            p.line_segment([end, end + vec2(0.5 * u, -3.0 * u)], s);
         }
         Icon::Bell => {
             let pts: Vec<Pos2> = (0..=16)

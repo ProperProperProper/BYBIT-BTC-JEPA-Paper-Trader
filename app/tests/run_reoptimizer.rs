@@ -24,8 +24,7 @@ fn get_repo_root() -> PathBuf {
 }
 
 fn load_symbol_bars(symbol: &str, limit: usize) -> Vec<tr_core::Bar> {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    let p = home.join("Library/Application Support/us-qfex-trader/bars.sqlite3");
+    let p = get_repo_root().join(".runtime/bars.sqlite3");
     let sec = tr_data::security(symbol);
     if let Ok(c) = tr_data::cache::BarCache::open(&p) {
         let bars = c

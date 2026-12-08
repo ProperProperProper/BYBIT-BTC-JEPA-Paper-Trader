@@ -1,5 +1,5 @@
 //! Chart pane: GPU-rendered price/volume/indicator panes with egui-drawn axes, legend,
-//! crosshair, drawings and congressional trade markers.
+//! crosshair, drawings, and execution markers.
 
 use std::sync::Arc;
 
@@ -67,6 +67,13 @@ struct DrawState {
     selected: Option<usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IndicatorGroup {
+    Long,
+    Short,
+    Other,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct OrderFillMarker {
     pub ts: i64,
@@ -79,6 +86,24 @@ pub struct OrderFillMarker {
     pub pnl_pct: Option<f64>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct PositionRiskOverlay {
+    pub entry_ts: i64,
+    pub entry: f64,
+    pub stop: f64,
+    pub target: f64,
+    pub grid_bottom: f64,
+    pub grid_top: f64,
+    pub is_short: bool,
+    pub exit_ts: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionChartMode {
+    Paper,
+    Live,
+}
+
 pub struct ChartState {
     pub id: PaneId,
     pub symbol: String,
@@ -87,12 +112,14 @@ pub struct ChartState {
     pub log: bool,
     pub magnet: bool,
     pub show_volume: bool,
-    pub show_congress: bool,
     pub show_strategy_markers: bool,
     pub is_backtest_chart: bool,
+    pub execution_chart_mode: ExecutionChartMode,
     pub strategy_markers: Vec<tr_strategy::StrategyMarker>,
     pub order_fill_markers: Vec<OrderFillMarker>,
     pub open_position_qty: f64,
+    pub position_risk: Option<PositionRiskOverlay>,
+    pub closed_position_risks: Vec<PositionRiskOverlay>,
     pub indicators: Vec<IndicatorSpec>,
     pub drawings: Vec<Drawing>,
     pub compare: Option<String>,
@@ -108,8 +135,6 @@ pub struct ChartState {
     shown_scale: Option<(f64, f64, bool)>,
     /// Renewed when a load's first bars arrive, which replays the load-in sweep.
     reveal_key: u64,
-    /// Renewed when a load's first Congress markers arrive, which pops them in.
-    markers_key: u64,
     /// Backtest markers are a snapshot of one completed persisted result.
     /// They must not be recomputed as bars refresh or paginate.
     backtest_markers_loaded: bool,
@@ -124,7 +149,6 @@ pub struct ChartState {
     compare_scale: f64,
     pending_range: Option<Range>,
     draw: DrawState,
-    hover_marker: Option<usize>,
     /// Resolved security for `symbol`.
     sec: Security,
     last_live: Option<web_time::Instant>,
@@ -142,6 +166,9 @@ pub struct ChartState {
     /// Last strategy timeframe adopted automatically for the current symbol, so strategy promotions
     /// update the chart without overriding manual timeframe switches unless the strategy itself changes.
     synced_strategy_tf: Option<Timeframe>,
+    indicator_groups: Vec<IndicatorGroup>,
+    long_indicators_visible: bool,
+    short_indicators_visible: bool,
 }
 
 pub fn interval_to_timeframe(interval: usize) -> Timeframe {
@@ -162,7 +189,7 @@ pub fn active_strategy_timeframe(symbol: &str) -> Option<Timeframe> {
     }
     let qfex_sym = tr_data::to_qfex_symbol(&sec.ticker);
     if let Ok(cfg) = tr_strategy::load_symbol_strategy(&root, &qfex_sym)
-        .or_else(|_| tr_strategy::load_symbol_strategy(&std::path::PathBuf::from("."), &qfex_sym))
+        .or_else(|_| tr_strategy::load_symbol_strategy(&crate::worker::data_dir(), &qfex_sym))
     {
         return Some(interval_to_timeframe(cfg.interval));
     }
@@ -170,6 +197,51 @@ pub fn active_strategy_timeframe(symbol: &str) -> Option<Timeframe> {
 }
 
 impl ChartState {
+    fn indicator_visible(&self, index: usize) -> bool {
+        match self.indicator_groups.get(index).copied().unwrap_or(IndicatorGroup::Other) {
+            IndicatorGroup::Long => self.long_indicators_visible,
+            IndicatorGroup::Short => self.short_indicators_visible,
+            IndicatorGroup::Other => true,
+        }
+    }
+
+    fn sync_strategy_sma_indicators(&mut self, w: &Worker) {
+        let root = crate::worker::data_dir();
+        let pair = tr_strategy::load_latest_unified_promoted(&root, tr_data::BYBIT_SYMBOL)
+            .map(|(_, long, short, _)| (long, short))
+            .or_else(|| {
+                tr_strategy::load_symbol_strategy(&root, tr_data::BYBIT_SYMBOL).ok().map(|cfg| {
+                    let mut short = cfg.short_params.unwrap_or_else(|| cfg.params.clone());
+                    short.direction = tr_strategy::TradeDirection::Short;
+                    (cfg.params, short)
+                })
+            });
+        let Some((long, short)) = pair else { return };
+        let mut target = IndicatorSpec::new("PGRID", &[long.grid_lookback as f64]).into_iter().collect::<Vec<_>>();
+        let mut groups = vec![IndicatorGroup::Long];
+        if short.grid_lookback != long.grid_lookback {
+            target.extend(IndicatorSpec::new("PGRID", &[short.grid_lookback as f64]));
+            groups.push(IndicatorGroup::Short);
+        }
+        for (period, group) in [
+            (long.fast_sma_period, IndicatorGroup::Long),
+            (long.slow_sma_period, IndicatorGroup::Long),
+            (short.fast_sma_period, IndicatorGroup::Short),
+            (short.slow_sma_period, IndicatorGroup::Short),
+        ] {
+            if !target.iter().any(|spec| spec.same_kind(&IndicatorSpec::new("SMA", &[period as f64]).unwrap())) {
+                target.extend(IndicatorSpec::new("SMA", &[period as f64]));
+                groups.push(group);
+            }
+        }
+        self.indicator_groups = groups;
+        if self.indicators != target {
+            self.indicators = target;
+            self.indicator_gen += 1;
+            self.request_indicators(w);
+        }
+    }
+
     pub fn new(id: PaneId, symbol: &str, tf: Timeframe) -> Self {
         let sec = tr_data::security(symbol);
         let canonical_symbol = if sec.ticker.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL) {
@@ -185,12 +257,14 @@ impl ChartState {
             log: false,
             magnet: false,
             show_volume: true,
-            show_congress: true,
             show_strategy_markers: false,
             is_backtest_chart: false,
+            execution_chart_mode: ExecutionChartMode::Paper,
             strategy_markers: Vec::new(),
             order_fill_markers: Vec::new(),
             open_position_qty: 0.0,
+            position_risk: None,
+            closed_position_risks: Vec::new(),
             indicators: crate::command::default_indicators(),
             drawings: Vec::new(),
             compare: None,
@@ -203,7 +277,6 @@ impl ChartState {
             glide: None,
             shown_scale: None,
             reveal_key: 0,
-            markers_key: 0,
             backtest_markers_loaded: false,
             loading: false,
             paging: false,
@@ -215,7 +288,6 @@ impl ChartState {
             compare_scale: 1.0,
             pending_range: None,
             draw: DrawState::default(),
-            hover_marker: None,
             sec: tr_data::security(symbol),
             last_live: None,
             last_indicator_req: None,
@@ -224,6 +296,9 @@ impl ChartState {
             controls_in_strip: false,
             switch_to: None,
             synced_strategy_tf: None,
+            indicator_groups: Vec::new(),
+            long_indicators_visible: true,
+            short_indicators_visible: true,
         }
     }
 
@@ -274,17 +349,23 @@ impl ChartState {
         self.bars = Arc::new(Vec::new());
         self.gpu = None;
         self.built.clear();
+        // Research may retain real warmup candles for causal indicators and JEPA, but the
+        // backtest chart must show only the scored trailing 12-hour window. Warmup remains
+        // available to the optimizer and cannot create trades or affect displayed results.
+        let history_limit = if self.is_backtest_chart {
+            tr_data::TESTING_WINDOW_ONE_MINUTE_BARS.div_ceil(self.tf.minutes() as usize)
+        } else {
+            initial_limit(self.tf)
+        };
         w.send(Request::History {
             pane: self.id,
             generation: self.generation,
             symbol: self.symbol.clone(),
             tf: self.tf,
-            limit: initial_limit(self.tf),
+            limit: history_limit,
+            live_updates: !self.is_backtest_chart,
         });
         self.last_live = None;
-        if self.sec.has_congress_trades() {
-            w.send(Request::Markers { pane: self.id, symbol: self.symbol.clone() });
-        }
     }
 
     pub fn set_symbol(&mut self, symbol: &str, w: &Worker) {
@@ -310,6 +391,26 @@ impl ChartState {
                 self.strategy_markers.clear();
             }
             self.load(w);
+        }
+    }
+
+    /// Forces a backtest chart to reload the latest persisted promoted trade snapshot.
+    /// The interval can stay unchanged while hourly research replaces its parameters.
+    pub fn invalidate_backtest_markers(&mut self) {
+        if self.is_backtest_chart {
+            self.backtest_markers_loaded = false;
+            self.strategy_markers.clear();
+        }
+    }
+
+    /// Selects the execution ledger for a standard chart. Paper and live fills
+    /// are deliberately mutually exclusive; backtest markers remain separate.
+    #[allow(dead_code)]
+    pub fn set_execution_chart_mode(&mut self, mode: ExecutionChartMode) {
+        if self.execution_chart_mode != mode {
+            self.execution_chart_mode = mode;
+            self.order_fill_markers.clear();
+            self.open_position_qty = 0.0;
         }
     }
 
@@ -355,6 +456,7 @@ impl ChartState {
             }
         } else {
             self.indicators.push(spec);
+            self.indicator_groups.push(IndicatorGroup::Other);
         }
         self.request_indicators(w);
     }
@@ -362,7 +464,21 @@ impl ChartState {
     /// Remove every instance of the indicator `code` (all moving averages of one kind).
     fn remove_indicator(&mut self, code: &str, w: &Worker) {
         self.indicator_gen += 1;
-        self.indicators.retain(|s| s.code != code);
+        let old_groups = self.indicator_groups.clone();
+        let mut groups = Vec::with_capacity(self.indicators.len());
+        self.indicators = self
+            .indicators
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                let keep = s.code != code;
+                if keep {
+                    groups.push(old_groups.get(i).copied().unwrap_or(IndicatorGroup::Other));
+                }
+                keep.then(|| s.clone())
+            })
+            .collect();
+        self.indicator_groups = groups;
         self.built.retain(|b| b.spec.code != code);
         self.request_indicators(w);
     }
@@ -370,6 +486,7 @@ impl ChartState {
     pub fn clear_indicators(&mut self) {
         self.indicator_gen += 1;
         self.indicators.clear();
+        self.indicator_groups.clear();
         self.built.clear();
     }
 
@@ -664,6 +781,9 @@ impl ChartState {
     }
 
     pub fn show(&mut self, ui: &mut Ui, rect: Rect, focused: bool, w: &Worker) -> bool {
+        // Keep every strategy chart tied to the currently promoted unified
+        // Long/Short SMA periods rather than stale 5/9 defaults.
+        self.sync_strategy_sma_indicators(w);
         let painter = ui.painter_at(rect);
         // Sits under a tab strip inside a card: square top, rounded bottom.
         let r = theme::CARD_RADIUS.saturating_sub(1);
@@ -769,7 +889,8 @@ impl ChartState {
         };
 
         // Split plot height between the price pane and oscillator sub-panes.
-        let pane_specs: Vec<usize> = (0..self.built.len()).filter(|&i| self.built[i].spec.is_pane()).collect();
+        let pane_specs: Vec<usize> =
+            (0..self.built.len()).filter(|&i| self.built[i].spec.is_pane() && self.indicator_visible(i)).collect();
         let n_sub = pane_specs.len().min(MAX_SUB_PANES);
         // Sub-panes share at most 60% of the plot so prices stay readable.
         let sub_h = if n_sub > 0 {
@@ -834,9 +955,6 @@ impl ChartState {
         if self.draw.tool.is_none() && plot_resp.dragged() {
             let d = plot_resp.drag_delta();
             self.viewport.as_mut().expect("viewport").pan_px(d.x as f64);
-            if let Some(s) = self.manual_scale.as_mut() {
-                s.pan_px(d.y as f64);
-            }
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         }
         if time_resp.dragged() {
@@ -870,8 +988,9 @@ impl ChartState {
         let mut overlays: Vec<Overlay> = self
             .built
             .iter()
-            .filter(|b| !b.spec.is_pane())
-            .flat_map(|b| b.overlays.iter())
+            .enumerate()
+            .filter(|(i, b)| !b.spec.is_pane() && self.indicator_visible(*i))
+            .flat_map(|(_, b)| b.overlays.iter())
             .filter(|(_, o)| o.line.pyramid.level_len(0) == self.bars.len())
             .map(|(_, o)| o.clone())
             .collect();
@@ -931,6 +1050,12 @@ impl ChartState {
         if axis_resp.double_clicked() {
             self.manual_scale = None;
         }
+        if self.draw.tool.is_none() && plot_resp.dragged() {
+            let d = plot_resp.drag_delta();
+            let mut s = self.manual_scale.unwrap_or(scale);
+            s.pan_px(d.y as f64);
+            self.manual_scale = Some(s);
+        }
 
         // Grid first (under the GPU geometry is not possible inside one pass, so draw it
         // faintly; candles are opaque on top visually).
@@ -941,6 +1066,122 @@ impl ChartState {
         for t in &ticks {
             let y = price_rect.top() + scale.y_of(*t) as f32;
             price_painter.hline(price_rect.x_range(), y, Stroke::new(1.0, theme::grid()));
+        }
+        // Closed positions remain pinned to their own entry/exit candles. They
+        // are intentionally rendered before the live box so a new position
+        // cannot overwrite historical risk information.
+        if !self.is_backtest_chart {
+            let y = |price: f64| price_rect.top() + scale.y_of(price) as f32;
+            for risk in &self.closed_position_risks {
+                let Some(exit_ts) = risk.exit_ts else { continue };
+                let entry_idx = self.index_of_ts(risk.entry_ts).clamp(0.0, self.bars.len().saturating_sub(1) as f64);
+                let exit_idx =
+                    self.index_of_ts(exit_ts).clamp(entry_idx + 1.0, self.bars.len().saturating_sub(1) as f64);
+                let left = (price_rect.left() + v.x_center(entry_idx as usize) as f32).max(price_rect.left() + 2.0);
+                let right = (price_rect.left() + v.x_center(exit_idx as usize) as f32).min(price_rect.right() - 2.0);
+                if right <= left {
+                    continue;
+                }
+                let entry_y = y(risk.entry);
+                let stop_y = y(risk.stop);
+                let target_y = y(risk.target);
+                let profit = Rect::from_min_max(pos2(left, target_y.min(entry_y)), pos2(right, target_y.max(entry_y)));
+                let loss = Rect::from_min_max(pos2(left, entry_y.min(stop_y)), pos2(right, entry_y.max(stop_y)));
+                price_painter.rect_filled(profit, 2.0, theme::up().gamma_multiply(0.08));
+                price_painter.rect_filled(loss, 2.0, theme::down().gamma_multiply(0.07));
+                let stroke = Stroke::new(1.0, Color32::from_white_alpha(70));
+                for line in [target_y, entry_y, stop_y] {
+                    price_painter.line_segment([pos2(left, line), pos2(right, line)], stroke);
+                }
+                price_painter.line_segment([pos2(left, target_y), pos2(left, stop_y)], stroke);
+                price_painter.line_segment([pos2(right, target_y), pos2(right, stop_y)], stroke);
+            }
+        }
+        if !self.is_backtest_chart
+            && let Some(risk) = self.position_risk
+        {
+            let y = |price: f64| price_rect.top() + scale.y_of(price) as f32;
+            let entry_y = y(risk.entry);
+            let stop_y = y(risk.stop);
+            let target_y = y(risk.target);
+            let grid_lo_y = y(risk.grid_bottom);
+            let grid_hi_y = y(risk.grid_top);
+            let entry_col = theme::amber();
+            let stop_col = theme::down();
+            let target_col = theme::up();
+            // Professional bounded risk/reward box: the left edge is the
+            // position panel anchor and the right edge is the live edge of the
+            // chart, so the box never paints as an unbounded full-width band.
+            let anchor = if risk.entry_ts > 0 {
+                let idx = self.index_of_ts(risk.entry_ts).clamp(0.0, self.bars.len().saturating_sub(1) as f64) as usize;
+                price_rect.left() + v.x_center(idx) as f32
+            } else {
+                price_rect.left() + price_rect.width() * 0.66
+            };
+            let box_width = price_rect.width() / 3.0;
+            let box_left = anchor.clamp(price_rect.left() + 4.0, price_rect.right() - box_width - 4.0);
+            let box_right = (box_left + box_width).min(price_rect.right() - 4.0);
+            let profit_rect =
+                Rect::from_min_max(pos2(box_left, target_y.min(entry_y)), pos2(box_right, target_y.max(entry_y)));
+            let loss_rect =
+                Rect::from_min_max(pos2(box_left, entry_y.min(stop_y)), pos2(box_right, entry_y.max(stop_y)));
+            let profit_alpha = if risk.is_short { 0.14 } else { 0.12 };
+            price_painter.rect_filled(profit_rect, 3.0, target_col.gamma_multiply(profit_alpha));
+            price_painter.rect_filled(loss_rect, 3.0, stop_col.gamma_multiply(0.12));
+            let border = Stroke::new(1.4, Color32::from_white_alpha(115));
+            for y_line in [target_y, entry_y, stop_y] {
+                price_painter.line_segment([pos2(box_left, y_line), pos2(box_right, y_line)], border);
+            }
+            price_painter.line_segment([pos2(box_left, target_y), pos2(box_left, stop_y)], border);
+            price_painter.line_segment([pos2(box_right, target_y), pos2(box_right, stop_y)], border);
+            price_painter.hline(price_rect.x_range(), entry_y, Stroke::new(1.4, entry_col));
+            price_painter.hline(price_rect.x_range(), grid_lo_y, Stroke::new(1.0, stop_col.gamma_multiply(0.7)));
+            price_painter.hline(price_rect.x_range(), grid_hi_y, Stroke::new(1.0, target_col.gamma_multiply(0.7)));
+            let rr = (risk.target - risk.entry).abs() / (risk.entry - risk.stop).abs().max(f64::EPSILON);
+            let badge = |text: String, y: f32, color: Color32| {
+                let w = (text.len() as f32 * 7.0 + 12.0).max(42.0);
+                let r = Rect::from_min_size(pos2(box_right - w, y - 10.0), vec2(w, 18.0));
+                price_painter.rect_filled(r, 3.0, Color32::from_black_alpha(190));
+                price_painter.text(r.center(), Align2::CENTER_CENTER, text, mono(10.0), color);
+            };
+            badge(format!("TP  {:.2}", risk.target), target_y, target_col);
+            badge(format!("SL  {:.2}", risk.stop), stop_y, stop_col);
+            badge(format!("ENTRY  {:.2}  R:R 1:{rr:.2}", risk.entry), entry_y, entry_col);
+            price_painter.text(
+                pos2(price_rect.left() + 6.0, stop_y - 8.0),
+                Align2::LEFT_CENTER,
+                "SL",
+                mono(10.0),
+                stop_col,
+            );
+            price_painter.text(
+                pos2(price_rect.left() + 6.0, target_y - 8.0),
+                Align2::LEFT_CENTER,
+                "TP",
+                mono(10.0),
+                target_col,
+            );
+            price_painter.text(
+                pos2(price_rect.left() + 6.0, entry_y - 8.0),
+                Align2::LEFT_CENTER,
+                "ENTRY",
+                mono(10.0),
+                entry_col,
+            );
+            price_painter.text(
+                pos2(price_rect.right() - 6.0, grid_lo_y - 8.0),
+                Align2::RIGHT_CENTER,
+                "GRID LO",
+                mono(9.0),
+                stop_col,
+            );
+            price_painter.text(
+                pos2(price_rect.right() - 6.0, grid_hi_y - 8.0),
+                Align2::RIGHT_CENTER,
+                "GRID HI",
+                mono(9.0),
+                target_col,
+            );
         }
         let frame_no = ui.ctx().cumulative_frame_nr();
         let frame = Frame { pane: self.id * 8, frame_no, cmds: out.cmds };
@@ -1078,12 +1319,6 @@ impl ChartState {
         // ---- drawings ----
         self.paint_drawings(ui, price_rect, &v, &scale, hover, &plot_resp);
 
-        // ---- congress markers ----
-        self.hover_marker = None;
-        if self.show_congress {
-            self.paint_markers(ui, price_rect, &v, &scale, hover, &reveal);
-        }
-
         // ---- STRICT CHART SEPARATION ----
         if self.is_backtest_chart {
             // Dedicated Backtest Chart: renders winning backtest parameter markers
@@ -1184,6 +1419,16 @@ impl ChartState {
                 self.actions.push(Action::Command("IND".into()));
                 ui.close();
             }
+            ui.separator();
+            ui.label(RichText::new("Strategy indicator groups").small().color(muted()));
+            ui.horizontal(|ui| {
+                if ui.selectable_label(self.long_indicators_visible, "Long").clicked() {
+                    self.long_indicators_visible = !self.long_indicators_visible;
+                }
+                if ui.selectable_label(self.short_indicators_visible, "Short").clicked() {
+                    self.short_indicators_visible = !self.short_indicators_visible;
+                }
+            });
             if !self.indicators.is_empty() {
                 ui.separator();
                 ui.label(RichText::new("On this chart").small().color(muted()));
@@ -1273,7 +1518,7 @@ impl ChartState {
         resp.clicked()
     }
 
-    fn paint_legend(&self, ui: &Ui, price_rect: Rect, i: usize, sub_rects: &[(Rect, usize, PriceScale)]) {
+    fn paint_legend(&mut self, ui: &mut Ui, price_rect: Rect, i: usize, sub_rects: &[(Rect, usize, PriceScale)]) {
         let Some(b) = self.bars.get(i) else { return };
         let p = ui.painter_at(price_rect);
         let prev = if i > 0 { self.bars[i - 1].close } else { b.open };
@@ -1297,6 +1542,33 @@ impl ChartState {
         put(format!("{:+.dec$} ({:+.2}%)", chg, if prev != 0.0 { chg / prev * 100.0 } else { 0.0 }), col, &mut x);
         put(format!("Vol {}", scale::format_volume(b.volume)), muted(), &mut x);
 
+        // TradingView-style visibility eyes for the two strategy indicator groups.
+        // These are deliberately on-chart controls, not only menu state.
+        let eye_y = y + 16.0;
+        let eye_w = 76.0;
+        let short_rect = Rect::from_min_size(pos2(price_rect.right() - eye_w - 6.0, eye_y), vec2(eye_w, 18.0));
+        let long_rect = Rect::from_min_size(pos2(short_rect.left() - eye_w - 4.0, eye_y), vec2(eye_w, 18.0));
+        if ui
+            .put(
+                long_rect,
+                egui::Button::new(if self.long_indicators_visible { "◉ Long" } else { "○ Long" })
+                    .fill(Color32::TRANSPARENT),
+            )
+            .clicked()
+        {
+            self.long_indicators_visible = !self.long_indicators_visible;
+        }
+        if ui
+            .put(
+                short_rect,
+                egui::Button::new(if self.short_indicators_visible { "◉ Short" } else { "○ Short" })
+                    .fill(Color32::TRANSPARENT),
+            )
+            .clicked()
+        {
+            self.short_indicators_visible = !self.short_indicators_visible;
+        }
+
         // Overlay indicator values, one per line.
         let mut ly = y + 16.0;
         let value_at = |l: &LineRef| {
@@ -1306,7 +1578,7 @@ impl ChartState {
                 None
             }
         };
-        for bi in self.built.iter().filter(|b| !b.spec.is_pane()) {
+        for (_i, bi) in self.built.iter().enumerate().filter(|(i, b)| !b.spec.is_pane() && self.indicator_visible(*i)) {
             let vals: Vec<String> = bi
                 .overlays
                 .iter()
@@ -1487,20 +1759,6 @@ impl ChartState {
         }
     }
 
-    /// Congress trade markers. They pop in once the reveal sweep has passed their bar, and
-    /// left to right when they arrive after it.
-    fn paint_markers(
-        &mut self,
-        ui: &Ui,
-        rect: Rect,
-        v: &Viewport,
-        s: &PriceScale,
-        hover: Option<Pos2>,
-        reveal: &Reveal,
-    ) {
-        let _ = (ui, rect, v, s, hover, reveal);
-    }
-
     /// Loads the exact persisted winning trades used by BT Params for chart markers.
     pub fn reload_strategy_markers(&mut self) {
         if !self.is_backtest_chart || self.bars.is_empty() {
@@ -1540,6 +1798,7 @@ impl ChartState {
         let (lo, hi) = v.visible_range(len);
         let full_r = (v.bar_px as f32 * 0.45).clamp(5.0, 9.0);
         let mut best: Option<(f32, usize, Pos2)> = None;
+        let mut last_label_x = None;
 
         for (mi, m) in self.strategy_markers.iter().enumerate() {
             let idx = self.index_of_ts(m.ts).floor();
@@ -1576,21 +1835,27 @@ impl ChartState {
             // Entries show price only; exits show realized PnL.  This must use
             // pnl_pct presence rather than buy/sell side because short entries
             // are sells and short exits are buys.
-            if !is_exit {
+            let show_label = marker_label_allowed(v.bar_px, x, last_label_x, is_exit);
+            if show_label {
+                last_label_x = Some(x);
+            }
+            if show_label && !is_exit {
                 let text_label = format!("{} ${:.2}", if m.is_buy { "LONG ENTRY" } else { "SHORT ENTRY" }, m.price);
                 let galley = ui.painter().layout_no_wrap(text_label, mono(10.0), Color32::WHITE);
                 let badge_center = Pos2::new(x, y + full_r + 3.0 + galley.size().y * 0.5);
                 let badge_rect = Rect::from_center_size(badge_center, galley.size() + vec2(8.0, 4.0));
-                p.rect_filled(badge_rect, 3.0, theme::up());
+                // Short entries are sells and must remain visually bearish;
+                // never paint them with the long-entry green.
+                p.rect_filled(badge_rect, 3.0, if m.is_buy { theme::up() } else { theme::amber() });
                 p.galley(badge_rect.center() - galley.size() * 0.5, galley, Color32::WHITE);
-            } else {
+            } else if show_label {
                 let pnl = m.pnl_pct.expect("exit markers carry realized PnL");
                 let pnl_col = match m.is_buy {
                     true => theme::amber(), // short exit / cover
                     false => theme::cyan(), // long exit
                 };
                 let exit_action = if m.is_buy { "SHORT COVER" } else { "LONG CLOSE" };
-                let text_label = format!("{exit_action} ${:.2} {:+.1}%", m.price, pnl);
+                let text_label = format!("{exit_action} ${:.2} 11x margin {:+.1}%", m.price, pnl);
                 let galley = ui.painter().layout_no_wrap(text_label, mono(10.0), Color32::WHITE);
                 let badge_center = Pos2::new(x, y - full_r - 3.0 - galley.size().y * 0.5);
                 let badge_rect = Rect::from_center_size(badge_center, galley.size() + vec2(8.0, 4.0));
@@ -1650,10 +1915,49 @@ impl ChartState {
     pub fn sync_order_fills(&mut self, portfolio: Option<&tr_broker::Portfolio>) {
         self.order_fill_markers.clear();
         self.open_position_qty = 0.0;
+        let previous_risk = self.position_risk.take();
+
+        // Bybit live mode is backed by authenticated execution history, never
+        // by the broker demo book. Anchor at the latest completed 7m candle and
+        // retain only the preceding 24 hours of actual executions.
+        if self.execution_chart_mode == ExecutionChartMode::Live
+            && tr_data::security(&self.symbol).ticker.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL)
+        {
+            let anchor_ms = (chrono::Utc::now().timestamp_millis() / (7 * 60 * 1_000)) * (7 * 60 * 1_000) - 1;
+            if let Some(risk) = tr_strategy::load_live_position_risk(&crate::worker::data_dir()) {
+                self.open_position_qty = risk.size;
+                self.position_risk = Some(PositionRiskOverlay {
+                    entry_ts: 0,
+                    entry: risk.entry_price,
+                    stop: risk.stop_loss,
+                    target: risk.take_profit,
+                    grid_bottom: risk.stop_loss,
+                    grid_top: risk.take_profit,
+                    is_short: risk.side.eq_ignore_ascii_case("Sell") || risk.side.eq_ignore_ascii_case("Short"),
+                    exit_ts: None,
+                });
+            }
+            if let Ok(fills) = tr_strategy::load_live_execution_fills(&crate::worker::data_dir(), anchor_ms) {
+                self.order_fill_markers = fills
+                    .into_iter()
+                    .map(|fill| OrderFillMarker {
+                        ts: fill.ts_ms / 1_000,
+                        is_buy: fill.side.eq_ignore_ascii_case("Buy"),
+                        price: fill.price,
+                        qty: fill.qty,
+                        order_id: fill.order_id,
+                        label: format!("LIVE {}", fill.side.to_uppercase()),
+                        pnl_usd: None,
+                        pnl_pct: None,
+                    })
+                    .collect();
+            }
+            return;
+        }
 
         // 1. Determine which portfolio to read from: passed-in or demo-account fallback
         let fallback_pf;
-        let mut pf_to_use = portfolio;
+        let mut pf_to_use = if self.execution_chart_mode == ExecutionChartMode::Live { portfolio } else { None };
         // BTCUSDT has its own durable autonomous paper ledger. Never mix the
         // legacy demo-book fills into the BTC paper chart.
         let is_bybit_paper_chart = tr_data::security(&self.symbol).ticker.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL);
@@ -1764,7 +2068,21 @@ impl ChartState {
 
         // 5. Add autonomous local-paper fills. This is called only for standard watchlist
         // charts; backtest charts use their own isolated simulated markers.
-        self.append_autonomous_paper_fills(&crate::worker::data_dir(), &matches_sym);
+        if self.execution_chart_mode == ExecutionChartMode::Paper {
+            self.append_autonomous_paper_fills(&crate::worker::data_dir(), &matches_sym);
+        }
+
+        if self.open_position_qty <= 0.0
+            && let Some(mut closed) = previous_risk
+            && let Some(exit_ts) =
+                self.order_fill_markers.iter().filter(|fill| fill.ts > closed.entry_ts).map(|fill| fill.ts).max()
+        {
+            closed.exit_ts = Some(exit_ts);
+            if !self.closed_position_risks.iter().any(|old| old.entry_ts == closed.entry_ts) {
+                self.closed_position_risks.push(closed);
+                self.closed_position_risks.truncate(100);
+            }
+        }
 
         self.order_fill_markers.sort_by_key(|m| m.ts);
     }
@@ -1774,6 +2092,31 @@ impl ChartState {
         for position in state.positions.values() {
             if matches_sym(&position.symbol) {
                 self.open_position_qty += position.qty;
+                let Some(snapshot) = position.strategy_snapshot.as_ref() else { continue };
+                let short = snapshot.params.direction == tr_strategy::TradeDirection::Short;
+                let entry = position.entry_price;
+                let stop = if short {
+                    entry * (1.0 + snapshot.params.stop_loss_pct)
+                } else {
+                    entry * (1.0 - snapshot.params.stop_loss_pct)
+                };
+                let target = if short {
+                    entry * (1.0 - snapshot.params.take_profit_pct)
+                } else {
+                    entry * (1.0 + snapshot.params.take_profit_pct)
+                };
+                self.position_risk = Some(PositionRiskOverlay {
+                    entry_ts: chrono::DateTime::parse_from_rfc3339(&position.entry_time)
+                        .map(|t| t.timestamp())
+                        .unwrap_or(0),
+                    entry,
+                    stop,
+                    target,
+                    grid_bottom: snapshot.entry_grid.bottom,
+                    grid_top: snapshot.entry_grid.top,
+                    is_short: short,
+                    exit_ts: None,
+                });
             }
         }
         for alert in state.alerts {
@@ -1781,6 +2124,7 @@ impl ChartState {
                 continue;
             }
             let is_buy = matches!(alert.alert_type, tr_strategy::SignalAlertType::Buy);
+            let is_short = alert.reason.starts_with("SHORT_");
             let price = if is_buy { alert.entry_price } else { alert.exit_price.unwrap_or(alert.entry_price) };
             self.order_fill_markers.push(OrderFillMarker {
                 ts: alert.timestamp,
@@ -1790,16 +2134,18 @@ impl ChartState {
                 order_id: alert.id,
                 label: match (alert.pnl_aud, alert.return_pct) {
                     (Some(pnl), Some(return_pct)) => format!(
-                        "AUTONOMOUS PAPER {} {:.2} @ ${:.2} · PnL ${:+.2} ({:+.2}%)",
-                        if is_buy { "BUY" } else { "SELL" },
+                        "AUTONOMOUS PAPER {} {} {:.2} @ ${:.2} · PnL ${:+.2} (11x margin {:+.2}%)",
+                        if is_short { "SHORT" } else { "LONG" },
+                        if is_buy { "COVER/BUY" } else { "SELL/ENTRY" },
                         alert.qty,
                         price,
                         pnl,
                         return_pct
                     ),
                     _ => format!(
-                        "AUTONOMOUS PAPER {} {:.2} @ ${:.2}",
-                        if is_buy { "BUY" } else { "SELL" },
+                        "AUTONOMOUS PAPER {} {} {:.2} @ ${:.2}",
+                        if is_short { "SHORT" } else { "LONG" },
+                        if is_buy { "COVER/BUY" } else { "SELL/ENTRY" },
                         alert.qty,
                         price
                     ),
@@ -1821,6 +2167,7 @@ impl ChartState {
         let full_r = (v.bar_px as f32 * 0.45).clamp(5.0, 9.0);
         let mut best: Option<(f32, usize, Pos2)> = None;
         let mut stack: std::collections::HashMap<(usize, bool), u32> = std::collections::HashMap::new();
+        let mut last_label_x = None;
 
         for (mi, m) in self.order_fill_markers.iter().enumerate() {
             let effective_ts = self.match_bar_ts(m.ts);
@@ -1846,9 +2193,20 @@ impl ChartState {
             p.circle_stroke(c, full_r, Stroke::new(1.5, Color32::WHITE));
             p.text(c, Align2::CENTER_CENTER, letter, mono(full_r * 1.3), Color32::WHITE);
 
-            if let (Some(pnl), Some(return_pct)) = (m.pnl_usd, m.pnl_pct) {
-                let pnl_col = if pnl >= 0.0 { theme::up() } else { theme::down() };
-                let label = format!("PnL ${pnl:+.2} ({return_pct:+.2}%)");
+            if let (Some(pnl), Some(return_pct)) = (m.pnl_usd, m.pnl_pct)
+                && marker_label_allowed(v.bar_px, x, last_label_x, true)
+            {
+                last_label_x = Some(x);
+                let pnl_col = if m.label.contains("SHORT") {
+                    theme::amber()
+                } else if pnl >= 0.0 {
+                    theme::up()
+                } else {
+                    theme::down()
+                };
+                let side = if m.label.contains("SHORT") { "SHORT" } else { "LONG" };
+                let action = if m.is_buy { "COVER" } else { "ENTRY/SELL" };
+                let label = format!("{side} {action} · PnL ${pnl:+.2} (11x margin {return_pct:+.2}%)");
                 let galley = p.layout_no_wrap(label.clone(), mono(10.0), pnl_col);
                 let y_offset = if m.is_buy { -8.0 } else { 8.0 };
                 let right_pos = c + vec2(full_r + 5.0, y_offset);
@@ -1884,9 +2242,28 @@ impl ChartState {
     }
 }
 
+/// Keep marker geometry and hover targets complete, but avoid laying out and
+/// painting a badge for every event when the viewport is compressed. Exits
+/// remain readable; entry labels are sampled by screen distance.
+fn marker_label_allowed(bar_px: f64, x: f32, last_label_x: Option<f32>, priority: bool) -> bool {
+    priority || (bar_px >= 4.0 && last_label_x.is_none_or(|last| x - last >= 56.0))
+}
+
 fn order_fill_hover_card(ui: &Ui, at: Pos2, m: &OrderFillMarker) {
-    let action_str = if m.is_buy { "ORDER FILLED: BUY" } else { "ORDER FILLED: SELL" };
-    let action_col = if m.is_buy { theme::up() } else { theme::down() };
+    let action_str = if m.label.contains("SHORT") {
+        if m.is_buy { "SHORT COVER: BUY" } else { "SHORT ENTRY: SELL" }
+    } else if m.is_buy {
+        "LONG ENTRY: BUY"
+    } else {
+        "LONG EXIT: SELL"
+    };
+    let action_col = if m.label.contains("SHORT") {
+        theme::amber()
+    } else if m.is_buy {
+        theme::up()
+    } else {
+        theme::down()
+    };
     let dt = tr_strategy::utc_to_us_eastern(m.ts)
         .map(|d| d.format("%Y-%m-%d %H:%M ET").to_string())
         .or_else(|| chrono::DateTime::from_timestamp(m.ts, 0).map(|d| d.format("%Y-%m-%d %H:%M:%S UTC").to_string()))
@@ -1895,6 +2272,7 @@ fn order_fill_hover_card(ui: &Ui, at: Pos2, m: &OrderFillMarker) {
 
     let lines = [
         (action_str.to_string(), action_col),
+        (m.label.clone(), theme::muted()),
         (format!("Price: ${:.2}", m.price), theme::text()),
         (format!("Qty:   {:.2} shs (${:.2})", m.qty, total), theme::text()),
         (format!("Time:  {dt}"), theme::muted()),
@@ -2060,6 +2438,7 @@ mod tests {
         let mut c = ChartState::new(1, "AAPL", Timeframe::M1);
         assert!(!c.show_strategy_markers, "standard chart starts with strategy markers off");
         assert!(c.order_fill_markers.is_empty());
+        c.set_execution_chart_mode(ExecutionChartMode::Live);
 
         let mut pf = tr_broker::Portfolio::default();
         pf.activities.push(tr_broker::Activity {
@@ -2115,14 +2494,21 @@ mod tests {
     }
 
     #[test]
+    fn marker_labels_adapt_to_view_density_without_hiding_priority_events() {
+        assert!(marker_label_allowed(8.0, 100.0, None, false));
+        assert!(!marker_label_allowed(2.0, 110.0, Some(100.0), false));
+        assert!(marker_label_allowed(2.0, 110.0, Some(100.0), true));
+        assert!(marker_label_allowed(8.0, 160.0, Some(100.0), false));
+    }
+
+    #[test]
     fn interval_to_timeframe_maps_supported_aggregates() {
-        assert_eq!(interval_to_timeframe(1), Timeframe::M1);
-        assert_eq!(interval_to_timeframe(4), Timeframe::M4);
-        assert_eq!(interval_to_timeframe(6), Timeframe::M6);
-        assert_eq!(interval_to_timeframe(8), Timeframe::M8);
-        assert_eq!(interval_to_timeframe(9), Timeframe::M9);
-        assert_eq!(interval_to_timeframe(9), Timeframe::M9);
-        assert_eq!(interval_to_timeframe(10), Timeframe::M9, "intervals above the paper cap clamp to 9m");
-        assert_eq!(interval_to_timeframe(60), Timeframe::M9, "legacy hourly intervals clamp to the paper cap");
+        assert_eq!(interval_to_timeframe(1), Timeframe::M7);
+        assert_eq!(interval_to_timeframe(4), Timeframe::M7);
+        assert_eq!(interval_to_timeframe(6), Timeframe::M7);
+        assert_eq!(interval_to_timeframe(8), Timeframe::M7);
+        assert_eq!(interval_to_timeframe(9), Timeframe::M7);
+        assert_eq!(interval_to_timeframe(10), Timeframe::M7);
+        assert_eq!(interval_to_timeframe(60), Timeframe::M7);
     }
 }

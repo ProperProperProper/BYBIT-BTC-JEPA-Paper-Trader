@@ -150,13 +150,6 @@ pub fn perp() -> Color32 {
 pub fn dem() -> Color32 {
     if palette().dark { Color32::from_rgb(64, 156, 255) } else { Color32::from_rgb(0, 102, 214) }
 }
-pub fn rep() -> Color32 {
-    if palette().dark { Color32::from_rgb(255, 82, 82) } else { Color32::from_rgb(200, 30, 30) }
-}
-pub fn ind() -> Color32 {
-    if palette().dark { Color32::from_rgb(191, 90, 242) } else { Color32::from_rgb(140, 50, 200) }
-}
-
 pub fn rgba(c: Color32) -> [f32; 4] {
     [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, c.a() as f32 / 255.0]
 }
