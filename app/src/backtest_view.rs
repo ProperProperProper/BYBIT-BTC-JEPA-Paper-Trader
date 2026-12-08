@@ -109,6 +109,13 @@ impl BacktestPaneState {
                 RichText::new("Simulated PnL · entry campaigns, partial exit fills").font(mono(10.0)).color(amber()),
             )
             .on_hover_text(&self.status);
+            ui.label(
+                RichText::new(
+                    "⚠ STANDALONE LONG/SHORT RESULTS · pivots and configurations are not mapped between directions",
+                )
+                .font(mono(9.0))
+                .color(amber()),
+            );
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(dp(6.0));
