@@ -138,6 +138,9 @@ pub struct ChartState {
     /// Backtest markers are a snapshot of one completed persisted result.
     /// They must not be recomputed as bars refresh or paginate.
     backtest_markers_loaded: bool,
+    /// Recheck persisted winners so a completed optimizer cycle appears without
+    /// requiring an app restart.
+    last_backtest_marker_reload: Option<web_time::Instant>,
     loading: bool,
     paging: bool,
     exhausted: bool,
@@ -278,6 +281,7 @@ impl ChartState {
             shown_scale: None,
             reveal_key: 0,
             backtest_markers_loaded: false,
+            last_backtest_marker_reload: None,
             loading: false,
             paging: false,
             exhausted: false,
@@ -657,8 +661,12 @@ impl ChartState {
             }
         }
         self.apply_range();
-        if self.is_backtest_chart && !self.backtest_markers_loaded {
+        if self.is_backtest_chart
+            && (!self.backtest_markers_loaded
+                || self.last_backtest_marker_reload.is_none_or(|t| t.elapsed().as_secs() >= 2))
+        {
             self.reload_strategy_markers();
+            self.last_backtest_marker_reload = Some(web_time::Instant::now());
         } else {
             self.sync_order_fills(None);
         }
