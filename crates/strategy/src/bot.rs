@@ -2547,7 +2547,11 @@ impl PaperTradingBot {
                         qty: exit_qty,
                         pnl_aud: Some(net),
                         return_pct: Some(return_pct),
-                        reason: reason.to_string(),
+                        // Preserve the position direction on every exit alert.
+                        // A short cover is a BUY at the exchange level, but it
+                        // must remain a SHORT exit in paper charts and audit
+                        // history rather than being relabeled as a long close.
+                        reason: format!("{}{}", if short { "SHORT_" } else { "" }, reason),
                     };
                     self.record_alert(alert.clone());
 
