@@ -2527,10 +2527,13 @@ impl PaperTradingBot {
                     } else {
                         self.positions.insert(sym.clone(), next_pos);
                     }
-                    // Keep the candle guard after exits as well as entries. A
-                    // reversal or profitability-pivot exit must never close
-                    // and reopen on the same candle.
-                    if decision_bar_time > 0 {
+                    // Keep the candle guard after exits as well as entries.
+                    // Ordinary reversals and duplicate signals cannot act
+                    // twice on one candle.  A validated profitability pivot
+                    // is the explicit exception: it may close the losing
+                    // side and establish the winning side on this same
+                    // completed candle.
+                    if decision_bar_time > 0 && !pivot_reversal {
                         self.last_traded_bar_time.insert(sym.clone(), decision_bar_time);
                     }
                     self.last_trade = Some(trade.clone());
