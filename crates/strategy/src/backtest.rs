@@ -343,6 +343,7 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
     // next candle so the simulator matches paper execution on the next live
     // quote/open instead of filling on the signal candle's close.
     let mut pending_exit_signal = false;
+    let mut pending_exit_grid: Option<crate::model::GridLevels> = None;
     let mut pending_entry_grid: Option<crate::model::GridLevels> = None;
     let is_short = matches!(params.direction, TradeDirection::Short);
     for (candle_index, candle) in candles.iter().enumerate() {
@@ -359,6 +360,7 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
         }
         let execution_open = candle.open;
         let execute_exit_signal = std::mem::take(&mut pending_exit_signal);
+        let execute_exit_grid = pending_exit_grid.take();
         let execute_entry_grid = pending_entry_grid.take();
         // Bybit funding is settled at the persisted event timestamp. Apply it
         // once, before this candle's execution, using the same mark proxy and
@@ -423,7 +425,7 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
                 risk_reason,
                 strategy_exit: execute_exit_signal,
                 reversal: false,
-                grid: sig.map(|signal| &signal.grid),
+                grid: execute_exit_grid.as_ref().or(exit_grid.as_ref()),
                 jepa: jepa.as_ref(),
             });
             let (exit_qty, reason, full_exit) = match action {
@@ -570,6 +572,7 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
         }
         if position_qty > 0.0 && !exit_occurred && sig.is_some_and(|signal| signal.exit_signal) {
             pending_exit_signal = true;
+            pending_exit_grid = sig.map(|signal| signal.grid.clone());
         }
 
         // Track running equity and drawdown
@@ -930,7 +933,7 @@ pub fn run_combined_backtest_range_with_intrabar_and_bbo(
     let leverage = tr_data::ISOLATED_LEVERAGE as f64;
     let mut cash = capital;
     let mut position: Option<OpenPosition> = None;
-    let mut pending_exit: Option<String> = None;
+    let mut pending_exit: Option<(String, crate::model::GridLevels)> = None;
     let mut pending_entry: Option<(TradeDirection, crate::model::GridLevels, StrategyParams)> = None;
     let mut trades = Vec::new();
     let mut peak_equity = capital;
@@ -967,7 +970,7 @@ pub fn run_combined_backtest_range_with_intrabar_and_bbo(
 
         // A queued close and opposite entry are both filled at this candle's
         // open, matching the paper engine's same-tick reversal behavior.
-        if let Some(reason) = pending_exit.take()
+        if let Some((reason, queued_grid)) = pending_exit.take()
             && let Some(open) = position.clone()
         {
             let exit_price = causal_bbo_fill(
@@ -990,7 +993,7 @@ pub fn run_combined_backtest_range_with_intrabar_and_bbo(
                 risk_reason: None,
                 strategy_exit: !reversal,
                 reversal,
-                grid: long_sig.or(short_sig).map(|sig| &sig.grid),
+                grid: Some(&queued_grid),
                 jepa: crate::jepa::evaluate_jepa(&candles[..=source_idx]).as_ref(),
             });
             let (exit_qty, exit_reason, full_exit) = match action {
@@ -1175,7 +1178,10 @@ pub fn run_combined_backtest_range_with_intrabar_and_bbo(
                 risk_reason: Some(&risk_reason),
                 strategy_exit: false,
                 reversal: false,
-                grid: long_sig.or(short_sig).map(|sig| &sig.grid),
+                // The current candle is still being replayed intrabar; its
+                // close-derived signal is not available to paper yet. Use the
+                // position's causally updated target grid instead.
+                grid: Some(&open.exit_grid),
                 jepa: crate::jepa::evaluate_jepa(&candles[..=source_idx]).as_ref(),
             });
             let (exit_qty, reason, full_exit) = match action {
@@ -1257,7 +1263,12 @@ pub fn run_combined_backtest_range_with_intrabar_and_bbo(
             });
             let opposite = pivot_opposite || if open_short { long_allowed } else { short_allowed };
             if opposite {
-                pending_exit = Some(
+                let queued_grid = if open_short {
+                    short_sig.map(|sig| sig.grid.clone()).unwrap_or_else(|| open.exit_grid.clone())
+                } else {
+                    long_sig.map(|sig| sig.grid.clone()).unwrap_or_else(|| open.exit_grid.clone())
+                };
+                pending_exit = Some((
                     if pivot_opposite {
                         if open_short { "PIVOT_REVERSAL_TO_LONG" } else { "PIVOT_REVERSAL_TO_SHORT" }
                     } else if open_short {
@@ -1266,7 +1277,8 @@ pub fn run_combined_backtest_range_with_intrabar_and_bbo(
                         "DIRECTION_REVERSAL_TO_SHORT"
                     }
                     .to_string(),
-                );
+                    queued_grid,
+                ));
                 pending_entry = Some(if open_short {
                     (
                         TradeDirection::Long,
@@ -1283,8 +1295,15 @@ pub fn run_combined_backtest_range_with_intrabar_and_bbo(
             } else if (open_short && short_sig.is_some_and(|sig| sig.exit_signal))
                 || (!open_short && long_sig.is_some_and(|sig| sig.exit_signal))
             {
-                pending_exit =
-                    Some(if open_short { "OPEN_CROSSED_GRID_UP" } else { "OPEN_CROSSED_GRID_DOWN" }.to_string());
+                let queued_grid = if open_short {
+                    short_sig.map(|sig| sig.grid.clone()).unwrap_or_else(|| open.exit_grid.clone())
+                } else {
+                    long_sig.map(|sig| sig.grid.clone()).unwrap_or_else(|| open.exit_grid.clone())
+                };
+                pending_exit = Some((
+                    if open_short { "OPEN_CROSSED_GRID_UP" } else { "OPEN_CROSSED_GRID_DOWN" }.to_string(),
+                    queued_grid,
+                ));
             }
         } else if pending_entry.is_none() {
             // If both sides qualify on the same completed candle, choose long
