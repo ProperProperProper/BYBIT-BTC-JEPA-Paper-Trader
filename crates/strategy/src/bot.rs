@@ -2729,8 +2729,7 @@ impl PaperTradingBot {
                 // aggregate bucket; it is never filled on the signal tick.
                 let bucket_seconds = (strat_interval.max(1) as i64) * 60;
                 let current_bucket = now_ts - now_ts.rem_euclid(bucket_seconds);
-                let pending = self.pending_entries.get(&sym).cloned();
-                if pending.is_none() {
+                if self.pending_entries.get(&sym).is_none() {
                     if let Some(sig) = entry_long_signal {
                         self.pending_entries.insert(
                             sym.clone(),
@@ -2743,10 +2742,11 @@ impl PaperTradingBot {
                             },
                         );
                         let _ = self.persist_state();
+                    } else {
+                        continue;
                     }
-                    continue;
                 }
-                let pending = pending.expect("pending entry checked above");
+                let pending = self.pending_entries.get(&sym).cloned().expect("pending entry checked above");
                 if current_bucket < pending.execution_bucket {
                     continue;
                 }

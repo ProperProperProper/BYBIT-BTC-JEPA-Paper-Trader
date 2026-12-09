@@ -492,8 +492,8 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
                         symbol: symbol.to_string(),
                         interval,
                         params: position_params.clone(),
-                        target_cap_pct: position_params.take_profit_pct,
-                        stop_cap_pct: position_params.stop_loss_pct,
+                        target_cap_pct,
+                        stop_cap_pct,
                         entry_grid: grid,
                         // The raw signal grid is not the TP grid. Preserve the
                         // causal target grid frozen when the position opened.
@@ -634,8 +634,8 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
                     symbol: symbol.to_string(),
                     interval,
                     params: position_params.clone(),
-                    target_cap_pct: position_params.take_profit_pct,
-                    stop_cap_pct: position_params.stop_loss_pct,
+                    target_cap_pct,
+                    stop_cap_pct,
                     entry_grid: grid,
                     exit_grid: exit_grid.clone().or(Some(fallback_grid)),
                 }
