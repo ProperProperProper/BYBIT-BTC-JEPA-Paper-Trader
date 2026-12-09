@@ -272,7 +272,10 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
 pub const MAX_PROMOTION_DRAWDOWN_PCT: f64 = 15.0;
 /// Shared winner gate used by optimization, promotion, ranking, and storage.
 pub fn is_promotion_eligible(res: &BacktestResult) -> bool {
-    res.total_return_pct > 0.0 && res.max_drawdown.is_finite() && res.max_drawdown < MAX_PROMOTION_DRAWDOWN_PCT
+    res.total_trades >= crate::model::MIN_BACKTEST_TRADES
+        && res.total_return_pct > 0.0
+        && res.max_drawdown.is_finite()
+        && res.max_drawdown < MAX_PROMOTION_DRAWDOWN_PCT
 }
 
 /// Selects the long-only result that is allowed to qualify active promotion.
@@ -301,8 +304,8 @@ pub struct QualificationResult {
 /// 1. Positive Net Return (> 0.0%)
 /// 2. Maximum drawdown < 15.0%
 ///
-/// Trade count is descriptive only for the rolling crypto window. It must not
-/// delete or hide a profitable causal replay.
+/// A minimum four-trade sample is required before paper promotion; smaller
+/// results remain visible as research but cannot activate execution.
 pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> QualificationResult {
     if res.total_return_pct <= 0.0 {
         return QualificationResult {

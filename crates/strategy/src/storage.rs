@@ -405,6 +405,14 @@ pub fn load_latest_unified_promoted(
                 interval = None;
                 break;
             };
+            if result.total_trades < crate::model::MIN_BACKTEST_TRADES
+                || result.total_return_pct <= 0.0
+                || !result.max_drawdown.is_finite()
+                || result.max_drawdown >= 15.0
+            {
+                interval = None;
+                break;
+            }
             let Ok(params) = serde_json::from_str::<StrategyParams>(&params_json) else {
                 interval = None;
                 break;

@@ -176,7 +176,6 @@ fn bundle_macos(root: &Path, bin_opt: Option<PathBuf>) -> Result<()> {
     let app = bin_dir.join("Bybit BTC Long Alpha Momentum Trader.app");
     let bundle_id = "com.bybit.btc-long-alpha-momentum-trader";
     let version = workspace_version(root)?;
-    let provenance = build_provenance(root, &bin, &version)?;
 
     println!("Creating macOS bundle: {}", app.display());
     if app.exists() {
@@ -208,8 +207,6 @@ fn bundle_macos(root: &Path, bin_opt: Option<PathBuf>) -> Result<()> {
     }
 
     let provenance_path = resources_dir.join("build-id.txt");
-    fs::write(&provenance_path, provenance)
-        .with_context(|| format!("Failed to write {}", provenance_path.display()))?;
 
     let plist = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -241,6 +238,10 @@ fn bundle_macos(root: &Path, bin_opt: Option<PathBuf>) -> Result<()> {
 
         sign_bundle_hardened(root, &app)?;
     }
+
+    let provenance = build_provenance(root, &app.join("Contents/MacOS/bybit-btc-trader"), &version)?;
+    fs::write(&provenance_path, provenance)
+        .with_context(|| format!("Failed to write {}", provenance_path.display()))?;
 
     println!("Bundled macOS Application successfully: {}", app.display());
     Ok(())

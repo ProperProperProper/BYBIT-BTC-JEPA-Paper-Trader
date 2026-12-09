@@ -1,7 +1,7 @@
 use crate::backtest::{run_backtest_range, stitch_walk_forward_results};
 use crate::exits::{
     AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
-    long_trigger_fill_price,
+    long_trigger_fill_price, rounded_partial_qty,
 };
 use crate::model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, MarketSessionPhase, PaperOrder, PaperOrderEvent, PaperPosition,
@@ -2414,6 +2414,10 @@ impl PaperTradingBot {
                 });
                 let (exit_qty, reason, full_exit) = match action {
                     AdaptiveExitAction::Hold => (0.0, "", false),
+                    AdaptiveExitAction::Partial { fraction, reason } => {
+                        let q = rounded_partial_qty(pos.qty, fraction);
+                        if q > 0.0 { (q, reason, false) } else { (pos.qty, "FULL_MINIMUM_LOT_EXIT", true) }
+                    }
                     AdaptiveExitAction::Full { reason } => (pos.qty, reason, true),
                 };
 

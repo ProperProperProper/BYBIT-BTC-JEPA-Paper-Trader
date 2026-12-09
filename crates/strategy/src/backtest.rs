@@ -1,5 +1,6 @@
 use crate::exits::{
     AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
+    rounded_partial_qty,
 };
 use crate::model::{BacktestResult, StrategyMarker, StrategyParams, Trade};
 use crate::signals::evaluate_signals;
@@ -293,6 +294,10 @@ pub fn run_backtest_range(
             });
             let (exit_qty, reason, full_exit) = match action {
                 AdaptiveExitAction::Hold => (0.0, "", false),
+                AdaptiveExitAction::Partial { fraction, reason } => {
+                    let q = rounded_partial_qty(position_qty, fraction);
+                    if q > 0.0 { (q, reason, false) } else { (position_qty, "FULL_MINIMUM_LOT_EXIT", true) }
+                }
                 AdaptiveExitAction::Full { reason } => (position_qty, reason, true),
             };
 

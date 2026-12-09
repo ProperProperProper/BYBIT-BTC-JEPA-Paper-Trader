@@ -16,9 +16,7 @@ impl PaperOrderEngine {
         let id = |kind: &str| format!("PAPER-{kind}-{symbol}-{ts}");
         let stop_id = id("STOP");
         let tp_id = id("TP1");
-        // Long execution is all-in/all-out: the TP closes the entire
-        // position. No runner or partial tranche is created.
-        let tp_qty = qty;
+        let tp_qty = if qty >= 0.002 { (qty * 0.5 / 0.001).floor() * 0.001 } else { qty };
         self.orders = vec![
             PaperOrder {
                 order_id: stop_id.clone(),
@@ -51,7 +49,7 @@ impl PaperOrderEngine {
         self.event(&tp_id, "PLACED_TP1_LIMIT", tp_qty, tick(entry + 1.5 * atr), ts);
     }
 
-    pub fn fill_tp1(&mut self, qty: f64, price: f64, _entry: f64, ts: i64) {
+    pub fn fill_tp1(&mut self, qty: f64, price: f64, entry: f64, ts: i64) {
         let mut filled_id = None;
         for order in &mut self.orders {
             if matches!(order.kind, PaperOrderKind::Tp1Limit) && matches!(order.status, PaperOrderStatus::Open) {
@@ -64,17 +62,24 @@ impl PaperOrderEngine {
         if let Some(id) = filled_id {
             self.event(&id, "FILLED_TP1", qty, price, ts);
         }
-        let mut cancelled_stop = None;
+        let mut stop_event = None;
         for order in &mut self.orders {
             if matches!(order.kind, PaperOrderKind::StopMarket) && matches!(order.status, PaperOrderStatus::Open) {
-                order.remaining_qty = 0.0;
-                order.status = PaperOrderStatus::Cancelled;
+                let remaining = (order.remaining_qty - qty).max(0.0);
+                order.remaining_qty = remaining;
+                if remaining < 0.001 {
+                    order.status = PaperOrderStatus::Cancelled;
+                } else {
+                    order.trigger_or_limit_price = round_tick(entry * (1.0 + 2.0 * tr_data::TAKER_FEE_RATE + 0.0005));
+                    order.status = PaperOrderStatus::Amended;
+                }
                 order.updated_at = ts;
-                cancelled_stop = Some(order.order_id.clone());
+                stop_event = Some((order.order_id.clone(), remaining, order.status.clone()));
             }
         }
-        if let Some(id) = cancelled_stop {
-            self.event(&id, "CANCELLED_STOP_MARKET", qty, price, ts);
+        if let Some((id, remaining, status)) = stop_event {
+            let event = if matches!(status, PaperOrderStatus::Cancelled) { "CANCELLED_STOP_MARKET" } else { "AMENDED_BREAKEVEN" };
+            self.event(&id, event, remaining, price, ts);
         }
     }
 
@@ -158,10 +163,17 @@ fn round_tick(price: f64) -> f64 {
     (price / TICK_SIZE).round() * TICK_SIZE
 }
 
+pub fn rounded_partial_qty(qty: f64, fraction: f64) -> f64 {
+    if qty < 0.002 { return 0.0; }
+    let q = ((qty * fraction).min(qty - 0.001) / 0.001).floor() * 0.001;
+    if q >= 0.001 { q } else { 0.0 }
+}
+
 /// One causal decision from the shared ATR14 exit engine.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AdaptiveExitAction {
     Hold,
+    Partial { fraction: f64, reason: &'static str },
     Full { reason: &'static str },
 }
 
@@ -177,15 +189,6 @@ pub struct AdaptiveExitInput<'a> {
     pub risk_reason: Option<&'a str>,
 }
 
-fn stable_reason(reason: Option<&str>) -> &'static str {
-    match reason {
-        Some("TAKE_PROFIT") => "TAKE_PROFIT",
-        Some("TRAILING_STOP") => "TRAILING_STOP",
-        Some("STOP_LOSS") => "STOP_LOSS",
-        _ => "INVALIDATION",
-    }
-}
-
 /// Shared paper/backtest/optimizer ATR14 exit policy. It is intentionally pure:
 /// all inputs are from the entry snapshot, current quote, and causal risk state.
 pub fn adaptive_exit_decision(input: AdaptiveExitInput<'_>) -> AdaptiveExitAction {
@@ -195,15 +198,18 @@ pub fn adaptive_exit_decision(input: AdaptiveExitInput<'_>) -> AdaptiveExitActio
     if matches!(input.risk_reason, Some("STOP_LOSS")) {
         return AdaptiveExitAction::Full { reason: "STOP_LOSS" };
     }
-    let risk_profit = matches!(input.risk_reason, Some("TAKE_PROFIT" | "TRAILING_STOP"));
     let new_bar = input.last_exit_bar_time != Some(input.bar_time);
     if !new_bar {
         return AdaptiveExitAction::Hold;
     }
-    // Signal-driven exits are intentionally disabled. The canonical long bot
-    // exits only through the persistent ATR14 STOP_MARKET/TP state machine.
-    if risk_profit {
-        return AdaptiveExitAction::Full { reason: stable_reason(input.risk_reason) };
+    if matches!(input.risk_reason, Some("TRAILING_STOP")) {
+        return AdaptiveExitAction::Full { reason: "TRAILING_STOP" };
+    }
+    if matches!(input.risk_reason, Some("TAKE_PROFIT")) {
+        if input.qty >= 0.002 && input.exit_stage == 0 {
+            return AdaptiveExitAction::Partial { fraction: 0.50, reason: "TAKE_PROFIT" };
+        }
+        return AdaptiveExitAction::Full { reason: "TAKE_PROFIT" };
     }
     AdaptiveExitAction::Hold
 }
@@ -413,7 +419,7 @@ mod tests {
     }
 
     #[test]
-    fn adaptive_profit_exit_closes_the_full_long_position() {
+    fn adaptive_profit_exit_scales_long_position_when_lot_allows() {
         let action = adaptive_exit_decision(AdaptiveExitInput {
             entry_price: 100.0,
             current_price: 103.0,
@@ -424,7 +430,8 @@ mod tests {
             last_exit_bar_time: None,
             risk_reason: Some("TAKE_PROFIT"),
         });
-        let AdaptiveExitAction::Full { reason } = action else { panic!("expected full exit") };
+        let AdaptiveExitAction::Partial { fraction, reason } = action else { panic!("expected partial exit") };
+        assert!((fraction - 0.5).abs() < f64::EPSILON);
         assert_eq!(reason, "TAKE_PROFIT");
     }
 
