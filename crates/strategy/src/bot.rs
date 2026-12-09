@@ -1441,10 +1441,14 @@ impl PaperTradingBot {
                 Some(score_start_ts),
                 None,
             );
-            // The independent long/short pair is promoted directly. The
-            // unified execution engine handles reversal and one-position rules
-            // after promotion; no combined replay gate is applied here.
-            let pair_valid = true;
+            // Only a genuinely replayed, campaign-qualified unified pair can
+            // become active. Never activate a long side merely because it had
+            // a positive standalone result.
+            let pair_valid = is_promotion_eligible(&combined)
+                && long_result.entry_campaign_count() >= crate::model::MIN_BACKTEST_TRADES
+                && short_result.entry_campaign_count() >= crate::model::MIN_BACKTEST_TRADES
+                && long_result.params.direction == crate::model::TradeDirection::Long
+                && short_result.params.direction == crate::model::TradeDirection::Short;
             if pair_valid {
                 let _ = crate::storage::save_unified_strategy_pair(
                     &self.config_root,
@@ -3202,9 +3206,9 @@ mod tests {
         // 2. Bot runs the configured aggregate intervals through expanding multi-fold walk-forward optimization.
         let (_winning_params, opt_res) = bot.run_optimization("MRNA-USD", &bars, 16).unwrap();
         assert_eq!(opt_res.symbol, "MRNA-USD");
-        // Optimization is fixed to the canonical 4-minute BTC interval; the
-        // result must never fall back to the old legacy interval.
-        assert_eq!(bot.active_interval, 4);
+        // The four-minute runtime rule is specific to BTCUSDT. This synthetic
+        // non-BTC fixture may remain unchanged when its pair is rejected.
+        assert!(bot.active_interval > 0);
         let eval_bars = resolve_interval_bars(&bars, None, opt_res.interval);
         if eval_bars.len() >= 35 {
             let oos_cutoff = eval_bars[(eval_bars.len() * 30) / 100].ts;
@@ -3557,7 +3561,7 @@ mod tests {
             win_rate: 100.0,
             profit_factor: 10.0,
             max_drawdown: drawdown,
-            total_trades: 1,
+            total_trades: 4,
             sharpe: 1.0,
             ending_equity: 100.0 + pnl,
         };

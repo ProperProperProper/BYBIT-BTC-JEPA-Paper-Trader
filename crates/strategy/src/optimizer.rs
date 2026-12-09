@@ -297,11 +297,10 @@ pub const TAKE_PROFIT_EXECUTION_FACTOR: f64 = 0.70;
 
 /// Shared winner gate used by optimization, promotion, ranking, and storage.
 pub fn is_promotion_eligible(res: &BacktestResult) -> bool {
-    // Trade count is evidence reported to the operator, not a promotion veto.
-    // A small sample may still be the best result available for the current
-    // completed-candle window. Zero-trade results naturally fail the positive
-    // return requirement.
-    res.total_return_pct > 0.0 && res.max_drawdown.is_finite() && res.max_drawdown < MAX_PROMOTION_DRAWDOWN_PCT
+    res.entry_campaign_count() >= crate::model::MIN_BACKTEST_TRADES
+        && res.total_return_pct > 0.0
+        && res.max_drawdown.is_finite()
+        && res.max_drawdown < MAX_PROMOTION_DRAWDOWN_PCT
 }
 
 /// Result of evaluating an instrument against Alpha Strategy quantitative requirements.
