@@ -270,7 +270,7 @@ pub enum Function {
     /// `AAPL PERP`: open the HIP-3 perp linked to a security. Alone, or on a perp, it switches
     /// the focused pane between the two.
     Perp,
-    /// Quantitative trading bot, strategy research & local JEPA lab.
+    /// Quantitative trading bot and local strategy research lab.
     Strategy,
 }
 
@@ -533,7 +533,7 @@ fn describe(f: &Function) -> String {
             "Kill switch: cancel every open Hyperliquid testnet order, then turn Hyperliquid orders off".into()
         }
         Function::Perp => "Switch between the security and its HIP-3 perp (PERP · HL xyz)".into(),
-        Function::Strategy => "JEPA Strategy, Backtesting & Quantitative Bot Lab".into(),
+        Function::Strategy => "Strategy, Backtesting & Quantitative Bot Lab".into(),
     }
 }
 

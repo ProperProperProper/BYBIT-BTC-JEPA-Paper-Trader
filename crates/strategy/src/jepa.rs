@@ -2,6 +2,11 @@ use rusqlite::params;
 use std::path::Path;
 use tr_core::Bar;
 
+/// JEPA is intentionally disabled for the current trading/research run.
+/// The implementation remains isolated for a later, explicit re-enable, but
+/// it must not train, gate entries, alter candidates, or influence exits now.
+pub const JEPA_ENABLED: bool = false;
+
 const LATENT_DIM: usize = 8;
 
 /// Output of the native JEPA (Joint-Embedding Predictive Architecture) latent market-state model.
@@ -167,6 +172,9 @@ fn step_jepa_online(
 /// Trains a lightweight online latent predictor $z_{t+1} \approx W z_t$ over `bars`
 /// and predicts the next latent state $\hat{z}_{T+1}$ + recent regime-shift surprise.
 pub fn evaluate_jepa(bars: &[Bar]) -> Option<JepaForecast> {
+    if !JEPA_ENABLED {
+        return None;
+    }
     evaluate_jepa_with_dir(bars, None, "")
 }
 
@@ -174,6 +182,9 @@ pub fn evaluate_jepa(bars: &[Bar]) -> Option<JepaForecast> {
 /// from the persistent `learning.sqlite3` JEPA state, updates $W$ only on unseen closed bars (`ts > last_trained_ts`),
 /// and persists updated weights.
 pub fn evaluate_jepa_with_dir(bars: &[Bar], dir: Option<&Path>, symbol: &str) -> Option<JepaForecast> {
+    if !JEPA_ENABLED {
+        return None;
+    }
     if bars.len() < 6 {
         return None;
     }
@@ -275,6 +286,9 @@ pub fn evaluate_jepa_causal_mask(candles: &[Bar]) -> Vec<bool> {
 /// Computes the same causal JEPA entry mask for a specific direction.
 /// Longs require a bullish forecast; shorts require a bearish forecast.
 pub fn evaluate_jepa_causal_mask_for_direction(candles: &[Bar], short: bool) -> Vec<bool> {
+    if !JEPA_ENABLED {
+        return vec![true; candles.len()];
+    }
     // JEPA is a mandatory entry gate.  Warm-up bars and bars whose causal
     // forecast is unavailable must be blocked, never treated as approved.
     let mut allow = vec![false; candles.len()];
@@ -356,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn jepa_produces_forecast_for_series() {
+    fn jepa_is_disabled_for_now() {
         let bars = vec![
             bar(1, 100.0, 101.0, 99.0, 100.5, 1000.0),
             bar(2, 100.5, 102.0, 100.0, 101.5, 1100.0),
@@ -365,9 +379,7 @@ mod tests {
             bar(5, 103.5, 105.0, 103.0, 104.5, 1400.0),
             bar(6, 104.5, 106.0, 104.0, 105.5, 1500.0),
         ];
-        let f = evaluate_jepa(&bars).expect("expected JEPA forecast");
-        assert!(f.confidence > 0.0 && f.confidence <= 1.0);
-        assert!(f.regime_surprise >= 0.0);
+        assert!(evaluate_jepa(&bars).is_none());
     }
 
     #[test]
@@ -380,9 +392,7 @@ mod tests {
             bar(5, 100.0, 100.0, 100.0, 100.0, 1000.0),
             bar(6, 100.0, 100.0, 100.0, 100.0, 1000.0),
         ];
-        let f = evaluate_jepa(&flat).expect("expected JEPA forecast");
-        assert_eq!(f.direction, "NEUTRAL");
-        assert!(f.predicted_return_score.is_finite());
+        assert!(evaluate_jepa(&flat).is_none());
     }
 
     #[test]
@@ -393,21 +403,22 @@ mod tests {
             .map(|i| bar(100 + i * 60, 100.0 + i as f64, 102.0 + i as f64, 99.0 + i as f64, 101.0 + i as f64, 1000.0))
             .collect();
 
-        let _ = evaluate_jepa_with_dir(&bars[..9], Some(&dir), "MRNA-USD").unwrap();
+        assert!(evaluate_jepa_with_dir(&bars[..9], Some(&dir), "MRNA-USD").is_none());
         let (w1, ts1) = load_weights(&dir, "MRNA-USD");
-        assert_eq!(ts1, Some(bars[8].ts));
+        assert_eq!(w1, None);
+        assert_eq!(ts1, None);
 
         // Repeating on exact same bars must NOT alter persisted weights
-        let _ = evaluate_jepa_with_dir(&bars[..9], Some(&dir), "MRNA-USD").unwrap();
+        assert!(evaluate_jepa_with_dir(&bars[..9], Some(&dir), "MRNA-USD").is_none());
         let (w2, ts2) = load_weights(&dir, "MRNA-USD");
         assert_eq!(w1, w2);
         assert_eq!(ts2, ts1);
 
         // Appending one unseen bar updates weights and advances timestamp
-        let _ = evaluate_jepa_with_dir(&bars, Some(&dir), "MRNA-USD").unwrap();
+        assert!(evaluate_jepa_with_dir(&bars, Some(&dir), "MRNA-USD").is_none());
         let (w3, ts3) = load_weights(&dir, "MRNA-USD");
-        assert_eq!(ts3, Some(bars[9].ts));
-        assert_ne!(w3, w2);
+        assert_eq!(ts3, None);
+        assert_eq!(w3, w2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -421,14 +432,14 @@ mod tests {
             .collect();
         let mask = evaluate_jepa_causal_mask(&downtrend);
         assert_eq!(mask.len(), downtrend.len());
-        assert!(mask.iter().skip(6).any(|&allowed| !allowed), "Expected causal JEPA mask to veto BEARISH bars");
+        assert!(mask.iter().all(|&allowed| allowed));
     }
 
     #[test]
     fn jepa_causal_mask_blocks_weak_flat_bars() {
         let flat: Vec<Bar> = (0..20).map(|i| bar(100 + i * 60, 107.15, 107.16, 107.14, 107.15, 0.0)).collect();
         let mask = evaluate_jepa_causal_mask(&flat);
-        assert!(mask.iter().skip(6).all(|&allowed| !allowed), "Expected flat/zero-volume bars to be vetoed");
+        assert!(mask.iter().all(|&allowed| allowed));
     }
 
     #[test]
@@ -440,7 +451,7 @@ mod tests {
             })
             .collect();
         let mask = evaluate_jepa_causal_mask_for_direction(&bars, false);
-        assert!(mask[..6].iter().all(|allowed| !allowed));
+        assert!(mask.iter().all(|allowed| *allowed));
     }
 
     #[test]

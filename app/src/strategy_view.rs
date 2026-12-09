@@ -1,4 +1,4 @@
-//! Quantitative trading bot, 4m research from canonical 1m data, and local JEPA-assisted exit management.
+//! Quantitative trading bot and 4m research from canonical 1m data.
 
 use chrono::Timelike;
 use egui::{Color32, RichText, Stroke, Ui};
@@ -91,7 +91,7 @@ impl StrategyPaneState {
             available_symbols,
             cull_report: None,
             loaded_bars_count,
-            status_message: format!("JEPA Strategy Lab Active · {INTERVALS_LABEL} from Bybit 1m for {active_symbol}"),
+            status_message: format!("Strategy Lab Active · {INTERVALS_LABEL} from Bybit 1m for {active_symbol}"),
         }
     }
 }
@@ -601,7 +601,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                 state.status_message = format!("{INTERVALS_LABEL} evaluation complete on {} canonical 1m bars for {}", state.loaded_bars_count, state.symbol);
             }
 
-            if ui.button(RichText::new("🧠 JEPA PARAMETER PROPOSALS").color(up())).clicked() {
+            if ui.button(RichText::new("PARAMETER PROPOSALS").color(up())).clicked() {
                 let bars_1m = load_real_history(&state.symbol, 1000);
                 let dir = crate::worker::data_dir();
                 let candidates = generate_ranked_proposals_with_history(
@@ -615,7 +615,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                 );
                 state.jepa_proposals = candidates;
                 state.status_message = format!(
-                    "Generated {} JEPA-seeded backtest-ranked parameter sets ({})",
+                    "Generated {} backtest-ranked parameter sets ({})",
                     state.jepa_proposals.len(),
                     format_interval_label(state.active_interval)
                 );
@@ -721,10 +721,10 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             });
         }
 
-        // JEPA proposals section
+        // Parameter proposals section
         if !state.jepa_proposals.is_empty() {
             ui.add_space(dp(8.0));
-            ui.label(RichText::new("JEPA-PROPOSED CANDIDATE PARAMETERS:").font(ui_font(11.0)).color(up()));
+            ui.label(RichText::new("PROPOSED CANDIDATE PARAMETERS:").font(ui_font(11.0)).color(up()));
             for (i, p) in state.jepa_proposals.iter().enumerate() {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!(
@@ -733,7 +733,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                     )).font(mono(10.5)));
                     if ui.button("Adopt").clicked() {
                         state.active_params = p.clone();
-                        state.status_message = format!("Adopted JEPA Proposal #{}", i + 1);
+                        state.status_message = format!("Adopted Proposal #{}", i + 1);
                     }
                 });
             }

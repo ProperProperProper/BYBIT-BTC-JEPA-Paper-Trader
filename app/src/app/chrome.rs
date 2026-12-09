@@ -604,7 +604,7 @@ impl TerminalApp {
                 out.push(SidebarCmd::Function(Function::Watchlist));
             }
 
-            section(ui, "JEPA Quantitative Engine");
+            section(ui, "Quantitative Engine");
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("●").font(mono(10.0)).color(theme::up()));
                 ui.label(RichText::new("GRID_OPEN_CROSS (PGRID)").font(mono(10.5)).strong().color(theme::amber()));
@@ -625,7 +625,7 @@ impl TerminalApp {
             });
             ui.add_space(2.0);
             ui.horizontal(|ui| {
-                if ui.button(RichText::new("⚡ Open Bot / JEPA Lab").font(ui_font(11.0)).color(theme::amber())).clicked() {
+                if ui.button(RichText::new("⚡ Open Bot / Strategy Lab").font(ui_font(11.0)).color(theme::amber())).clicked() {
                     out.push(SidebarCmd::Function(Function::Strategy));
                 }
             });

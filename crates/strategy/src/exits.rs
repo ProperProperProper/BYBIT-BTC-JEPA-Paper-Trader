@@ -28,26 +28,6 @@ pub struct AdaptiveExitInput<'a> {
     pub jepa: Option<&'a JepaForecast>,
 }
 
-fn continuation_confidence(direction: TradeDirection, jepa: Option<&JepaForecast>) -> f64 {
-    let Some(forecast) = jepa else { return 0.0 };
-    let aligned = match direction {
-        TradeDirection::Long => forecast.direction == "BULLISH",
-        TradeDirection::Short => forecast.direction == "BEARISH",
-        TradeDirection::Unified => forecast.direction == "BULLISH",
-    };
-    if aligned { forecast.confidence.clamp(0.0, 1.0) } else { 0.0 }
-}
-
-fn adverse_confidence(direction: TradeDirection, jepa: Option<&JepaForecast>) -> f64 {
-    let Some(forecast) = jepa else { return 0.0 };
-    let adverse = match direction {
-        TradeDirection::Long => forecast.direction == "BEARISH",
-        TradeDirection::Short => forecast.direction == "BULLISH",
-        TradeDirection::Unified => forecast.direction == "BEARISH",
-    };
-    if adverse { forecast.confidence.clamp(0.0, 1.0) } else { 0.0 }
-}
-
 fn stable_reason(reason: Option<&str>) -> &'static str {
     match reason {
         Some("TAKE_PROFIT") => "TAKE_PROFIT",
@@ -61,7 +41,7 @@ fn stable_reason(reason: Option<&str>) -> &'static str {
 }
 
 fn dynamic_partial_fraction(input: &AdaptiveExitInput<'_>, adverse_jepa: f64) -> f64 {
-    let continuation = continuation_confidence(input.direction, input.jepa);
+    let continuation = 0.0;
     let progress = if input.entry_price > 0.0 {
         match input.direction {
             TradeDirection::Long => ((input.current_price / input.entry_price) - 1.0).max(0.0),
@@ -108,7 +88,8 @@ pub fn adaptive_exit_decision(input: AdaptiveExitInput<'_>) -> AdaptiveExitActio
     if input.reversal {
         return AdaptiveExitAction::Full { reason: "DIRECTION_REVERSAL" };
     }
-    let adverse_jepa = adverse_confidence(input.direction, input.jepa);
+    // JEPA is disabled. Exits are driven only by causal price/risk/grid data.
+    let adverse_jepa = 0.0;
     let risk_profit = matches!(input.risk_reason, Some("TAKE_PROFIT" | "PROFIT_LOCK" | "TRAILING_STOP"));
     let new_bar = input.last_exit_bar_time != Some(input.bar_time);
     if adverse_jepa >= 0.78 {
@@ -473,7 +454,7 @@ mod tests {
     }
 
     #[test]
-    fn jepa_continuation_keeps_more_runner_than_adverse_forecast() {
+    fn disabled_jepa_has_no_exit_influence() {
         let aligned = crate::jepa::JepaForecast {
             direction: "BULLISH",
             predicted_return_score: 0.01,
@@ -513,7 +494,7 @@ mod tests {
         else {
             panic!("expected adverse partial")
         };
-        assert!(adverse_fraction > aligned_fraction);
+        assert!((adverse_fraction - aligned_fraction).abs() < f64::EPSILON);
     }
 
     #[test]

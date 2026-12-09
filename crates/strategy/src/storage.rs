@@ -539,10 +539,10 @@ pub fn save_interval_evidence(root: &Path, _symbol: &str, res: &BacktestResult) 
     let conn = open_param_db(root)?;
     conn.execute(
         "INSERT INTO interval_evidence(symbol,interval,return_pct,win_rate,profit_factor,total_trades,jepa_enabled,updated_at)
-         VALUES (?1,?2,?3,?4,?5,?6,1,unixepoch())
+         VALUES (?1,?2,?3,?4,?5,?6,0,unixepoch())
          ON CONFLICT(symbol,interval) DO UPDATE SET return_pct=excluded.return_pct,
          win_rate=excluded.win_rate, profit_factor=excluded.profit_factor,
-         total_trades=excluded.total_trades, jepa_enabled=1, updated_at=excluded.updated_at",
+         total_trades=excluded.total_trades, jepa_enabled=0, updated_at=excluded.updated_at",
         params![tr_data::BYBIT_SYMBOL, res.interval as i64, res.total_return_pct, res.win_rate, res.profit_factor, res.total_trades as i64],
     )?;
     Ok(())
@@ -623,10 +623,10 @@ pub fn save_backtest_stats(root: &Path, symbol: &str, res: &BacktestResult) -> R
     let conn = open_param_db(root)?;
     conn.execute(
         "INSERT INTO best_interval_evidence(symbol,interval,return_pct,win_rate,profit_factor,total_trades,jepa_enabled,updated_at)
-         VALUES (?1,?2,?3,?4,?5,?6,1,unixepoch())
+         VALUES (?1,?2,?3,?4,?5,?6,0,unixepoch())
          ON CONFLICT(symbol) DO UPDATE SET interval=excluded.interval, return_pct=excluded.return_pct,
          win_rate=excluded.win_rate, profit_factor=excluded.profit_factor, total_trades=excluded.total_trades,
-         jepa_enabled=1, updated_at=excluded.updated_at
+         jepa_enabled=0, updated_at=excluded.updated_at
          WHERE excluded.return_pct >= best_interval_evidence.return_pct",
         params![tr_data::BYBIT_SYMBOL, res.interval as i64, res.total_return_pct, res.win_rate, res.profit_factor, res.total_trades as i64],
     )?;
