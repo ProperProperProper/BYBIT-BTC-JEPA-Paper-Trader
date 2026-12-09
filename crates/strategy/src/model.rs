@@ -339,6 +339,10 @@ pub struct TradeStrategySnapshot {
     pub exit_grid: Option<GridLevels>,
 }
 
+/// Minimum completed trade sample required before a backtest can be promoted
+/// or persisted as a profitable seed.
+pub const MIN_BACKTEST_TRADES: usize = 4;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BacktestResult {
     pub symbol: String,

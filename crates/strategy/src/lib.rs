@@ -37,7 +37,7 @@ pub use grid::{
 pub use model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, EntryMode, ExitMode, GridLevels, MarketSessionPhase, PaperPosition,
     PromotionGate, SignalAlert, SignalAlertType, StrategyMarker, StrategyParams, StrategySignal, SymbolPaperConfig,
-    Trade, TradeDirection, TradingSystemConfig, symbol_promoted_stats,
+    Trade, TradeDirection, TradingSystemConfig, MIN_BACKTEST_TRADES, symbol_promoted_stats,
 };
 pub use optimizer::optimizer_progress;
 pub use optimizer::{
@@ -257,22 +257,22 @@ mod tests {
         let mut candidate = base.clone();
         candidate.total_return_pct = 3.2;
 
-        // Session count is informational, not a promotion veto.
+        // Session count is informational; the four-trade floor is satisfied.
         let gate = evaluate_promotion_gate(&candidate, &base, 1);
         assert!(gate.allowed);
 
-        // Trade count is informational; no minimum sample gate is applied.
+        // Fewer than four trades cannot be promoted.
         let mut low_trades = candidate.clone();
         low_trades.total_trades = 0;
         let gate_low_trades = evaluate_promotion_gate(&low_trades, &base, 5);
-        assert!(gate_low_trades.allowed);
+        assert!(!gate_low_trades.allowed);
 
-        // A one-trade result is also evaluated normally.
+        // A one-trade result is also rejected as weak evidence.
         let mut one_trade = candidate.clone();
         one_trade.total_trades = 1;
         let gate_one = evaluate_promotion_gate(&one_trade, &base, 1);
-        assert!(gate_one.allowed);
-        assert!(gate_one.beats_baseline);
+        assert!(!gate_one.allowed);
+        assert!(!gate_one.beats_baseline);
     }
 
     #[test]

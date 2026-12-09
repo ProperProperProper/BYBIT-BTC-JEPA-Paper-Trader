@@ -204,13 +204,13 @@ pub fn save_unified_strategy_pair(
     rank: usize,
     source: &str,
 ) -> Result<()> {
-    // Promotion is intentionally ungated: long and short are optimized
-    // independently and paired directly. Only direction integrity is checked;
-    // there is no combined replay, JEPA entry veto, trade-count gate, or
-    // qualification gate at this persistence boundary.
+    // Long and short are optimized independently and paired directly, but
+    // neither side may be promoted from fewer than four completed trades.
     let _ = combined;
     if long_result.params.direction != crate::model::TradeDirection::Long
         || short_result.params.direction != crate::model::TradeDirection::Short
+        || long_result.total_trades < crate::model::MIN_BACKTEST_TRADES
+        || short_result.total_trades < crate::model::MIN_BACKTEST_TRADES
     {
         return Ok(());
     }
@@ -513,7 +513,10 @@ pub fn save_profitable_params(
     params_value: &StrategyParams,
     res: &BacktestResult,
 ) -> Result<()> {
-    if res.total_trades == 0 || !res.total_return_pct.is_finite() || res.total_return_pct <= 0.0 {
+    if res.total_trades < crate::model::MIN_BACKTEST_TRADES
+        || !res.total_return_pct.is_finite()
+        || res.total_return_pct <= 0.0
+    {
         return Ok(());
     }
     let conn = open_param_db(root)?;
@@ -764,7 +767,7 @@ mod profitable_seed_tests {
             2.0,
             0.0,
         );
-        result.total_trades = 3;
+        result.total_trades = 4;
         result.total_return_pct = 2.5;
         save_profitable_params(&root, "MRNA-USD", 4, &StrategyParams::default(), &result).unwrap();
         let seeds = load_profitable_params(&root, "MRNA-USD", 10);

@@ -321,10 +321,21 @@ pub struct QualificationResult {
 /// 1. Positive Net Return (> 0.0%)
 /// 2. Maximum drawdown < 15.0%
 ///
-/// Trade count is reported, but is deliberately not a veto: the optimizer is
-/// required to use whatever evidence exists in the current completed-candle
-/// window rather than silently retaining stale parameters.
+/// Results with fewer than four completed trades are rejected as insufficient
+/// evidence; the optimizer must not promote a three-trade outlier.
 pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> QualificationResult {
+    if res.total_trades < crate::model::MIN_BACKTEST_TRADES {
+        return QualificationResult {
+            symbol: res.symbol.clone(),
+            qualified: false,
+            reason: format!("Culled: only {} trades; minimum is {}", res.total_trades, crate::model::MIN_BACKTEST_TRADES),
+            win_rate: res.win_rate,
+            total_trades: res.total_trades,
+            total_return_pct: res.total_return_pct,
+            profit_factor: res.profit_factor,
+            max_drawdown_pct: res.max_drawdown,
+        };
+    }
     if res.total_return_pct <= 0.0 {
         return QualificationResult {
             symbol: res.symbol.clone(),
@@ -380,6 +391,13 @@ pub fn evaluate_promotion_gate(
     baseline: &BacktestResult,
     completed_sessions: usize,
 ) -> PromotionGate {
+    if candidate.total_trades < crate::model::MIN_BACKTEST_TRADES {
+        return PromotionGate {
+            allowed: false,
+            reason: format!("only {} trades; minimum is {}", candidate.total_trades, crate::model::MIN_BACKTEST_TRADES),
+            beats_baseline: false,
+        };
+    }
     if candidate.total_return_pct <= 0.0 {
         return PromotionGate {
             allowed: false,
