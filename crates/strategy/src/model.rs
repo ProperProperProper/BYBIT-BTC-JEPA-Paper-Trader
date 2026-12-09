@@ -130,6 +130,17 @@ impl Default for StrategyParams {
 
 impl StrategyParams {}
 
+/// Deprecated persisted chart metadata only. It is not a strategy parameter
+/// and cannot authorize or close a trade.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GridLevels {
+    pub bottom: f64,
+    pub lower_mid: f64,
+    pub upper_mid: f64,
+    pub top: f64,
+    pub levels: Vec<f64>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::{GridLevels, PendingPaperEntry, StrategyParams, StrategySignal, funding_cashflow};
@@ -142,13 +153,7 @@ mod tests {
 
     #[test]
     fn pending_long_entry_round_trips_with_next_bucket_identity() {
-        let grid = GridLevels {
-            bottom: 99.0,
-            lower_mid: 99.5,
-            upper_mid: 100.5,
-            top: 101.0,
-            levels: vec![99.0, 100.0, 101.0],
-        };
+        let grid = GridLevels { bottom: 99.0, lower_mid: 99.5, upper_mid: 100.5, top: 101.0, levels: vec![99.0, 100.0, 101.0] };
         let signal = StrategySignal {
             bar_time: 1_700_000_160,
             open: 100.0,
@@ -319,15 +324,6 @@ pub struct PendingPaperEntry {
     pub signal: StrategySignal,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct GridLevels {
-    pub bottom: f64,
-    pub lower_mid: f64,
-    pub upper_mid: f64,
-    pub top: f64,
-    pub levels: Vec<f64>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StrategySignal {
     pub bar_time: i64,
@@ -335,6 +331,7 @@ pub struct StrategySignal {
     pub high: f64,
     pub low: f64,
     pub close: f64,
+    #[serde(default)]
     pub grid: GridLevels,
     pub buy_signal: bool,
     pub close_signal: bool,
@@ -378,6 +375,7 @@ pub struct TradeStrategySnapshot {
     /// Optimized SL ceiling captured at entry for the same reason as TP.
     #[serde(default)]
     pub stop_cap_pct: f64,
+    #[serde(default)]
     pub entry_grid: GridLevels,
     #[serde(default)]
     pub exit_grid: Option<GridLevels>,
