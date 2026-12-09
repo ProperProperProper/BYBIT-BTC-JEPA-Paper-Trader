@@ -77,12 +77,12 @@ fn open_param_db(root: &Path) -> Result<rusqlite::Connection> {
         CREATE TABLE IF NOT EXISTS best_interval_evidence (
             symbol TEXT PRIMARY KEY, interval INTEGER NOT NULL, return_pct REAL NOT NULL,
             win_rate REAL NOT NULL, profit_factor REAL NOT NULL, total_trades INTEGER NOT NULL,
-            jepa_enabled INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL
+            updated_at INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS interval_evidence (
             symbol TEXT NOT NULL, interval INTEGER NOT NULL, return_pct REAL NOT NULL,
             win_rate REAL NOT NULL, profit_factor REAL NOT NULL, total_trades INTEGER NOT NULL,
-            jepa_enabled INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
             PRIMARY KEY(symbol, interval)
         );
         CREATE TABLE IF NOT EXISTS winning_strategies (
@@ -518,12 +518,19 @@ pub fn load_promoted_stats(root: &Path, _symbol: &str) -> Option<BacktestStatsRe
 pub fn save_interval_evidence(root: &Path, _symbol: &str, res: &BacktestResult) -> Result<()> {
     let conn = open_param_db(root)?;
     conn.execute(
-        "INSERT INTO interval_evidence(symbol,interval,return_pct,win_rate,profit_factor,total_trades,jepa_enabled,updated_at)
-         VALUES (?1,?2,?3,?4,?5,?6,0,unixepoch())
+        "INSERT INTO interval_evidence(symbol,interval,return_pct,win_rate,profit_factor,total_trades,updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,unixepoch())
          ON CONFLICT(symbol,interval) DO UPDATE SET return_pct=excluded.return_pct,
          win_rate=excluded.win_rate, profit_factor=excluded.profit_factor,
-         total_trades=excluded.total_trades, jepa_enabled=0, updated_at=excluded.updated_at",
-        params![tr_data::BYBIT_SYMBOL, res.interval as i64, res.total_return_pct, res.win_rate, res.profit_factor, res.total_trades as i64],
+         total_trades=excluded.total_trades, updated_at=excluded.updated_at",
+        params![
+            tr_data::BYBIT_SYMBOL,
+            res.interval as i64,
+            res.total_return_pct,
+            res.win_rate,
+            res.profit_factor,
+            res.total_trades as i64
+        ],
     )?;
     Ok(())
 }
@@ -600,13 +607,20 @@ pub fn save_backtest_stats(root: &Path, symbol: &str, res: &BacktestResult) -> R
     std::fs::write(dir.join("backtest_stats.json"), serde_json::to_string_pretty(&rec)?)?;
     let conn = open_param_db(root)?;
     conn.execute(
-        "INSERT INTO best_interval_evidence(symbol,interval,return_pct,win_rate,profit_factor,total_trades,jepa_enabled,updated_at)
-         VALUES (?1,?2,?3,?4,?5,?6,0,unixepoch())
+        "INSERT INTO best_interval_evidence(symbol,interval,return_pct,win_rate,profit_factor,total_trades,updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,unixepoch())
          ON CONFLICT(symbol) DO UPDATE SET interval=excluded.interval, return_pct=excluded.return_pct,
          win_rate=excluded.win_rate, profit_factor=excluded.profit_factor, total_trades=excluded.total_trades,
-         jepa_enabled=0, updated_at=excluded.updated_at
+         updated_at=excluded.updated_at
          WHERE excluded.return_pct >= best_interval_evidence.return_pct",
-        params![tr_data::BYBIT_SYMBOL, res.interval as i64, res.total_return_pct, res.win_rate, res.profit_factor, res.total_trades as i64],
+        params![
+            tr_data::BYBIT_SYMBOL,
+            res.interval as i64,
+            res.total_return_pct,
+            res.win_rate,
+            res.profit_factor,
+            res.total_trades as i64
+        ],
     )?;
     if let Ok(mut guard) = STATS_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock() {
         guard.insert((root.to_path_buf(), slug), (Instant::now(), Some(rec)));

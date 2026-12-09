@@ -1,32 +1,29 @@
-//! DRBT-Grid: Dynamic Range-Break Trend Strategy Engine
+//! Bybit BTCUSDT long-only strategy engine.
 //!
-//! Implements configured multi-timeframe sweeps aggregated from canonical 1m candles, rolling Donchian quartile grid quantization,
-//! asymmetric risk-managed exits with dynamic trailing stops, and Apple Silicon E-core thermal governance.
+//! Implements causal 4-minute breakout signals from persisted 1-minute Bybit
+//! candles, the shared local paper-order state machine, and restart-safe paper
+//! execution. Live order adapters remain compiled but disabled by policy.
 
 pub mod backtest;
 pub mod bot;
 pub mod exits;
 pub mod governor;
 pub mod grid;
-pub mod jepa;
 pub mod model;
 pub mod optimizer;
 pub mod runner;
 pub mod storage;
 
 pub use backtest::{
-    parse_causal_bbo_snapshots, run_backtest, run_backtest_range_with_jepa_and_ai_mask,
-    run_backtest_range_with_jepa_mask, run_backtest_windowed_with_jepa_mask, run_backtest_with_jepa_and_ai_mask,
-    run_backtest_with_jepa_mask, run_combined_backtest_range_with_intrabar,
-    run_combined_backtest_range_with_intrabar_and_bbo, run_combined_backtest_range_with_jepa_and_ai_masks,
-    stitch_walk_forward_results, trades_to_markers,
+    parse_causal_bbo_snapshots, run_backtest, run_combined_backtest_range_with_intrabar,
+    run_combined_backtest_range_with_intrabar_and_bbo, stitch_walk_forward_results, trades_to_markers,
 };
 pub use bot::{
     PaperAccountSnapshot, PaperChartState, PaperTradingBot, PortfolioCullReport, load_paper_account_snapshot,
     load_paper_chart_state, publish_remote_alert,
 };
 pub use exits::{
-    AdaptiveExitAction, AdaptiveExitInput, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
+    AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
     rounded_partial_qty,
 };
 pub use governor::{
@@ -38,7 +35,7 @@ pub use grid::{
     target_grid, utc_to_us_eastern,
 };
 pub use model::{
-    BacktestResult, DEFAULT_TESTING_BALANCE, EntryMode, ExitMode, GridLevels, MIN_BACKTEST_TRADES, MarketSessionPhase,
+    BacktestResult, DEFAULT_TESTING_BALANCE, ExitMode, GridLevels, MIN_BACKTEST_TRADES, MarketSessionPhase,
     PaperPosition, PromotionGate, SignalAlert, SignalAlertType, StrategyMarker, StrategyParams, StrategySignal,
     SymbolPaperConfig, Trade, TradeDirection, TradingSystemConfig, symbol_promoted_stats,
 };
@@ -46,8 +43,8 @@ pub use optimizer::optimizer_progress;
 pub use optimizer::{
     MAX_PROMOTION_DRAWDOWN_PCT, QualificationResult, STRATEGY_INTERVALS, active_intervals_for_ts, aggregate_bars,
     evaluate_alpha_strat_qualification, evaluate_promotion_gate, format_interval_label, generate_candidates,
-    generate_jepa_informed_candidates, generate_ranked_proposals, generate_ranked_proposals_with_dir,
-    generate_ranked_proposals_with_history, is_active_promotion_eligible, is_promotion_eligible, merge_bar_series,
+    generate_ranked_proposals, generate_ranked_proposals_with_dir, generate_ranked_proposals_with_history,
+    generate_technical_informed_candidates, is_active_promotion_eligible, is_promotion_eligible, merge_bar_series,
     normalize_strategy_interval, resolve_interval_bars, run_interval_sweep, run_interval_sweep_with_hourly,
     strategy_timeframe,
 };
@@ -121,10 +118,10 @@ mod tests {
             100.0,
             10.0,
             StrategyParams {
-                take_profit_pct: 0.05,
-                stop_loss_pct: 0.05,
-                trailing_activation_pct: 0.02,
-                trailing_stop_pct: 0.01,
+                take_profit_pct: 0.015,
+                stop_loss_pct: 0.015,
+                trailing_activation_pct: 0.015,
+                trailing_stop_pct: 0.015,
                 ..Default::default()
             },
         );
@@ -133,13 +130,15 @@ mod tests {
         assert_eq!(tracker.evaluate_intrabar_exit(101.0), None);
         assert!(!tracker.is_trailing_armed());
 
-        // Price rises to 102.5 -> trailing arms!
-        assert_eq!(tracker.evaluate_intrabar_exit(102.5), None);
+        // The first 1.5R target is reached at 101.5; the exit engine then
+        // advances to stage two after the guarded partial fill.
+        tracker.exit_stage = 1;
+        tracker.peak_price = 101.5;
         assert!(tracker.is_trailing_armed());
-        assert_eq!(tracker.peak_price, 102.5);
 
-        // Price falls 1% from 102.5 peak to 101.4 -> trailing stop triggers!
-        assert_eq!(tracker.evaluate_intrabar_exit(101.4), Some("TRAILING_STOP"));
+        // Price falls 1.6% from the 101.5 peak to 99.8 -> hard fee-covered stop
+        // takes precedence over the trailing stop.
+        assert_eq!(tracker.evaluate_intrabar_exit(99.8), Some("STOP_LOSS"));
     }
 
     #[test]

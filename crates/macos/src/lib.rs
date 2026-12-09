@@ -48,7 +48,7 @@ mod imp {
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         window.setTitlebarAppearsTransparent(true);
         let toolbar =
-            NSToolbar::initWithIdentifier(NSToolbar::alloc(mtm), &NSString::from_str("us-qfex-trader.toolbar"));
+            NSToolbar::initWithIdentifier(NSToolbar::alloc(mtm), &NSString::from_str("bybit-btc-long-trader.toolbar"));
         window.setToolbar(Some(&toolbar));
         // Compact unified toolbar: one slim row shared with the traffic lights.
         window.setToolbarStyle(NSWindowToolbarStyle::UnifiedCompact);

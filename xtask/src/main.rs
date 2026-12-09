@@ -1,4 +1,4 @@
-//! Native Rust build, bundling, and release automation for Bybit BTC Alpha Momentum Trader.
+//! Native Rust build, bundling, and release automation for Bybit BTC Long Alpha Momentum Trader.
 //!
 //! Run with:
 //!     cargo xtask <subcommand>
@@ -31,7 +31,7 @@ enum Commands {
     /// Verify that a macOS app contains the exact binary used to build it
     VerifyMacos {
         /// Path to the .app bundle
-        #[arg(long, default_value = "target/release/Bybit BTC Alpha Momentum Trader.app")]
+        #[arg(long, default_value = "target/release/Bybit BTC Long Alpha Momentum Trader.app")]
         app: PathBuf,
         /// Release binary to compare with the bundle provenance
         #[arg(long)]
@@ -173,8 +173,8 @@ fn bundle_macos(root: &Path, bin_opt: Option<PathBuf>) -> Result<()> {
     }
 
     let bin_dir = bin.parent().unwrap_or(Path::new("."));
-    let app = bin_dir.join("Bybit BTC Alpha Momentum Trader.app");
-    let bundle_id = "com.bybit.btc-alpha-momentum-trader";
+    let app = bin_dir.join("Bybit BTC Long Alpha Momentum Trader.app");
+    let bundle_id = "com.bybit.btc-long-alpha-momentum-trader";
     let version = workspace_version(root)?;
     let provenance = build_provenance(root, &bin, &version)?;
 
@@ -216,8 +216,8 @@ fn bundle_macos(root: &Path, bin_opt: Option<PathBuf>) -> Result<()> {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Bybit BTC Alpha Momentum Trader</string>
-  <key>CFBundleDisplayName</key><string>Bybit BTC Alpha Momentum Trader</string>
+  <key>CFBundleName</key><string>Bybit BTC Long Alpha Momentum Trader</string>
+  <key>CFBundleDisplayName</key><string>Bybit BTC Long Alpha Momentum Trader</string>
   <key>CFBundleIdentifier</key><string>{bundle_id}</string>
   <key>CFBundleExecutable</key><string>bybit-btc-trader</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
@@ -318,7 +318,7 @@ fn sign_bundle_hardened(root: &Path, app: &Path) -> Result<()> {
 /// Release packager for macOS.
 fn release_macos(root: &Path, out_dir: &Path, _notarize: bool) -> Result<()> {
     let version = workspace_version(root)?;
-    println!("Building release for Bybit BTC Alpha Momentum Trader v{}", version);
+    println!("Building release for Bybit BTC Long Alpha Momentum Trader v{}", version);
 
     let abs_out = if out_dir.is_absolute() { out_dir.to_path_buf() } else { root.join(out_dir) };
     fs::create_dir_all(&abs_out)?;
@@ -336,7 +336,7 @@ fn release_macos(root: &Path, out_dir: &Path, _notarize: bool) -> Result<()> {
 
     bundle_macos(root, Some(target_bin))?;
 
-    let app = abs_out.join("Bybit BTC Alpha Momentum Trader.app");
+    let app = abs_out.join("Bybit BTC Long Alpha Momentum Trader.app");
     println!("Built and bundled macOS release: {}", app.display());
     println!("Artifact ready at: {}", abs_out.display());
     Ok(())

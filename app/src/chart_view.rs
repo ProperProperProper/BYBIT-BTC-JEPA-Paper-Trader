@@ -69,7 +69,6 @@ struct DrawState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum IndicatorGroup {
-    Long,
     Other,
 }
 
@@ -187,9 +186,9 @@ pub fn active_strategy_timeframe(symbol: &str) -> Option<Timeframe> {
     if trades > 0 {
         return Some(interval_to_timeframe(interval));
     }
-    let qfex_sym = tr_data::to_qfex_symbol(&sec.ticker);
-    if let Ok(cfg) = tr_strategy::load_symbol_strategy(&root, &qfex_sym)
-        .or_else(|_| tr_strategy::load_symbol_strategy(&crate::worker::data_dir(), &qfex_sym))
+    let bybit_symbol = tr_data::normalize_bybit_symbol(&sec.ticker);
+    if let Ok(cfg) = tr_strategy::load_symbol_strategy(&root, &bybit_symbol)
+        .or_else(|_| tr_strategy::load_symbol_strategy(&crate::worker::data_dir(), &bybit_symbol))
     {
         return Some(interval_to_timeframe(cfg.interval));
     }
@@ -198,26 +197,18 @@ pub fn active_strategy_timeframe(symbol: &str) -> Option<Timeframe> {
 
 impl ChartState {
     fn indicator_visible(&self, index: usize) -> bool {
-        match self.indicator_groups.get(index).copied().unwrap_or(IndicatorGroup::Other) {
-            IndicatorGroup::Long => self.long_indicators_visible,
-            IndicatorGroup::Other => true,
-        }
+        let _ = index;
+        true
     }
 
-    fn sync_strategy_sma_indicators(&mut self, w: &Worker) {
+    fn sync_strategy_indicators(&mut self, w: &Worker) {
         let root = crate::worker::data_dir();
         let long = tr_strategy::load_latest_unified_promoted(&root, tr_data::BYBIT_SYMBOL)
             .map(|(_, long, _, _)| long)
             .or_else(|| tr_strategy::load_symbol_strategy(&root, tr_data::BYBIT_SYMBOL).ok().map(|cfg| cfg.params));
-        let Some(long) = long else { return };
-        let mut target = IndicatorSpec::new("PGRID", &[long.grid_lookback as f64]).into_iter().collect::<Vec<_>>();
-        let mut groups = vec![IndicatorGroup::Long];
-        for period in [long.fast_sma_period, long.slow_sma_period] {
-            if !target.iter().any(|spec| spec.same_kind(&IndicatorSpec::new("SMA", &[period as f64]).unwrap())) {
-                target.extend(IndicatorSpec::new("SMA", &[period as f64]));
-                groups.push(IndicatorGroup::Long);
-            }
-        }
+        let Some(_long) = long else { return };
+        let target = Vec::new();
+        let groups = Vec::new();
         self.indicator_groups = groups;
         if self.indicators != target {
             self.indicators = target;
@@ -333,7 +324,7 @@ impl ChartState {
         self.bars = Arc::new(Vec::new());
         self.gpu = None;
         self.built.clear();
-        // Research may retain real warmup candles for causal indicators and JEPA, but the
+        // Research may retain real warmup candles for causal indicators and TECHNICAL, but the
         // backtest chart must show only the scored trailing 12-hour window. Warmup remains
         // available to the optimizer and cannot create trades or affect displayed results.
         let history_limit = if self.is_backtest_chart {
@@ -770,8 +761,7 @@ impl ChartState {
 
     pub fn show(&mut self, ui: &mut Ui, rect: Rect, focused: bool, w: &Worker) -> bool {
         // Keep every strategy chart tied to the currently promoted long-only
-        // Long-side SMA periods rather than stale 5/9 defaults.
-        self.sync_strategy_sma_indicators(w);
+        self.sync_strategy_indicators(w);
         let painter = ui.painter_at(rect);
         // Sits under a tab strip inside a card: square top, rounded bottom.
         let r = theme::CARD_RADIUS.saturating_sub(1);

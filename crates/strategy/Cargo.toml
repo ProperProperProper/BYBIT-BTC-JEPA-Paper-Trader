@@ -1,6 +1,6 @@
 [package]
 name = "tr-strategy"
-description = "Quantitative DRBT-Grid strategy engine, next-bar backtester, and autonomous paper trading bot"
+description = "Bybit BTCUSDT long-only causal breakout engine, backtester, and paper trading bot"
 version = "0.1.0"
 edition = "2024"
 license.workspace = true

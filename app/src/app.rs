@@ -682,18 +682,12 @@ impl TerminalApp {
         let mut doc = None;
         if let Some(s) = &settings {
             if !s.watchlist.is_empty() {
-                // Retain only explicitly persisted symbols; successful QFEX candidate selection updates this list.
+                // Retain only the supported Bybit BTCUSDT symbol.
                 let mut filtered: Vec<String> = s
                     .watchlist
                     .iter()
                     .map(|w| tr_data::security(w).key())
-                    .filter(|k| {
-                        let u = k.to_ascii_uppercase();
-                        !u.starts_with("AU.")
-                            && !u.ends_with(" AU EQUITY")
-                            && !u.contains(".AX")
-                            && !matches!(tr_data::to_qfex_symbol(&u).as_str(), "ANT-USD" | "OMH-USD")
-                    })
+                    .filter(|k| tr_data::normalize_bybit_symbol(k) == tr_data::BYBIT_SYMBOL)
                     .collect();
                 filtered.dedup();
                 filtered.truncate(6);
@@ -852,7 +846,7 @@ impl TerminalApp {
             Command::SymbolFunction(s, Function::Strategy) => {
                 let key = tr_data::security(&s).key();
                 self.open_panel(PaneKind::Strategy(Box::new(crate::strategy_view::StrategyPaneState::new(&key))));
-                self.status = format!("{key}: DRBT-Grid · Dynamic Range-Break Trend Lab");
+                self.status = format!("{key}: Bybit BTCUSDT · Long Breakout Lab");
             }
             Command::SymbolFunction(s, Function::Trade(mut t)) => {
                 t.symbol = Some(s);
@@ -1015,7 +1009,7 @@ impl TerminalApp {
                 let sym = symbol.or_else(|| self.focused_symbol()).unwrap_or_else(|| tr_data::BYBIT_SYMBOL.into());
                 let key = tr_data::security(&sym).key();
                 self.open_panel(PaneKind::Strategy(Box::new(crate::strategy_view::StrategyPaneState::new(&key))));
-                self.status = format!("{key}: DRBT-Grid · Dynamic Range-Break Trend Lab");
+                self.status = format!("{key}: Bybit BTCUSDT · Long Breakout Lab");
             }
         }
     }

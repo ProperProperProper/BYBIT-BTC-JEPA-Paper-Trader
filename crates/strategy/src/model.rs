@@ -3,16 +3,6 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
-pub enum EntryMode {
-    #[default]
-    AnyGridCross,
-    TopBreakout,
-    UpperHalfCross,
-    LowerHalfCross,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
 pub enum ExitMode {
     #[default]
     AnyGridCrossDown,
@@ -139,8 +129,6 @@ pub struct StrategyParams {
     #[serde(default = "default_grid_intervals")]
     pub grid_intervals: usize,
     #[serde(default)]
-    pub entry_mode: EntryMode,
-    #[serde(default)]
     pub exit_mode: ExitMode,
     #[serde(default = "default_stop_loss")]
     pub stop_loss_pct: f64,
@@ -166,7 +154,6 @@ impl Default for StrategyParams {
             direction: TradeDirection::Long,
             grid_lookback: default_grid_lookback(),
             grid_intervals: default_grid_intervals(),
-            entry_mode: EntryMode::AnyGridCross,
             exit_mode: ExitMode::AnyGridCrossDown,
             stop_loss_pct: 0.02,
             take_profit_pct: 0.03,
@@ -218,7 +205,7 @@ mod tests {
             long_signal: true,
             reverse_signal: false,
             exit_signal: false,
-            entry_mode: "AnyGridCross".to_string(),
+            entry_strategy: "OriginalBreakout".to_string(),
             exit_mode: "AnyGridCrossDown".to_string(),
         };
         let pending = PendingPaperEntry {
@@ -320,6 +307,49 @@ pub struct PaperPosition {
     pub funding_pnl: f64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum PaperOrderKind {
+    StopMarket,
+    Tp1Limit,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum PaperOrderStatus {
+    Open,
+    Filled,
+    Amended,
+    Cancelled,
+}
+
+/// Local paper equivalent of a Bybit reduce-only protective order. These are
+/// persisted deliberately: paper mode must survive restart like the exchange
+/// order state it emulates, while never submitting a live order.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PaperOrder {
+    pub order_id: String,
+    pub symbol: String,
+    pub kind: PaperOrderKind,
+    pub qty: f64,
+    pub remaining_qty: f64,
+    pub trigger_or_limit_price: f64,
+    pub post_only: bool,
+    pub reduce_only: bool,
+    pub status: PaperOrderStatus,
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PaperOrderEvent {
+    pub event_id: String,
+    pub order_id: String,
+    pub event: String,
+    pub ts: i64,
+    pub qty: f64,
+    pub price: f64,
+}
+
 /// A completed-candle entry signal waiting for the first quote in the next
 /// aggregate bucket. Persisting the complete signal makes restart behavior
 /// deterministic and prevents a historical signal from being re-derived at a
@@ -356,7 +386,7 @@ pub struct StrategySignal {
     #[serde(default)]
     pub reverse_signal: bool,
     pub exit_signal: bool,
-    pub entry_mode: String,
+    pub entry_strategy: String,
     pub exit_mode: String,
 }
 
@@ -397,10 +427,8 @@ pub struct TradeStrategySnapshot {
     pub exit_grid: Option<GridLevels>,
 }
 
-/// Minimum completed trade sample required before a backtest can be promoted
-/// or persisted as a profitable seed.
-/// Retained for API compatibility only. Rolling crypto backtests never gate,
-/// erase, or hide a result based on campaign count.
+/// Historical compatibility constant. Rolling crypto backtests do not gate,
+/// erase, or hide results based on campaign count.
 pub const MIN_BACKTEST_TRADES: usize = 0;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

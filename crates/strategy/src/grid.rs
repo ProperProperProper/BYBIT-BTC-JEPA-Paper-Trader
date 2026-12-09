@@ -1,22 +1,48 @@
-use crate::model::{
-    EntryMode, ExitMode, GridLevels, MarketSessionPhase, StrategyParams, StrategySignal, TradeDirection,
-};
+use crate::model::{ExitMode, GridLevels, MarketSessionPhase, StrategyParams, StrategySignal, TradeDirection};
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, Utc};
 use tr_core::Bar;
 
-/// Active TP is taken at this fraction of the distance to the adaptive grid
-/// ceiling. The ceiling remains visible as the red grid boundary.
-pub const ACTIVE_TP_FRACTION: f64 = 0.70;
+/// Production exit blueprint constants. These are underlying-price distances;
+/// leverage changes margin PnL, never the trigger prices.
+pub const EXIT_ATR_PERIOD: usize = 14;
+pub const EXIT_STOP_ATR: f64 = 1.5;
+pub const EXIT_TARGET_ATR: f64 = 1.5;
 
 /// Minimum underlying move required for a long TP to remain net-positive after
 /// one taker fee on entry, one taker fee on exit, and modeled slippage on both
 /// marketable fills. The small buffer avoids classifying a fee tie as profit.
 pub fn minimum_profitable_tp_pct() -> f64 {
-    (2.0 * tr_data::TAKER_FEE_RATE + 2.0 * (tr_data::BACKTEST_SLIPPAGE_BPS / 10_000.0) + 0.0001).max(0.0)
+    (2.0 * tr_data::TAKER_FEE_RATE + 0.0004).max(0.0)
 }
 
 pub fn profitable_active_tp_pct(grid_ceiling_pct: f64) -> f64 {
-    (grid_ceiling_pct * ACTIVE_TP_FRACTION).max(minimum_profitable_tp_pct())
+    grid_ceiling_pct.max(minimum_profitable_tp_pct())
+}
+
+/// Causal ATR14 from completed bars only. The last bar in `bars` is already
+/// closed when this function is called by paper and replay.
+pub fn completed_atr14(bars: &[Bar]) -> Option<f64> {
+    if bars.len() < EXIT_ATR_PERIOD + 1 {
+        return None;
+    }
+    let start = bars.len() - EXIT_ATR_PERIOD;
+    let mut total = 0.0;
+    for i in start..bars.len() {
+        let previous_close = bars[i - 1].close;
+        total += (bars[i].high - bars[i].low)
+            .max((bars[i].high - previous_close).abs())
+            .max((bars[i].low - previous_close).abs());
+    }
+    let atr = total / EXIT_ATR_PERIOD as f64;
+    atr.is_finite().then_some(atr).filter(|v| *v > 0.0)
+}
+
+pub fn atr_exit_distances(entry_price: f64, bars: &[Bar]) -> Option<(f64, f64)> {
+    let atr = completed_atr14(bars)?;
+    if entry_price <= 0.0 {
+        return None;
+    }
+    Some((EXIT_STOP_ATR * atr / entry_price, EXIT_TARGET_ATR * atr / entry_price))
 }
 
 /// Derives a causal profit target and grid density from completed market bars.
@@ -29,6 +55,9 @@ pub fn market_adaptive_target(
     base_target: f64,
     base_intervals: usize,
 ) -> (f64, usize) {
+    if let Some((_, target)) = atr_exit_distances(bars.last().map(|b| b.close).unwrap_or(0.0), bars) {
+        return (profitable_active_tp_pct(target), base_intervals.clamp(2, 20));
+    }
     if bars.len() < 8 {
         return (base_target, base_intervals.clamp(2, 20));
     }
@@ -60,6 +89,9 @@ pub fn market_adaptive_target(
 /// from keeping a losing position open through a regime change. Profit
 /// protection is handled separately by RiskTracker's ratcheting trail.
 pub fn market_adaptive_stop(_direction: TradeDirection, bars: &[Bar], base_stop: f64) -> f64 {
+    if let Some((stop, _)) = atr_exit_distances(bars.last().map(|b| b.close).unwrap_or(0.0), bars) {
+        return stop.max(0.0001);
+    }
     if bars.len() < 8 || base_stop <= 0.0 {
         return base_stop;
     }
@@ -94,6 +126,69 @@ pub fn target_grid(entry: f64, target: f64, intervals: usize) -> GridLevels {
         top: entry.max(target),
         levels,
     }
+}
+
+/// The original BTC trend entry: a causal Donchian breakout with volatility,
+/// efficiency, EMA direction, VWAP displacement and volume confirmation.
+/// This deliberately does not inspect grid levels or moving-average crosses.
+fn original_long_breakout(candles: &[Bar], i: usize, lookback: usize) -> bool {
+    const ATR_N: usize = 14;
+    const ATR_REGIME_N: usize = 50;
+    const EFFICIENCY_N: usize = 20;
+    const EMA_N: usize = 100;
+    const VWAP_N: usize = 96;
+    const BAND_N: usize = 14;
+    const VWAP_K: f64 = 1.0;
+    const VOLUME_MULTIPLIER: f64 = 1.5;
+    if i < lookback.max(ATR_REGIME_N + ATR_N + EFFICIENCY_N + EMA_N + 4 + VWAP_N + BAND_N) {
+        return false;
+    }
+    let close = candles[i].close;
+    let prior = &candles[..i];
+    let highest = prior[i.saturating_sub(lookback)..].iter().map(|b| b.high).fold(f64::NEG_INFINITY, f64::max);
+    let tr = |j: usize| {
+        let prev_close = if j == 0 { candles[j].close } else { candles[j - 1].close };
+        (candles[j].high - candles[j].low)
+            .max((candles[j].high - prev_close).abs())
+            .max((candles[j].low - prev_close).abs())
+    };
+    let atr_at = |end: usize| -> f64 {
+        let start = end + 1 - ATR_N;
+        (start..=end).map(tr).sum::<f64>() / ATR_N as f64
+    };
+    let atr = atr_at(i);
+    let atr_mean = (i.saturating_sub(ATR_REGIME_N)..i).map(atr_at).sum::<f64>() / ATR_REGIME_N as f64;
+    let path = (i - EFFICIENCY_N + 1..=i).map(|j| (candles[j].close - candles[j - 1].close).abs()).sum::<f64>();
+    let efficiency = (close - candles[i - EFFICIENCY_N].close).abs() / path.max(1e-12);
+    let ema = |end: usize| -> f64 {
+        let alpha = 2.0 / (EMA_N as f64 + 1.0);
+        let mut value = candles[0].close;
+        for b in &candles[1..end] {
+            value = alpha * b.close + (1.0 - alpha) * value;
+        }
+        value
+    };
+    let ema_now = ema(i + 1);
+    let ema_prior = ema(i.saturating_sub(3));
+    let vwap_start = i + 1 - VWAP_N;
+    let volume_sum: f64 = candles[vwap_start..=i].iter().map(|b| b.volume).sum();
+    let vwap = if volume_sum > 0.0 {
+        candles[vwap_start..=i].iter().map(|b| b.hlc3() * b.volume).sum::<f64>() / volume_sum
+    } else {
+        candles[i].hlc3()
+    };
+    let deviations: Vec<f64> = candles[i + 1 - BAND_N..=i].iter().map(|b| (b.close - vwap).abs()).collect();
+    let band = deviations.iter().sum::<f64>() / BAND_N as f64;
+    let avg_volume = candles[i - 20..i].iter().map(|b| b.volume).sum::<f64>() / 20.0;
+    let fee_hurdle = close * (2.0 * tr_data::TAKER_FEE_RATE + 0.0004);
+    let projected_target = 1.5 * atr;
+    atr > atr_mean
+        && efficiency > 0.30
+        && close > highest
+        && ema_now > ema_prior
+        && close > vwap * (1.0_f64 + 0.001_f64).max(1.0_f64 + VWAP_K * band / close)
+        && candles[i].volume >= VOLUME_MULTIPLIER * avg_volume
+        && projected_target >= fee_hurdle
 }
 
 /// Calculates rolling causal price grid levels from prior completed high and low bars.
@@ -158,17 +253,11 @@ pub fn evaluate_quote_crosses(
     grid: &GridLevels,
     params: &StrategyParams,
 ) -> (bool, bool) {
-    // QFEX-compatible grid entry preview. The candle-close engine applies
+    // Bybit-compatible grid entry preview. The candle-close engine applies
     // the same crossing rule plus candle direction and volume confirmation.
-    let entry = match params.entry_mode {
-        EntryMode::AnyGridCross => grid.levels.iter().any(|level| previous_close <= *level && current_price > *level),
-        EntryMode::TopBreakout => previous_close <= grid.top && current_price > grid.top,
-        EntryMode::UpperHalfCross => previous_close <= grid.upper_mid && current_price > grid.upper_mid,
-        EntryMode::LowerHalfCross => {
-            (previous_close <= grid.lower_mid && current_price > grid.lower_mid)
-                || (previous_close <= grid.bottom && current_price > grid.bottom)
-        }
-    };
+    // Grid crossings are exit/target geometry only. Entries are generated by
+    // the completed-candle original BTC breakout path in evaluate_signals.
+    let entry = false;
     let exit = match params.exit_mode {
         ExitMode::AnyGridCrossDown => {
             grid.levels.iter().any(|level| previous_close >= *level && current_price < *level)
@@ -181,28 +270,6 @@ pub fn evaluate_quote_crosses(
         }
     };
     (entry, exit)
-}
-
-/// Returns true only when the fast SMA crosses down through the slow SMA on
-/// the just-completed candle. The calculation is causal: it uses the prior
-/// candle's SMA relationship and the current completed candle only.
-pub fn sma_cross_down(candles: &[Bar], fast_period: usize, slow_period: usize) -> bool {
-    if fast_period < 2 || slow_period < 2 || fast_period >= slow_period {
-        return false;
-    }
-    let required = slow_period + 1;
-    if candles.len() < required {
-        return false;
-    }
-    let sma = |end: usize, period: usize| -> f64 {
-        candles[end - period..end].iter().map(|bar| bar.close).sum::<f64>() / period as f64
-    };
-    let end = candles.len();
-    let previous_fast = sma(end - 1, fast_period);
-    let previous_slow = sma(end - 1, slow_period);
-    let current_fast = sma(end, fast_period);
-    let current_slow = sma(end, slow_period);
-    previous_fast >= previous_slow && current_fast < current_slow
 }
 
 /// Translates any UTC timestamp to US Eastern Time (ET), accurately switching between
@@ -268,68 +335,15 @@ pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<Strateg
         };
 
         let cur_bar = &candles[i];
-        let prev_bar = &candles[i - 1];
 
-        let cur_close = cur_bar.close;
-        let cur_open = cur_bar.open;
-        let prev_open = prev_bar.open;
+        // Entries are the original BTC breakout method only. Grid crossings
+        // are exit geometry and must never authorize an entry.
+        let long_entry_trigger = original_long_breakout(candles, i, lookback);
 
-        // Check crossings across grid levels
-        let mut open_cross_up = false;
-        let mut open_cross_down = false;
-
-        for &level in &grid.levels {
-            if cur_open > level && prev_open <= level {
-                open_cross_up = true;
-            }
-            if cur_open < level && prev_open >= level {
-                open_cross_down = true;
-            }
-        }
-
-        let top_breakout = cur_open > grid.top && prev_open <= grid.top;
-        let top_breakdown = cur_open < grid.top && prev_open >= grid.top;
-        let bottom_breakdown = cur_open < grid.bottom && prev_open >= grid.bottom;
-
-        let upper_half_cross = top_breakout || (cur_open > grid.upper_mid && prev_open <= grid.upper_mid);
-        let lower_half_cross = (cur_open > grid.lower_mid && prev_open <= grid.lower_mid)
-            || (cur_open > grid.bottom && prev_open <= grid.bottom);
-        let lower_half_breakdown = (cur_open < grid.lower_mid && prev_open >= grid.lower_mid) || bottom_breakdown;
-        let long_entry_trigger = match params.entry_mode {
-            EntryMode::AnyGridCross => open_cross_up,
-            EntryMode::TopBreakout => top_breakout,
-            EntryMode::UpperHalfCross => upper_half_cross,
-            EntryMode::LowerHalfCross => lower_half_cross,
-        };
-
-        let close_trigger = match params.exit_mode {
-            ExitMode::AnyGridCrossDown => open_cross_down,
-            ExitMode::TopBreakdown => top_breakdown,
-            ExitMode::BottomBreakdown => bottom_breakdown,
-            ExitMode::LowerHalfBreakdown => lower_half_breakdown,
-        };
-
-        // QFEX entry parity: bullish/bearish candle confirmation plus relative volume.
-        let vol_start = i.saturating_sub(lookback);
-        let vol_slice = &candles[vol_start..i];
-        let avg_vol = if vol_slice.is_empty() {
-            0.0
-        } else {
-            vol_slice.iter().map(|b| b.volume.max(0.0)).sum::<f64>() / vol_slice.len() as f64
-        };
-        let min_vol_ratio =
-            if params.min_rel_volume.is_finite() { params.min_rel_volume.clamp(0.15, 3.0) } else { 0.25 };
-        let has_volume = cur_bar.volume > 0.0 && (avg_vol <= 0.0 || cur_bar.volume >= min_vol_ratio * avg_vol);
-        let bullish = cur_close > cur_open && cur_bar.high > cur_bar.low;
-        let buy_signal = long_entry_trigger && bullish && has_volume;
-        // The strategy model is long-only. Downward crossings are exits, never
-        // short entries, and the long SMA cross-down is the only SMA exit.
-        let grid_close_signal = close_trigger;
-        // SMA crosses are additional directional exits. They are evaluated
-        // on the same completed-candle signal path as grid exits, so paper and
-        // backtest receive identical causal decisions.
-        let sma_close_signal = sma_cross_down(&candles[..=i], params.fast_sma_period, params.slow_sma_period);
-        let close_signal = grid_close_signal || sma_close_signal;
+        let buy_signal = long_entry_trigger;
+        // Exit signals are not generated by the entry evaluator. The canonical
+        // exit state machine owns STOP_MARKET, TP1, breakeven, and trailing.
+        let close_signal = false;
         let entry_signal = buy_signal;
 
         signals.push(StrategySignal {
@@ -344,7 +358,7 @@ pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<Strateg
             long_signal: entry_signal,
             reverse_signal: false,
             exit_signal: close_signal,
-            entry_mode: format!("{:?}", params.entry_mode),
+            entry_strategy: "OriginalBreakout".to_string(),
             exit_mode: format!("{:?}", params.exit_mode),
         });
     }
@@ -361,14 +375,13 @@ pub fn strategy_signal_latest(candles: &[Bar], params: &StrategyParams) -> anyho
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{EntryMode, ExitMode};
+    use crate::model::ExitMode;
 
     #[test]
     fn zero_and_low_volume_or_flat_candles_do_not_trigger_buys() {
         let params = StrategyParams {
             grid_lookback: 5,
             grid_intervals: 4,
-            entry_mode: EntryMode::AnyGridCross,
             exit_mode: ExitMode::AnyGridCrossDown,
             ..StrategyParams::default()
         };
@@ -388,38 +401,6 @@ mod tests {
         let signals = evaluate_signals(&bars, &params);
         assert!(signals.iter().find(|s| s.bar_time == 600).is_none_or(|s| !s.long_signal));
         assert!(signals.iter().find(|s| s.bar_time == 720).is_none_or(|s| !s.long_signal));
-    }
-
-    fn sma_test_bars(closes: &[f64]) -> Vec<Bar> {
-        closes
-            .iter()
-            .enumerate()
-            .map(|(i, close)| Bar { ts: i as i64, open: 100.0, high: 101.0, low: 99.0, close: *close, volume: 1_000.0 })
-            .collect()
-    }
-
-    #[test]
-    fn detects_causal_fast_sma_cross_down() {
-        let bars = sma_test_bars(&[100.0, 100.0, 100.0, 100.0, 100.0, 90.0]);
-        assert!(sma_cross_down(&bars, 2, 5));
-        assert!(!sma_cross_down(&bars[..bars.len() - 1], 2, 5));
-        assert!(!sma_cross_down(&bars, 5, 2));
-    }
-
-    #[test]
-    fn long_sma_cross_down_is_the_only_sma_exit() {
-        let bars = sma_test_bars(&[100.0, 100.0, 100.0, 100.0, 100.0, 90.0]);
-        let long = StrategyParams {
-            direction: TradeDirection::Long,
-            grid_lookback: 2,
-            fast_sma_period: 2,
-            slow_sma_period: 5,
-            ..StrategyParams::default()
-        };
-        assert!(evaluate_signals(&bars, &long).last().is_some_and(|signal| signal.exit_signal));
-
-        let rising = sma_test_bars(&[100.0, 100.0, 100.0, 100.0, 90.0, 120.0]);
-        assert!(!sma_cross_down(&rising, long.fast_sma_period, long.slow_sma_period));
     }
 
     #[test]
@@ -452,13 +433,13 @@ mod tests {
     }
 
     #[test]
-    fn active_target_and_exit_grid_apply_seventy_percent_once() {
+    fn active_target_and_exit_grid_use_full_atr_target() {
         let ceiling = 0.03;
         let active_target = profitable_active_tp_pct(ceiling);
-        assert!((active_target - 0.021).abs() < 1e-12);
+        assert!((active_target - 0.03).abs() < 1e-12);
 
         let grid = target_grid(100.0, 100.0 * (1.0 + active_target), 4);
-        assert!((grid.top - 102.1).abs() < 1e-12);
+        assert!((grid.top - 103.0).abs() < 1e-12);
         assert!((grid.levels.last().copied().unwrap_or_default() - grid.top).abs() < 1e-12);
     }
 }

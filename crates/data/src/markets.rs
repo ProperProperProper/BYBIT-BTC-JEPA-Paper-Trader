@@ -175,6 +175,6 @@ mod tests {
     fn runtime_is_portable_and_absolute() {
         let path = project_runtime_dir();
         assert!(path.is_absolute());
-        assert!(path.to_string_lossy().contains("Bybit BTC Alpha Momentum Trader") || path.ends_with(".runtime"));
+        assert!(path.to_string_lossy().contains("Bybit BTC Long Alpha Momentum Trader") || path.ends_with(".runtime"));
     }
 }

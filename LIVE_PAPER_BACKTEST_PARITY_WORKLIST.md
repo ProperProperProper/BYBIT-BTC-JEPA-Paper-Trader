@@ -16,8 +16,9 @@ profitability claim or a live-trading approval.
   aggregate is excluded.
 - Entry: a completed-candle long signal is persisted and can fill only in the
   next 4-minute bucket using the first valid Bybit ask.
-- Management: one position maximum. TP, stop, profit-lock, trailing, adaptive
-  grid, SMA, and JEPA protective exits may close or partially reduce the long.
+- Management: one position maximum. ATR14 stop/target, one guarded 50% scale-out,
+  fee-covered breakeven, completed-close trailing, and binary invalidation are
+  the only exit decisions.
 - Restart: paper state, pending entry, position snapshot, fills, and last acted
   candle are persisted in SQLite.
 
@@ -33,9 +34,8 @@ profitability claim or a live-trading approval.
    position state are persisted.
 6. Persisted BBO uses ask for long buys and bid for long sells; unavailable real
    data fails closed instead of becoming synthetic BTC data.
-7. TP, stop, and exit-grid values are recalculated from the latest completed
-   candles for an open paper position and the chart reads the persisted active
-   exit grid.
+7. ATR14 stop/target values are calculated once from completed candles at entry
+   and persisted with the position; they never drift during management.
 8. Candidate generation and promotion are long-only and interval-locked to 4m.
 9. The app enforces canonical `BTCUSDT`/`PAPER`/`4m`/long-only config when an
    older runtime file is loaded.

@@ -3,8 +3,8 @@
 use chrono::Timelike;
 use egui::{Color32, RichText, Stroke, Ui};
 use tr_strategy::{
-    BacktestResult, EntryMode, ExitMode, PaperTradingBot, PromotionGate, StrategyParams, SymbolPaperConfig,
-    format_interval_label, generate_ranked_proposals_with_history, normalize_strategy_interval, resolve_interval_bars,
+    BacktestResult, ExitMode, PaperTradingBot, PromotionGate, StrategyParams, SymbolPaperConfig, format_interval_label,
+    generate_ranked_proposals_with_history, normalize_strategy_interval, resolve_interval_bars,
     run_combined_backtest_range_with_intrabar,
 };
 
@@ -22,7 +22,7 @@ pub struct StrategyPaneState {
     pub active_params: StrategyParams,
     pub active_interval: usize,
     pub sweep_results: Vec<BacktestResult>,
-    pub jepa_proposals: Vec<StrategyParams>,
+    pub technical_proposals: Vec<StrategyParams>,
     pub promotion_status: Option<PromotionGate>,
     pub available_symbols: Vec<String>,
     pub cull_report: Option<tr_strategy::PortfolioCullReport>,
@@ -75,7 +75,7 @@ impl StrategyPaneState {
             active_params,
             active_interval,
             sweep_results: Vec::new(),
-            jepa_proposals: Vec::new(),
+            technical_proposals: Vec::new(),
             promotion_status: None,
             available_symbols,
             cull_report: None,
@@ -155,7 +155,7 @@ fn run_unified_ui_backtest(symbol: &str, bars_1m: &[tr_core::Bar]) -> BacktestRe
         .or_else(|| tr_strategy::load_symbol_strategy(&root, symbol).ok().map(|cfg| cfg.params))
         .unwrap_or_default();
     let (candles, scored_start_ts) = ui_rolling_backtest_window(bars_1m);
-    let long_jepa = tr_strategy::jepa::evaluate_jepa_causal_mask_for_direction(&candles, false);
+    let long_technical = vec![true; candles.len()];
     let allow = vec![true; candles.len()];
     run_combined_backtest_range_with_intrabar(
         symbol,
@@ -168,8 +168,8 @@ fn run_unified_ui_backtest(symbol: &str, bars_1m: &[tr_core::Bar]) -> BacktestRe
         0.95,
         2.0,
         0.0,
-        &long_jepa,
-        &long_jepa,
+        &long_technical,
+        &long_technical,
         &allow,
         &allow,
         Some(scored_start_ts),
@@ -181,7 +181,7 @@ fn run_unified_ui_backtest(symbol: &str, bars_1m: &[tr_core::Bar]) -> BacktestRe
 /// Build the exact history shape used by paper/optimizer replay:
 /// real one-minute warmup immediately preceding the latest completed 12-hour
 /// scored window, with the still-forming 4m bucket excluded.  The warmup is
-/// passed to the strategy so indicators/JEPA have context, but `score_start`
+/// passed to the strategy so indicators/TECHNICAL have context, but `score_start`
 /// prevents any older signal from becoming a reported trade.
 fn ui_rolling_backtest_window(bars_1m: &[tr_core::Bar]) -> (Vec<tr_core::Bar>, i64) {
     let completed = resolve_interval_bars(bars_1m, None, ACTIVE_INTERVAL);
@@ -472,17 +472,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                     ui.add(egui::DragValue::new(&mut state.active_params.grid_intervals).range(2..=20));
                     ui.label("intervals");
                 });
-                ui.horizontal(|ui| {
-                    ui.label("Entry Mode:");
-                    egui::ComboBox::from_id_salt("entry_mode_cb")
-                        .selected_text(format!("{:?}", state.active_params.entry_mode))
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut state.active_params.entry_mode, EntryMode::AnyGridCross, "AnyGridCross");
-                            ui.selectable_value(&mut state.active_params.entry_mode, EntryMode::TopBreakout, "TopBreakout");
-                            ui.selectable_value(&mut state.active_params.entry_mode, EntryMode::UpperHalfCross, "UpperHalfCross");
-                            ui.selectable_value(&mut state.active_params.entry_mode, EntryMode::LowerHalfCross, "LowerHalfCross");
-                        });
-                });
+                ui.label("Entry: OriginalBreakout (Donchian + ATR + efficiency + EMA + VWAP + volume)");
                 ui.horizontal(|ui| {
                     ui.label("Exit Mode:");
                     egui::ComboBox::from_id_salt("exit_mode_cb")
@@ -603,10 +593,10 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                     8,
                     Some(&dir),
                 );
-                state.jepa_proposals = candidates;
+                state.technical_proposals = candidates;
                 state.status_message = format!(
                     "Generated {} backtest-ranked parameter sets ({})",
-                    state.jepa_proposals.len(),
+                    state.technical_proposals.len(),
                     format_interval_label(state.active_interval)
                 );
             }
@@ -712,14 +702,14 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
         }
 
         // Parameter proposals section
-        if !state.jepa_proposals.is_empty() {
+        if !state.technical_proposals.is_empty() {
             ui.add_space(dp(8.0));
             ui.label(RichText::new("PROPOSED CANDIDATE PARAMETERS:").font(ui_font(11.0)).color(up()));
-            for (i, p) in state.jepa_proposals.iter().enumerate() {
+            for (i, p) in state.technical_proposals.iter().enumerate() {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!(
                         "Proposal #{}: Lookback={}, Levels={}, Entry={:?}, Exit={:?}, TP={:.2}%, TrailArm={:.1}%",
-                        i + 1, p.grid_lookback, p.grid_intervals, p.entry_mode, p.exit_mode, p.take_profit_pct * 100.0, p.trailing_activation_pct * 100.0
+                        i + 1, p.grid_lookback, p.grid_intervals, "OriginalBreakout", p.exit_mode, p.take_profit_pct * 100.0, p.trailing_activation_pct * 100.0
                     )).font(mono(10.5)));
                     if ui.button("Adopt").clicked() {
                         state.active_params = p.clone();
@@ -766,16 +756,12 @@ fn metric_card(ui: &mut Ui, label: &str, value: &str, val_color: Color32) {
 
 fn load_real_history_tf(symbol: &str, tf: tr_core::Timeframe, count: usize) -> Vec<tr_core::Bar> {
     let p = crate::worker::data_dir().join("bars.sqlite3");
-    let qfex_sym = tr_data::to_qfex_symbol(symbol);
-    let us_ticker = tr_data::from_qfex_symbol(symbol);
-    if let Ok(c) = tr_data::cache::BarCache::open(&p) {
-        for key in [&qfex_sym, symbol, &us_ticker] {
-            if let Ok(bars) = c.load(key, tf, count)
-                && !bars.is_empty()
-            {
-                return bars;
-            }
-        }
+    let bybit_symbol = tr_data::normalize_bybit_symbol(symbol);
+    if let Ok(c) = tr_data::cache::BarCache::open(&p)
+        && let Ok(bars) = c.load(&bybit_symbol, tf, count)
+        && !bars.is_empty()
+    {
+        return bars;
     }
     Vec::new()
 }

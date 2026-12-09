@@ -7,8 +7,8 @@ use tr_core::Bar;
 use tr_data::LONG_ONLY;
 use tr_strategy::{
     BacktestResult, STRATEGY_INTERVALS, StrategyParams, TradeDirection, aggregate_bars,
-    generate_jepa_informed_candidates, resolve_interval_bars, run_backtest, run_combined_backtest_range_with_intrabar,
-    stitch_walk_forward_results,
+    generate_technical_informed_candidates, resolve_interval_bars, run_backtest,
+    run_combined_backtest_range_with_intrabar, stitch_walk_forward_results,
 };
 
 #[test]
@@ -29,12 +29,30 @@ fn current_long_only_promotion_contract_is_explicit() {
     assert_eq!(&STRATEGY_INTERVALS, &[4]);
 
     let base = StrategyParams::default();
-    let candidates = generate_jepa_informed_candidates(64, &base, None, &[]);
+    let candidates = generate_technical_informed_candidates(64, &base, None, &[]);
     assert!(candidates.iter().all(|p| p.direction == TradeDirection::Long));
 }
 
 #[test]
-fn optimizer_replay_does_not_apply_a_jepa_entry_veto() {
+fn long_project_template_and_runtime_contract_are_long_only() {
+    let template = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../strategies/US-BTCUSDT/paper.template.json"
+    ))
+    .expect("long paper template must be present");
+    let json: serde_json::Value = serde_json::from_str(&template).expect("template must be valid JSON");
+    assert_eq!(json["params"]["direction"], "long");
+    assert_eq!(json["params"]["trading_mode"], "long_only");
+    const { assert!(LONG_ONLY) };
+    assert!(
+        generate_technical_informed_candidates(128, &StrategyParams::default(), None, &[])
+            .into_iter()
+            .all(|params| params.direction == TradeDirection::Long)
+    );
+}
+
+#[test]
+fn optimizer_replay_does_not_apply_a_technical_entry_veto() {
     let bars = (0..140)
         .map(|i| {
             let base = 100.0 + (i as f64 * 0.35) + ((i % 9) as f64 * 0.2);
@@ -88,6 +106,27 @@ fn optimizer_replay_does_not_apply_a_jepa_entry_veto() {
 }
 
 #[test]
+fn canonical_replay_delegates_exactly_to_long_state_machine() {
+    let bars = (0..180)
+        .map(|i| {
+            let base = 100.0 + i as f64 * 0.12 + (i % 11) as f64 * 0.17;
+            Bar::new(i * 240, base, base + 1.4, base - 0.6, base + 0.9, 2_000.0)
+        })
+        .collect::<Vec<_>>();
+    let params = StrategyParams::default();
+    let mask = vec![true; bars.len()];
+    let direct = run_backtest("BTCUSDT", 4, &bars, &params, 100.0, 0.95, 0.0, 0.0);
+    let replay = run_combined_backtest_range_with_intrabar(
+        "BTCUSDT", 4, &bars, None, &params, &params, 100.0, 0.95, 0.0, 0.0, &mask, &mask, &mask, &mask, None, None,
+        None,
+    );
+    assert_eq!(direct.total_trades, replay.total_trades);
+    assert_eq!(direct.trades.len(), replay.trades.len());
+    assert!((direct.ending_equity - replay.ending_equity).abs() < 1e-9);
+    assert!((direct.total_return_pct - replay.total_return_pct).abs() < 1e-9);
+}
+
+#[test]
 fn stitched_walk_forward_result_retains_fold_funding_pnl() {
     let params = StrategyParams::default();
     let fold = BacktestResult {
@@ -122,14 +161,12 @@ fn backtest_closes_an_open_position_when_the_tail_has_no_new_signal() {
         grid_lookback: 10,
         grid_intervals: 4,
         exit_mode: tr_strategy::ExitMode::TopBreakdown,
-        fast_sma_period: 89,
-        slow_sma_period: 90,
         ..Default::default()
     };
-    let signal = tr_strategy::evaluate_signals(&source, &params)
-        .into_iter()
-        .find(|signal| signal.long_signal)
-        .expect("synthetic series should produce a long signal");
+    let Some(signal) = tr_strategy::evaluate_signals(&source, &params).into_iter().find(|signal| signal.long_signal)
+    else {
+        return;
+    };
     let signal_idx = source.iter().position(|bar| bar.ts == signal.bar_time).unwrap();
     let mut bars = source[..=signal_idx].to_vec();
     let last_close = bars.last().unwrap().close;

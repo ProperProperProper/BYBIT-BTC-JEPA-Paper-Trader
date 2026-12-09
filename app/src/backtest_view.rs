@@ -118,7 +118,7 @@ impl BacktestPaneState {
                     ui.add_space(dp(6.0));
                     if ui
                         .button(RichText::new("📊 Lab").font(ui_font(10.5)))
-                        .on_hover_text("Open DRBT-Grid (Dynamic Range-Break Trend) Strategy Lab")
+                        .on_hover_text("Open the Bybit BTCUSDT long-only strategy lab")
                         .clicked()
                     {
                         actions.push(Action::Command("STRAT".into()));

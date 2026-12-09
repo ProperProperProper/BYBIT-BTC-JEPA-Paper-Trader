@@ -1,8 +1,5 @@
 use crate::backtest::{run_combined_backtest_range_with_intrabar, stitch_walk_forward_results};
-use crate::jepa::JepaForecast;
-use crate::model::{
-    BacktestResult, DEFAULT_TESTING_BALANCE, EntryMode, ExitMode, PromotionGate, StrategyParams, TradeDirection,
-};
+use crate::model::{BacktestResult, DEFAULT_TESTING_BALANCE, ExitMode, PromotionGate, StrategyParams, TradeDirection};
 use rand::Rng;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -201,7 +198,7 @@ pub fn run_interval_sweep_with_hourly(
                     if eval_bars.len() < 120 {
                         continue;
                     }
-                    // JEPA can bias candidate generation, but it is not an
+                    // TECHNICAL can bias candidate generation, but it is not an
                     // entry veto. Replay must use the core paper signal.
                     let entry_mask = vec![true; eval_bars.len()];
                     let res = run_combined_backtest_range_with_intrabar(
@@ -245,21 +242,11 @@ pub fn run_interval_sweep_with_hourly(
     sorted
 }
 
-/// Samples a percentage on a 0.2% (`0.002`) step grid within `[min_pct, max_pct]` inclusive.
-fn sample_pct_step(rng: &mut impl Rng, min_pct: f64, max_pct: f64) -> f64 {
-    let lo = (min_pct / 0.002).round().max(1.0) as usize;
-    let hi = ((max_pct / 0.002).round() as usize).max(lo);
-    (rng.random_range(lo..=hi) as f64 * 0.002 * 10_000.0).round() / 10_000.0
-}
-
 /// Generates randomized candidate parameter sets spanning full strategy bounds.
 pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyParams> {
     let mut rng = rand::rng();
     let mut candidates = Vec::with_capacity(count);
     let mut seen = HashSet::with_capacity(count);
-
-    let entry_modes =
-        [EntryMode::AnyGridCross, EntryMode::TopBreakout, EntryMode::UpperHalfCross, EntryMode::LowerHalfCross];
 
     let exit_modes =
         [ExitMode::AnyGridCrossDown, ExitMode::TopBreakdown, ExitMode::BottomBreakdown, ExitMode::LowerHalfBreakdown];
@@ -272,16 +259,20 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
             rng.random_range(GRID_LOOKBACK_MIN..=GRID_LOOKBACK_MAX)
         };
         let intervals = rng.random_range(GRID_INTERVALS_MIN..=GRID_INTERVALS_MAX);
-        let entry_mode = entry_modes[rng.random_range(0..entry_modes.len())];
         let exit_mode = exit_modes[rng.random_range(0..exit_modes.len())];
-        let trailing_act = sample_pct_step(&mut rng, 0.002, 0.100);
-        let trailing_stop = sample_pct_step(&mut rng, 0.002, trailing_act.min(0.100));
-        let take_profit = sample_pct_step(&mut rng, 0.004, 0.180) * TAKE_PROFIT_EXECUTION_FACTOR;
-        let stop_loss = sample_pct_step(&mut rng, 0.004, 0.120);
+        // Exit geometry is fixed by the production ATR14 blueprint and is not
+        // an optimizer dimension. The percentages are replaced with the
+        // entry-time ATR distances by the execution engine.
+        let trailing_act = 0.015;
+        let trailing_stop = 0.015;
+        let take_profit = 0.015;
+        let stop_loss = 0.015;
         let vol_thresholds = [0.15, 0.25, 0.40, 0.60, 0.80, 1.00, 1.25, 1.50, 2.00];
         let min_rel_volume = vol_thresholds[rng.random_range(0..vol_thresholds.len())];
-        let fast_sma_period = rng.random_range(SMA_PERIOD_MIN..SMA_PERIOD_MAX);
-        let slow_sma_period = rng.random_range((fast_sma_period + 1)..=SMA_PERIOD_MAX);
+        // Retained only for deserializing old configs; SMA is not an entry or
+        // exit dimension in the canonical ATR/order-engine strategy.
+        let fast_sma_period = base.fast_sma_period;
+        let slow_sma_period = base.slow_sma_period;
 
         let candidate = StrategyParams {
             // Keep the randomized search balanced so every cycle tests both
@@ -289,7 +280,6 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
             direction: TradeDirection::Long,
             grid_lookback: lookback,
             grid_intervals: intervals,
-            entry_mode,
             exit_mode,
             stop_loss_pct: stop_loss,
             take_profit_pct: take_profit,
@@ -311,9 +301,6 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
 /// A strategy may only become a paper winner when its measured drawdown is
 /// strictly below this limit.
 pub const MAX_PROMOTION_DRAWDOWN_PCT: f64 = 15.0;
-/// Effective target discount applied before a searched candidate is tested.
-pub const TAKE_PROFIT_EXECUTION_FACTOR: f64 = 0.70;
-
 /// Shared winner gate used by optimization, promotion, ranking, and storage.
 pub fn is_promotion_eligible(res: &BacktestResult) -> bool {
     res.total_return_pct > 0.0 && res.max_drawdown.is_finite() && res.max_drawdown < MAX_PROMOTION_DRAWDOWN_PCT
@@ -444,12 +431,12 @@ pub fn evaluate_promotion_gate(
     }
 }
 
-/// Generates candidate parameter sets biased by JEPA's latent regime (`direction`, `regime_surprise`,
+/// Generates candidate parameter sets biased by TECHNICAL's latent regime (`direction`, `regime_surprise`,
 /// `surprise_p90`, `confidence`) and seeded by persisted profitable local parameters plus local perturbations.
-pub fn generate_jepa_informed_candidates(
+pub fn generate_technical_informed_candidates(
     count: usize,
     base: &StrategyParams,
-    jepa: Option<&JepaForecast>,
+    _technical: Option<&()>,
     local_seeds: &[StrategyParams],
 ) -> Vec<StrategyParams> {
     let mut rng = rand::rng();
@@ -461,17 +448,8 @@ pub fn generate_jepa_informed_candidates(
             out.push(seed.clone());
         }
     }
-    let high_surprise = jepa.is_some_and(|j| j.regime_surprise > j.surprise_p90.max(0.08));
-    let bullish = jepa.is_some_and(|j| j.direction == "BULLISH" && j.confidence >= 0.45);
-    let bearish = jepa.is_some_and(|j| j.direction == "BEARISH" && j.confidence >= 0.45);
+    let high_surprise = false;
 
-    let entry_modes = if bullish {
-        [EntryMode::TopBreakout, EntryMode::UpperHalfCross, EntryMode::TopBreakout, EntryMode::AnyGridCross]
-    } else if bearish {
-        [EntryMode::LowerHalfCross, EntryMode::UpperHalfCross, EntryMode::TopBreakout, EntryMode::LowerHalfCross]
-    } else {
-        [EntryMode::AnyGridCross, EntryMode::TopBreakout, EntryMode::UpperHalfCross, EntryMode::LowerHalfCross]
-    };
     let exit_modes =
         [ExitMode::AnyGridCrossDown, ExitMode::TopBreakdown, ExitMode::BottomBreakdown, ExitMode::LowerHalfBreakdown];
 
@@ -491,44 +469,22 @@ pub fn generate_jepa_informed_candidates(
             rng.random_range(GRID_LOOKBACK_MIN..=GRID_LOOKBACK_MAX)
         };
 
-        // JEPA-biased risk sub-bands mixed with full legal exploration so no optimal tail is excluded
-        let stop_loss_pct = if high_surprise && rng.random_bool(0.55) {
-            sample_pct_step(&mut rng, 0.004, 0.040)
-        } else {
-            sample_pct_step(&mut rng, 0.004, 0.120)
-        };
-        let searched_take_profit_pct = if bullish && !high_surprise && rng.random_bool(0.55) {
-            sample_pct_step(&mut rng, 0.014, 0.180)
-        } else if (bearish || high_surprise) && rng.random_bool(0.55) {
-            sample_pct_step(&mut rng, 0.004, 0.040)
-        } else {
-            sample_pct_step(&mut rng, 0.004, 0.180)
-        };
-        let take_profit_pct = searched_take_profit_pct * TAKE_PROFIT_EXECUTION_FACTOR;
-        // Every candidate must have a live trailing stop.  A zero activation
-        // candidate is not a valid BTC paper strategy and made optimizer output
-        // incomparable with the execution engine.
-        let trailing_activation_pct = if high_surprise && rng.random_bool(0.55) {
-            sample_pct_step(&mut rng, 0.002, 0.030)
-        } else {
-            sample_pct_step(&mut rng, 0.002, 0.100)
-        };
-        let trailing_stop_pct = if high_surprise && rng.random_bool(0.55) {
-            sample_pct_step(&mut rng, 0.002, 0.024)
-        } else {
-            sample_pct_step(&mut rng, 0.002, 0.100)
-        };
+        // Exit geometry is a hard production contract, not an optimizer
+        // dimension. ATR14 determines the actual percentages at entry.
+        let stop_loss_pct = 0.015;
+        let take_profit_pct = 0.015;
+        let trailing_activation_pct = 0.015;
+        let trailing_stop_pct = 0.015;
 
         let vol_thresholds = [0.15, 0.25, 0.40, 0.60, 0.80, 1.00, 1.25, 1.50, 2.00];
         let min_rel_volume = vol_thresholds[rng.random_range(0..vol_thresholds.len())];
-        let fast_sma_period = rng.random_range(SMA_PERIOD_MIN..SMA_PERIOD_MAX);
-        let slow_sma_period = rng.random_range((fast_sma_period + 1)..=SMA_PERIOD_MAX);
+        let fast_sma_period = base.fast_sma_period;
+        let slow_sma_period = base.slow_sma_period;
 
         let candidate = StrategyParams {
             direction: TradeDirection::Long,
             grid_lookback,
             grid_intervals: rng.random_range(GRID_INTERVALS_MIN..=GRID_INTERVALS_MAX),
-            entry_mode: entry_modes[rng.random_range(0..entry_modes.len())],
             exit_mode: exit_modes[rng.random_range(0..exit_modes.len())],
             stop_loss_pct,
             take_profit_pct,
@@ -546,8 +502,8 @@ pub fn generate_jepa_informed_candidates(
     out
 }
 
-/// Generates and ranks candidate parameter sets by running causal JEPA-filtered backtests
-/// over real `bars_1m` history for the target `interval`, using only local JEPA
+/// Generates and ranks candidate parameter sets by running causal TECHNICAL-filtered backtests
+/// over real `bars_1m` history for the target `interval`, using only local TECHNICAL
 /// regime information and persisted profitable strategy parameters.
 pub fn generate_ranked_proposals(
     symbol: &str,
@@ -591,28 +547,25 @@ pub fn generate_ranked_proposals_with_history(
     } else {
         Vec::new()
     };
-    let train_slice = match fold_bounds.first() {
+    let _train_slice = match fold_bounds.first() {
         Some((s, _)) => &eval_bars[..*s],
         None => &eval_bars,
     };
-    let jepa = match (data_dir, fold_bounds.is_empty()) {
-        (Some(dir), true) => crate::jepa::evaluate_jepa_with_dir(train_slice, Some(dir), symbol),
-        _ => crate::jepa::evaluate_jepa(train_slice),
-    };
+    let technical: Option<()> = None;
     // `count` is the exact randomized evaluation budget requested by the caller.
     let local_seeds = data_dir
         .map(|d| {
             crate::storage::load_profitable_params(d, symbol, 512).into_iter().map(|s| s.params).collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let pool = generate_jepa_informed_candidates(count.max(32), base, jepa.as_ref(), &local_seeds);
+    let pool = generate_technical_informed_candidates(count.max(32), base, technical.as_ref(), &local_seeds);
     if eval_bars.len() < 10 {
         return pool.into_iter().take(count).collect();
     }
     let mut scored: Vec<(bool, f64, StrategyParams)> = pool
         .into_iter()
         .map(|cand| {
-            // JEPA remains a research feature for candidate generation only;
+            // TECHNICAL remains a research feature for candidate generation only;
             // every candidate is replayed with the same ungated entry path as
             // paper trading.
             let entry_mask = vec![true; eval_bars.len()];
@@ -743,24 +696,18 @@ mod tests {
     }
 
     #[test]
-    fn jepa_candidates_cover_full_param_ranges_even_under_high_surprise() {
-        let high_surprise_jepa = JepaForecast {
-            direction: "BEARISH",
-            predicted_return_score: -0.004,
-            regime_surprise: 0.25,
-            surprise_p90: 0.08,
-            confidence: 0.72,
-        };
+    fn candidate_generation_covers_full_param_ranges() {
         let base = StrategyParams::default();
-        let candidates = generate_jepa_informed_candidates(512, &base, Some(&high_surprise_jepa), &[]);
+        let candidates = generate_technical_informed_candidates(512, &base, None, &[]);
         assert_eq!(candidates.len(), 512);
         assert!(candidates.iter().any(|c| c.grid_intervals >= 13 && c.grid_intervals <= GRID_INTERVALS_MAX));
         assert!(candidates.iter().any(|c| c.grid_intervals == 7 || c.grid_intervals == 9));
         assert!(candidates.iter().any(|c| c.grid_lookback > 45 && c.grid_lookback <= GRID_LOOKBACK_MAX));
-        assert!(candidates.iter().any(|c| c.stop_loss_pct > 0.05 && c.stop_loss_pct <= 0.12));
-        assert!(candidates.iter().any(|c| c.take_profit_pct > 0.08 && c.take_profit_pct <= 0.18));
-        assert!(candidates.iter().any(|c| c.trailing_stop_pct > 0.0 && c.trailing_stop_pct <= 0.004));
-        assert!(candidates.iter().any(|c| c.trailing_stop_pct > 0.04 && c.trailing_stop_pct <= 0.10));
+        // Exit percentages are deliberately not searched: ATR14 sets both
+        // distances at entry under the production 1.5R blueprint.
+        assert!(candidates.iter().all(|c| (c.stop_loss_pct - 0.015).abs() < f64::EPSILON));
+        assert!(candidates.iter().all(|c| (c.take_profit_pct - 0.015).abs() < f64::EPSILON));
+        assert!(candidates.iter().all(|c| (c.trailing_stop_pct - 0.015).abs() < f64::EPSILON));
         assert!(candidates.iter().any(|c| c.min_rel_volume <= 0.25));
         assert!(candidates.iter().any(|c| c.min_rel_volume >= 1.25));
         assert!(candidates.iter().all(|c| {
@@ -777,7 +724,7 @@ mod tests {
         let plain_keys: HashSet<String> = plain.iter().map(|p| serde_json::to_string(p).unwrap()).collect();
         assert_eq!(plain.len(), plain_keys.len());
 
-        let informed = generate_jepa_informed_candidates(2_000, &base, None, &[]);
+        let informed = generate_technical_informed_candidates(2_000, &base, None, &[]);
         let informed_keys: HashSet<String> = informed.iter().map(|p| serde_json::to_string(p).unwrap()).collect();
         assert_eq!(informed.len(), informed_keys.len());
     }
@@ -788,7 +735,7 @@ mod tests {
         let long_seeds = (0..16)
             .map(|i| StrategyParams { grid_lookback: 5 + i, direction: TradeDirection::Long, ..base.clone() })
             .collect::<Vec<_>>();
-        let candidates = generate_jepa_informed_candidates(16, &base, None, &long_seeds);
+        let candidates = generate_technical_informed_candidates(16, &base, None, &long_seeds);
         assert_eq!(candidates.len(), 16);
         assert!(candidates.iter().all(|p| p.direction == TradeDirection::Long));
     }

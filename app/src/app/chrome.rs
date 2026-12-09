@@ -948,8 +948,8 @@ impl TerminalApp {
                 active_parts.push(format!("Backtest: {}", snap.backtest_cycle_status));
             }
         }
-        if snap.status_message.contains("JEPA") {
-            active_parts.push("JEPA: Active".to_string());
+        if snap.status_message.contains("TECHNICAL") {
+            active_parts.push("TECHNICAL: Active".to_string());
         }
         let base_status = if active_parts.is_empty() { self.status.clone() } else { active_parts.join(" · ") };
         let status = if self.show_perf {

@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use tr_strategy::{
-    EntryMode, ExitMode, StrategyParams, SymbolPaperConfig, aggregate_bars, evaluate_promotion_gate,
-    load_symbol_strategy, run_backtest, save_symbol_strategy,
+    ExitMode, StrategyParams, SymbolPaperConfig, aggregate_bars, evaluate_promotion_gate, load_symbol_strategy,
+    run_backtest, save_symbol_strategy,
 };
 
 fn get_repo_root() -> PathBuf {
@@ -77,8 +77,6 @@ fn test_reoptimize_all_strategies() {
 
     let lookbacks = [5, 8, 12, 16, 20, 30, 45, 60];
     let grid_tiers = [4, 6, 8, 12, 16];
-    let entry_modes =
-        [EntryMode::AnyGridCross, EntryMode::UpperHalfCross, EntryMode::TopBreakout, EntryMode::LowerHalfCross];
     let exit_modes =
         [ExitMode::TopBreakdown, ExitMode::LowerHalfBreakdown, ExitMode::AnyGridCrossDown, ExitMode::BottomBreakdown];
     // Broadened Take Profit: 0.6% to 6.0% in 0.2% increments (0.002)
@@ -161,29 +159,26 @@ fn test_reoptimize_all_strategies() {
         for &intv in &candidate_intervals {
             let agg_bars = &agg_map.iter().find(|(i, _)| *i == intv).unwrap().1;
 
-            // 2A: Find best grid structure (lookback, tiers, entry, exit)
+            // 2A: Find best exit structure (grid lookback, tiers, and exit mode).
             let mut top_grid_structures = Vec::new();
 
             for &lb in &lookbacks {
                 for &tiers in &grid_tiers {
-                    for &em in &entry_modes {
-                        for &xm in &exit_modes {
-                            let params = StrategyParams {
-                                grid_lookback: lb,
-                                grid_intervals: tiers,
-                                entry_mode: em,
-                                exit_mode: xm,
-                                take_profit_pct: 0.015,
-                                stop_loss_pct: 0.08,
-                                trailing_activation_pct: 0.01,
-                                trailing_stop_pct: 0.005,
-                                ..Default::default()
-                            };
+                    for &xm in &exit_modes {
+                        let params = StrategyParams {
+                            grid_lookback: lb,
+                            grid_intervals: tiers,
+                            exit_mode: xm,
+                            take_profit_pct: 0.015,
+                            stop_loss_pct: 0.08,
+                            trailing_activation_pct: 0.01,
+                            trailing_stop_pct: 0.005,
+                            ..Default::default()
+                        };
 
-                            let res = run_backtest(sym, intv, agg_bars, &params, 100_000.0, 0.95, 2.0, 0.0);
-                            let sc = score_result(&res);
-                            top_grid_structures.push((sc, lb, tiers, em, xm, res));
-                        }
+                        let res = run_backtest(sym, intv, agg_bars, &params, 100_000.0, 0.95, 2.0, 0.0);
+                        let sc = score_result(&res);
+                        top_grid_structures.push((sc, lb, tiers, xm, res));
                     }
                 }
             }
@@ -191,14 +186,13 @@ fn test_reoptimize_all_strategies() {
             top_grid_structures.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
 
             // 2B: Fine-tune risk parameters (TP, SL, Trailing) on top 4 structures
-            for (_, lb, tiers, em, xm, _) in top_grid_structures.into_iter().take(4) {
+            for (_, lb, tiers, xm, _) in top_grid_structures.into_iter().take(4) {
                 for &tp in &tps {
                     for &sl in &sls {
                         for &(tact, tstop) in &trailing_pairs {
                             let params = StrategyParams {
                                 grid_lookback: lb,
                                 grid_intervals: tiers,
-                                entry_mode: em,
                                 exit_mode: xm,
                                 take_profit_pct: tp,
                                 stop_loss_pct: sl,
@@ -235,7 +229,7 @@ fn test_reoptimize_all_strategies() {
             "   Params: lookback={}, tiers={}, entry={:?}, exit={:?}, TP={:.2}%, SL={:.2}%, Trailing=({:.2}%, {:.2}%)",
             best_params.grid_lookback,
             best_params.grid_intervals,
-            best_params.entry_mode,
+            "OriginalBreakout",
             best_params.exit_mode,
             best_params.take_profit_pct * 100.0,
             best_params.stop_loss_pct * 100.0,

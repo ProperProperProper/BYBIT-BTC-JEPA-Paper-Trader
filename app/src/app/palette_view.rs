@@ -33,7 +33,7 @@ const COMMANDS: &[(&str, &str, &str, Option<Action>)] = &[
     ("WL", "", "watchlist monitor", Some(Action::Watchlist)),
     ("EQ", "Equity curve", "paper account equity curve session pnl", None),
     ("STRAT", "Strategy lab & paper bot", "bot grid open cross sweeps research ai", None),
-    ("BOT", "Paper trading bot", "paper execution qfex us simulate", None),
+    ("BOT", "Bybit BTCUSDT paper trading bot", "paper execution bybit btcusdt", None),
     ("LAYOUTS", "", "saved layouts workspaces", None),
     ("LAYOUT NEW", "Start a new saved layout", "workspace", None),
     ("SPLIT", "", "split right pane", Some(Action::SplitRight)),

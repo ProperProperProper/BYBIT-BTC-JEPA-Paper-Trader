@@ -1,5 +1,166 @@
-use crate::jepa::JepaForecast;
-use crate::model::{GridLevels, StrategyParams, TradeDirection};
+use crate::model::{PaperOrder, PaperOrderEvent, PaperOrderKind, PaperOrderStatus, StrategyParams, TradeDirection};
+const MIN_PARTIAL_NOTIONAL: f64 = 10.0;
+const MIN_QTY: f64 = 0.001;
+const QTY_STEP: f64 = 0.001;
+const TICK_SIZE: f64 = 0.10;
+
+/// Pure local exchange-order emulator. It is deliberately independent of
+/// network clients so paper, replay, and research can consume identical order
+/// transitions and event records.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PaperOrderEngine {
+    pub orders: Vec<PaperOrder>,
+    pub events: Vec<PaperOrderEvent>,
+}
+
+impl PaperOrderEngine {
+    pub fn place_long(&mut self, symbol: &str, entry: f64, qty: f64, atr: f64, ts: i64) {
+        let tick = |p: f64| (p / TICK_SIZE).round() * TICK_SIZE;
+        let id = |kind: &str| format!("PAPER-{kind}-{symbol}-{ts}");
+        let stop_id = id("STOP");
+        let tp_id = id("TP1");
+        let split = qty >= MIN_QTY * 2.0;
+        let tp_qty = if split { (qty * 0.5 / QTY_STEP).floor() * QTY_STEP } else { qty };
+        self.orders = vec![
+            PaperOrder {
+                order_id: stop_id.clone(),
+                symbol: symbol.to_string(),
+                kind: PaperOrderKind::StopMarket,
+                qty,
+                remaining_qty: qty,
+                trigger_or_limit_price: tick(entry - 1.5 * atr),
+                post_only: false,
+                reduce_only: true,
+                status: PaperOrderStatus::Open,
+                created_at: ts,
+                updated_at: ts,
+            },
+            PaperOrder {
+                order_id: tp_id.clone(),
+                symbol: symbol.to_string(),
+                kind: PaperOrderKind::Tp1Limit,
+                qty: tp_qty,
+                remaining_qty: tp_qty,
+                trigger_or_limit_price: tick(entry + 1.5 * atr),
+                post_only: true,
+                reduce_only: true,
+                status: PaperOrderStatus::Open,
+                created_at: ts,
+                updated_at: ts,
+            },
+        ];
+        self.event(&stop_id, "PLACED_STOP_MARKET", qty, tick(entry - 1.5 * atr), ts);
+        self.event(&tp_id, "PLACED_TP1_LIMIT", tp_qty, tick(entry + 1.5 * atr), ts);
+    }
+
+    pub fn fill_tp1(&mut self, qty: f64, price: f64, entry: f64, ts: i64) {
+        let mut filled_id = None;
+        for order in &mut self.orders {
+            if matches!(order.kind, PaperOrderKind::Tp1Limit) && matches!(order.status, PaperOrderStatus::Open) {
+                order.remaining_qty = 0.0;
+                order.status = PaperOrderStatus::Filled;
+                order.updated_at = ts;
+                filled_id = Some(order.order_id.clone());
+            }
+        }
+        if let Some(id) = filled_id {
+            self.event(&id, "FILLED_TP1", qty, price, ts);
+        }
+        let be = round_tick(entry * (1.0 + 2.0 * tr_data::TAKER_FEE_RATE + 0.0005));
+        let mut amend = None;
+        for order in &mut self.orders {
+            if matches!(order.kind, PaperOrderKind::StopMarket) && matches!(order.status, PaperOrderStatus::Open) {
+                order.trigger_or_limit_price = order.trigger_or_limit_price.max(be);
+                order.remaining_qty = (order.remaining_qty - qty).max(MIN_QTY);
+                order.status = PaperOrderStatus::Amended;
+                order.updated_at = ts;
+                amend = Some((order.order_id.clone(), order.remaining_qty, order.trigger_or_limit_price));
+            }
+        }
+        if let Some((id, q, p)) = amend {
+            self.event(&id, "AMENDED_BREAKEVEN", q, p, ts);
+        }
+    }
+
+    pub fn amend_trailing(&mut self, close: f64, atr: f64, ts: i64) {
+        let candidate = round_tick(close - 1.5 * atr);
+        let mut amend = None;
+        for order in &mut self.orders {
+            if matches!(order.kind, PaperOrderKind::StopMarket)
+                && matches!(order.status, PaperOrderStatus::Open | PaperOrderStatus::Amended)
+                && candidate > order.trigger_or_limit_price
+            {
+                order.trigger_or_limit_price = candidate;
+                order.status = PaperOrderStatus::Amended;
+                order.updated_at = ts;
+                amend = Some((order.order_id.clone(), order.remaining_qty));
+            }
+        }
+        if let Some((id, q)) = amend {
+            self.event(&id, "AMENDED_TRAILING_STOP", q, candidate, ts);
+        }
+    }
+
+    pub fn fill_stop(&mut self, qty: f64, price: f64, ts: i64) {
+        let mut ids = Vec::new();
+        for order in &mut self.orders {
+            if matches!(order.status, PaperOrderStatus::Open | PaperOrderStatus::Amended) {
+                let is_stop = matches!(order.kind, PaperOrderKind::StopMarket);
+                order.status = if is_stop { PaperOrderStatus::Filled } else { PaperOrderStatus::Cancelled };
+                order.remaining_qty = 0.0;
+                order.updated_at = ts;
+                ids.push((order.order_id.clone(), is_stop));
+            }
+        }
+        for (id, is_stop) in ids {
+            self.event(&id, if is_stop { "FILLED_STOP_MARKET" } else { "CANCELLED_TP1" }, qty, price, ts);
+        }
+    }
+
+    pub fn end_of_data(&mut self, qty: f64, price: f64, ts: i64) {
+        self.fill_stop(qty, price, ts);
+    }
+
+    pub fn reconcile_orphans(&mut self, has_position: bool, ts: i64) {
+        if !has_position {
+            let ids: Vec<_> = self
+                .orders
+                .iter()
+                .filter(|o| matches!(o.status, PaperOrderStatus::Open | PaperOrderStatus::Amended))
+                .map(|o| o.order_id.clone())
+                .collect();
+            for order in &mut self.orders {
+                if ids.contains(&order.order_id) {
+                    order.status = PaperOrderStatus::Cancelled;
+                    order.remaining_qty = 0.0;
+                    order.updated_at = ts;
+                }
+            }
+            for id in ids {
+                self.event(&id, "RESTART_CANCEL_ORPHAN", 0.0, 0.0, ts);
+            }
+        }
+    }
+
+    fn event(&mut self, id: &str, event: &str, qty: f64, price: f64, ts: i64) {
+        self_event(&mut self.events, id.to_string(), event, qty, price, ts);
+    }
+}
+
+fn self_event(target: &mut Vec<PaperOrderEvent>, id: String, event: &str, qty: f64, price: f64, ts: i64) {
+    target.push(PaperOrderEvent {
+        event_id: format!("{id}-{event}-{ts}"),
+        order_id: id,
+        event: event.to_string(),
+        ts,
+        qty,
+        price,
+    });
+}
+
+fn round_tick(price: f64) -> f64 {
+    (price / TICK_SIZE).round() * TICK_SIZE
+}
 
 /// One causal decision from the shared adaptive exit engine. Hard risk and
 /// direction reversal decisions are always full exits; profit-taking decisions
@@ -24,57 +185,25 @@ pub struct AdaptiveExitInput<'a> {
     pub risk_reason: Option<&'a str>,
     pub strategy_exit: bool,
     pub reversal: bool,
-    pub grid: Option<&'a GridLevels>,
-    pub jepa: Option<&'a JepaForecast>,
 }
 
 fn stable_reason(reason: Option<&str>) -> &'static str {
     match reason {
         Some("TAKE_PROFIT") => "TAKE_PROFIT",
-        Some("PROFIT_LOCK") => "PROFIT_LOCK",
         Some("TRAILING_STOP") => "TRAILING_STOP",
-        Some("OPEN_CROSSED_GRID_DOWN") => "OPEN_CROSSED_GRID_DOWN",
-        Some("OPEN_CROSSED_GRID_UP") => "OPEN_CROSSED_GRID_UP",
         Some("STOP_LOSS") => "STOP_LOSS",
-        _ => "GRID_EXIT",
+        _ => "INVALIDATION",
     }
 }
 
-fn dynamic_partial_fraction(input: &AdaptiveExitInput<'_>, adverse_jepa: f64) -> f64 {
-    let continuation = 0.0;
-    let progress = if input.entry_price > 0.0 {
-        match input.direction {
-            TradeDirection::Long => ((input.current_price / input.entry_price) - 1.0).max(0.0),
-            _ => ((input.current_price / input.entry_price) - 1.0).max(0.0),
-        }
-    } else {
-        0.0
-    };
-    let grid_spacing = input
-        .grid
-        .and_then(|grid| {
-            let mut levels = grid.levels.iter().copied().filter(|level| match input.direction {
-                TradeDirection::Long => *level > input.entry_price,
-                _ => *level > input.entry_price,
-            });
-            let target = match input.direction {
-                TradeDirection::Long => levels.next(),
-                _ => levels.next(),
-            }?;
-            Some((target - input.entry_price).abs() / input.entry_price.max(1e-9))
-        })
-        .unwrap_or(0.0);
-    // Continuation confidence keeps a larger runner; adverse JEPA confidence
-    // scales out faster. Progress and grid spacing make the tranche respond to
-    // the current move rather than using a fixed percentage of the position.
-    let base = 0.28 + (1.0 - continuation) * 0.22 + adverse_jepa * 0.28;
-    let progress_adjustment = (progress / grid_spacing.max(0.004)).clamp(0.0, 1.0) * 0.12;
-    (base + progress_adjustment).clamp(0.20, 0.78)
+fn partial_allowed(input: &AdaptiveExitInput<'_>) -> bool {
+    input.initial_qty * input.entry_price * 0.5 >= MIN_PARTIAL_NOTIONAL * 2.0
+        && rounded_partial_qty(input.initial_qty, 0.5) >= MIN_QTY
 }
 
 /// Shared paper/backtest/optimizer exit policy. It is intentionally pure: all
 /// inputs are from the entry snapshot, the current quote, a completed-candle
-/// grid, and the latest completed-candle JEPA forecast.
+/// grid, and the latest completed-candle TECHNICAL forecast.
 pub fn adaptive_exit_decision(input: AdaptiveExitInput<'_>) -> AdaptiveExitAction {
     if input.qty <= 0.0 || input.entry_price <= 0.0 || input.current_price <= 0.0 {
         return AdaptiveExitAction::Hold;
@@ -82,52 +211,21 @@ pub fn adaptive_exit_decision(input: AdaptiveExitInput<'_>) -> AdaptiveExitActio
     if matches!(input.risk_reason, Some("STOP_LOSS")) {
         return AdaptiveExitAction::Full { reason: "STOP_LOSS" };
     }
-    if input.reversal {
-        return AdaptiveExitAction::Full { reason: "DIRECTION_REVERSAL" };
-    }
-    // JEPA is disabled. Exits are driven only by causal price/risk/grid data.
-    let adverse_jepa = 0.0;
     let risk_profit = matches!(input.risk_reason, Some("TAKE_PROFIT" | "PROFIT_LOCK" | "TRAILING_STOP"));
     let new_bar = input.last_exit_bar_time != Some(input.bar_time);
-    if adverse_jepa >= 0.78 {
-        return AdaptiveExitAction::Full {
-            reason: if matches!(input.direction, TradeDirection::Long) {
-                "JEPA_BEARISH_EXIT"
-            } else {
-                "JEPA_BULLISH_EXIT"
-            },
-        };
-    }
     if !new_bar {
         return AdaptiveExitAction::Hold;
     }
-    if input.strategy_exit && !risk_profit {
-        // A normal grid/SMA invalidation scales out first. The runner remains
-        // protected by the ratcheting risk engine, while reversals and hard
-        // risk exits still take the full position elsewhere above.
-        return AdaptiveExitAction::Partial {
-            fraction: dynamic_partial_fraction(&input, adverse_jepa),
-            reason: "GRID_EXIT",
-        };
-    }
-    if adverse_jepa >= 0.50 {
-        return AdaptiveExitAction::Partial {
-            fraction: dynamic_partial_fraction(&input, adverse_jepa),
-            reason: if matches!(input.direction, TradeDirection::Long) {
-                "JEPA_BEARISH_PARTIAL"
-            } else {
-                "JEPA_BULLISH_PARTIAL"
-            },
-        };
-    }
+    // Signal-driven exits are intentionally disabled. The canonical long bot
+    // exits only through the persistent STOP_MARKET/TP1 state machine.
     if risk_profit {
-        if input.exit_stage >= 2 {
+        if input.exit_stage >= 1 {
             return AdaptiveExitAction::Full { reason: stable_reason(input.risk_reason) };
         }
-        return AdaptiveExitAction::Partial {
-            fraction: dynamic_partial_fraction(&input, 0.0),
-            reason: if input.risk_reason.is_some() { stable_reason(input.risk_reason) } else { "GRID_PARTIAL_EXIT" },
-        };
+        if !partial_allowed(&input) {
+            return AdaptiveExitAction::Full { reason: stable_reason(input.risk_reason) };
+        }
+        return AdaptiveExitAction::Partial { fraction: 0.50, reason: stable_reason(input.risk_reason) };
     }
     AdaptiveExitAction::Hold
 }
@@ -136,14 +234,12 @@ pub fn adaptive_exit_decision(input: AdaptiveExitInput<'_>) -> AdaptiveExitActio
 /// never consumes the final minimum lot; that remainder is reserved for the
 /// full-exit path.
 pub fn rounded_partial_qty(qty: f64, fraction: f64) -> f64 {
-    const STEP: f64 = 0.001;
-    const MIN: f64 = 0.001;
-    if qty < MIN * 2.0 {
+    if qty < MIN_QTY * 2.0 {
         return 0.0;
     }
-    let max_partial = (qty - MIN).max(0.0);
-    let rounded = ((qty * fraction).min(max_partial) / STEP).floor() * STEP;
-    if rounded >= MIN { rounded.min(max_partial) } else { 0.0 }
+    let max_partial = (qty - MIN_QTY).max(0.0);
+    let rounded = ((qty * fraction).min(max_partial) / QTY_STEP).floor() * QTY_STEP;
+    if rounded >= MIN_QTY { rounded.min(max_partial) } else { 0.0 }
 }
 
 /// Applies the same adverse market-impact model used by the long backtester to
@@ -180,24 +276,25 @@ pub fn exit_fill_accounting(
     (gross, costs, net, released_margin, entry_fee)
 }
 
-/// Evaluates intrabar risk exits and JEPA-compatible dynamic trailing stops.
+/// Evaluates intrabar risk exits and TECHNICAL-compatible dynamic trailing stops.
 #[derive(Debug, Clone)]
 pub struct RiskTracker {
     pub symbol: String,
     pub entry_price: f64,
     pub qty: f64,
     pub peak_price: f64,
+    pub entry_atr: f64,
     pub params: StrategyParams,
+    pub exit_stage: u8,
 }
 
 impl RiskTracker {
     /// Approximate round-trip taker fees plus a small execution buffer. This is
     /// deliberately expressed as an underlying-price move, not a leveraged
     /// return, so a protected trade cannot give back its fee budget.
-    const PROFIT_LOCK_BUFFER_PCT: f64 = 0.0015;
-
     pub fn new(symbol: String, entry_price: f64, qty: f64, params: StrategyParams) -> Self {
-        Self { symbol, entry_price, qty, peak_price: entry_price, params }
+        let entry_atr = entry_price * params.stop_loss_pct / 1.5;
+        Self { symbol, entry_price, qty, peak_price: entry_price, entry_atr, params, exit_stage: 0 }
     }
 
     /// Evaluates executable intrabar risk exits without consuming a signal bar.
@@ -206,37 +303,26 @@ impl RiskTracker {
             return None;
         }
 
-        if current_price > self.peak_price {
-            self.peak_price = current_price;
-        }
-
         // The hard stop always remains active.
-        if self.params.stop_loss_pct > 0.0 && current_price <= self.entry_price * (1.0 - self.params.stop_loss_pct) {
+        let stop = if self.exit_stage >= 1 {
+            round_tick(self.entry_price * (1.0 + 2.0 * tr_data::TAKER_FEE_RATE + 0.0005))
+        } else {
+            round_tick(self.entry_price - 1.5 * self.entry_atr)
+        };
+        if current_price <= stop {
             return Some("STOP_LOSS");
         }
 
-        // A configured take-profit remains an executable win even after the
-        // adaptive trail has armed. The trail protects a reversal; it must not
-        // suppress a target that has already been reached.
-        if self.params.take_profit_pct > 0.0 && current_price >= self.entry_price * (1.0 + self.params.take_profit_pct)
+        // The first ATR target is the only fixed target. After its partial
+        // fill, the runner is managed by the fee-covered floor and trail.
+        if self.exit_stage == 0
+            && self.params.take_profit_pct > 0.0
+            && current_price >= round_tick(self.entry_price + 1.5 * self.entry_atr)
         {
             return Some("TAKE_PROFIT");
         }
 
-        // Protect a small realized edge before waiting for the much larger
-        // configured trailing activation. At 11x isolated leverage, a modest
-        // underlying move is already material P&L; waiting for the raw
-        // multi-percent activation can turn a winning trade into a loss.
-        if self.profit_lock_armed() && current_price <= self.profit_lock_price() {
-            return Some("PROFIT_LOCK");
-        }
-
-        // Once activated, the ratchet replaces fixed take-profit and exits only
-        // after a pullback from the highest observed price.
-        let trailing_armed = self.is_trailing_armed();
-        let trailing_stop = self.adaptive_trailing_stop_pct();
-
-        if trailing_armed && current_price <= self.peak_price * (1.0 - trailing_stop) {
+        if self.exit_stage >= 1 && current_price <= round_tick(self.peak_price - 1.5 * self.entry_atr) {
             return Some("TRAILING_STOP");
         }
 
@@ -245,50 +331,18 @@ impl RiskTracker {
 
     /// Returns whether the trailing stop is currently armed.
     pub fn is_trailing_armed(&self) -> bool {
-        let activation = self.adaptive_trailing_activation_pct();
-        activation > 0.0
-            && self.params.trailing_stop_pct > 0.0
-            && self.peak_price >= self.entry_price * (1.0 + activation)
+        self.exit_stage >= 1 && self.params.trailing_stop_pct > 0.0
     }
 
     /// Returns the current stop level if trailing is armed.
     pub fn trailing_stop_price(&self) -> Option<f64> {
         if self.is_trailing_armed() {
-            let trail = self.adaptive_trailing_stop_pct();
-            Some(self.peak_price * (1.0 - trail))
-        } else if self.profit_lock_armed() {
-            Some(self.profit_lock_price())
+            Some(round_tick(self.peak_price - 1.5 * self.entry_atr))
+        } else if self.exit_stage >= 1 {
+            Some(round_tick(self.entry_price * (1.0 + 2.0 * tr_data::TAKER_FEE_RATE + 0.0005)))
         } else {
             None
         }
-    }
-
-    /// Starts protecting profit at the smaller of the configured activation
-    /// and a volatility-safe early threshold derived from take-profit. This
-    /// keeps old persisted strategies safe while allowing the optimizer to
-    /// tighten the threshold further when evidence supports it.
-    pub fn adaptive_trailing_activation_pct(&self) -> f64 {
-        // Adaptive targets can be much smaller than the legacy 3% default.
-        // Arm the rebound ratchet at half of the current target so a move that
-        // nearly reaches TP cannot give back its available profit unchecked.
-        self.params.trailing_activation_pct.min(self.params.take_profit_pct.max(0.002) * 0.50).max(0.001)
-    }
-
-    /// A tighter trail is used after the adaptive activation point. The raw
-    /// configured trail remains an upper bound, never a reason to leave a
-    /// profitable BTC move unprotected.
-    pub fn adaptive_trailing_stop_pct(&self) -> f64 {
-        self.params.trailing_stop_pct.min(self.adaptive_trailing_activation_pct() * 0.5).max(0.0008)
-    }
-
-    pub fn profit_lock_armed(&self) -> bool {
-        let activation =
-            (self.params.take_profit_pct * 0.50).clamp(0.001, 0.004).min(self.adaptive_trailing_activation_pct());
-        self.peak_price >= self.entry_price * (1.0 + activation)
-    }
-
-    pub fn profit_lock_price(&self) -> f64 {
-        self.entry_price * (1.0 + Self::PROFIT_LOCK_BUFFER_PCT)
     }
 
     /// Returns the executable underlying price for an intrabar risk trigger.
@@ -297,9 +351,8 @@ impl RiskTracker {
     /// long positions that touched profit and then rebounded.
     pub fn executable_exit_price(&self, reason: &str, trigger_price: f64) -> f64 {
         match reason {
-            "STOP_LOSS" => self.entry_price * (1.0 - self.params.stop_loss_pct),
-            "TAKE_PROFIT" => self.entry_price * (1.0 + self.params.take_profit_pct),
-            "PROFIT_LOCK" => self.profit_lock_price(),
+            "STOP_LOSS" => round_tick(self.entry_price - 1.5 * self.entry_atr),
+            "TAKE_PROFIT" => round_tick(self.entry_price + 1.5 * self.entry_atr),
             "TRAILING_STOP" => self.trailing_stop_price().unwrap_or(trigger_price),
             _ => trigger_price,
         }
@@ -313,6 +366,55 @@ mod tests {
         long_trigger_fill_price, rounded_partial_qty,
     };
     use crate::model::{StrategyParams, TradeDirection};
+
+    #[test]
+    fn paper_order_engine_covers_split_lifecycle_and_restart() {
+        let mut e = super::PaperOrderEngine::default();
+        e.place_long("BTCUSDT", 100.0, 0.010, 2.0, 1);
+        assert_eq!(e.orders.len(), 2);
+        assert_eq!(
+            e.events.iter().map(|x| x.event.as_str()).collect::<Vec<_>>(),
+            vec!["PLACED_STOP_MARKET", "PLACED_TP1_LIMIT"]
+        );
+        e.fill_tp1(0.005, 103.0, 100.0, 2);
+        assert!(e.events.iter().any(|x| x.event == "FILLED_TP1"));
+        assert!(e.events.iter().any(|x| x.event == "AMENDED_BREAKEVEN"));
+        e.amend_trailing(105.0, 2.0, 3);
+        assert!(e.events.iter().any(|x| x.event == "AMENDED_TRAILING_STOP"));
+        e.fill_stop(0.005, 104.0, 4);
+        assert!(e.events.iter().any(|x| x.event == "FILLED_STOP_MARKET"));
+        e.reconcile_orphans(false, 5);
+        let mut stop_first = super::PaperOrderEngine::default();
+        stop_first.place_long("BTCUSDT", 100.0, 0.010, 2.0, 6);
+        stop_first.fill_stop(0.010, 97.0, 7);
+        assert!(stop_first.events.iter().any(|x| x.event == "CANCELLED_TP1"));
+    }
+
+    #[test]
+    fn paper_order_engine_single_leg_and_eod_are_deterministic() {
+        let mut e = super::PaperOrderEngine::default();
+        e.place_long("BTCUSDT", 100.0, 0.001, 2.0, 10);
+        assert_eq!(e.orders[1].qty, 0.001);
+        e.end_of_data(0.001, 101.0, 11);
+        assert!(e.events.iter().any(|x| x.event == "FILLED_STOP_MARKET"));
+        assert!(e.events.iter().any(|x| x.event == "CANCELLED_TP1"));
+        let before = e.events.len();
+        e.reconcile_orphans(false, 12);
+        assert_eq!(e.events.len(), before);
+    }
+
+    #[test]
+    fn paper_and_backtest_event_streams_are_identical_for_same_candles() {
+        fn run() -> Vec<crate::model::PaperOrderEvent> {
+            let mut e = super::PaperOrderEngine::default();
+            e.place_long("BTCUSDT", 100.0, 0.010, 2.0, 1);
+            e.fill_tp1(0.005, 103.0, 100.0, 2);
+            e.amend_trailing(105.0, 2.0, 3);
+            e.fill_stop(0.005, 104.0, 4);
+            e.events
+        }
+        assert_eq!(run(), run());
+    }
 
     #[test]
     fn adverse_intrabar_order_hits_long_stop() {
@@ -351,31 +453,23 @@ mod tests {
     }
 
     #[test]
-    fn early_profit_lock_protects_long_before_large_trailing_activation() {
+    fn second_stage_uses_fee_covered_stop_and_trailing_only() {
         let params = StrategyParams { direction: crate::model::TradeDirection::Long, ..Default::default() };
         let mut tracker = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, params);
+        tracker.exit_stage = 1;
         assert_eq!(tracker.evaluate_intrabar_exit(100.5), None);
-        assert!(tracker.profit_lock_armed());
-        assert!((tracker.profit_lock_price() - 100.15).abs() < 1e-9);
-        assert_eq!(tracker.evaluate_intrabar_exit(100.15), Some("PROFIT_LOCK"));
+        assert_eq!(tracker.evaluate_intrabar_exit(100.0), Some("STOP_LOSS"));
     }
 
     #[test]
     fn intrabar_exit_fill_uses_trigger_not_later_candle_close() {
         let mut tracker = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, StrategyParams::default());
-        assert_eq!(tracker.evaluate_intrabar_exit(103.0), Some("TAKE_PROFIT"));
-        assert_eq!(tracker.executable_exit_price("TAKE_PROFIT", 103.0), 103.0);
+        assert_eq!(tracker.evaluate_intrabar_exit(102.0), Some("TAKE_PROFIT"));
+        assert_eq!(tracker.executable_exit_price("TAKE_PROFIT", 102.0), 102.0);
     }
 
     #[test]
     fn adaptive_profit_exit_scales_out_and_preserves_a_runner() {
-        let grid = crate::model::GridLevels {
-            bottom: 95.0,
-            lower_mid: 99.0,
-            upper_mid: 103.0,
-            top: 108.0,
-            levels: vec![95.0, 99.0, 103.0, 108.0],
-        };
         let action = adaptive_exit_decision(AdaptiveExitInput {
             direction: TradeDirection::Long,
             entry_price: 100.0,
@@ -388,8 +482,6 @@ mod tests {
             risk_reason: Some("TAKE_PROFIT"),
             strategy_exit: false,
             reversal: false,
-            grid: Some(&grid),
-            jepa: None,
         });
         let AdaptiveExitAction::Partial { fraction, reason } = action else { panic!("expected adaptive partial") };
         assert!(fraction > 0.0 && fraction < 1.0);
@@ -397,50 +489,6 @@ mod tests {
         let tranche = rounded_partial_qty(1.0, fraction);
         assert!((0.2..1.0).contains(&tranche));
         assert_eq!(rounded_partial_qty(0.001, fraction), 0.0);
-    }
-
-    #[test]
-    fn disabled_jepa_has_no_exit_influence() {
-        let aligned = crate::jepa::JepaForecast {
-            direction: "BULLISH",
-            predicted_return_score: 0.01,
-            regime_surprise: 0.0,
-            surprise_p90: 0.0,
-            confidence: 0.9,
-        };
-        let adverse = crate::jepa::JepaForecast {
-            direction: "BEARISH",
-            predicted_return_score: -0.01,
-            regime_surprise: 0.0,
-            surprise_p90: 0.0,
-            confidence: 0.6,
-        };
-        fn base(jepa: &crate::jepa::JepaForecast) -> AdaptiveExitInput<'_> {
-            AdaptiveExitInput {
-                direction: TradeDirection::Long,
-                entry_price: 100.0,
-                current_price: 103.0,
-                qty: 1.0,
-                initial_qty: 1.0,
-                exit_stage: 0,
-                bar_time: 120,
-                last_exit_bar_time: None,
-                risk_reason: Some("TRAILING_STOP"),
-                strategy_exit: false,
-                reversal: false,
-                grid: None,
-                jepa: Some(jepa),
-            }
-        }
-        let AdaptiveExitAction::Partial { fraction: aligned_fraction, .. } = adaptive_exit_decision(base(&aligned))
-        else {
-            panic!("expected aligned partial")
-        };
-        let AdaptiveExitAction::Partial { fraction: adverse_fraction, .. } = adaptive_exit_decision(base(&adverse))
-        else {
-            panic!("expected adverse partial")
-        };
-        assert!((adverse_fraction - aligned_fraction).abs() < f64::EPSILON);
     }
 
     #[test]

@@ -526,7 +526,7 @@ fn describe(f: &Function) -> String {
             }
             s
         }
-        Function::AccountMode(false) => "Switch to QFEX PAPER account (24x7 zero-leverage USD)".into(),
+        Function::AccountMode(false) => "Switch to Bybit BTCUSDT PAPER account (24x7 isolated 11x)".into(),
         Function::AccountMode(true) => "Switch to LIVE accounts (asks first)".into(),
         Function::Kill => {
             "Kill switch: cancel every open Hyperliquid testnet order, then turn Hyperliquid orders off".into()

@@ -30,8 +30,6 @@ pub mod crypto;
 pub mod markets;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod paper;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod qfex;
 pub mod remote;
 pub mod rt;
 
@@ -41,15 +39,15 @@ pub mod rt;
 /// compile-time source checkout path.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn runtime_dir() -> std::path::PathBuf {
-    if let Some(path) = std::env::var_os("BYBIT_BTC_DATA_DIR") {
+    if let Some(path) = std::env::var_os("BYBIT_BTC_LONG_DATA_DIR") {
         return std::path::PathBuf::from(path);
     }
     #[cfg(target_os = "macos")]
     if let Some(home) = std::env::var_os("HOME") {
-        return std::path::PathBuf::from(home).join("Library/Application Support/Bybit BTC Alpha Momentum Trader");
+        return std::path::PathBuf::from(home).join("Library/Application Support/Bybit BTC Long Alpha Momentum Trader");
     }
     if let Some(home) = std::env::var_os("HOME") {
-        return std::path::PathBuf::from(home).join(".bybit-btc-alpha-momentum-trader");
+        return std::path::PathBuf::from(home).join(".bybit-btc-long-alpha-momentum-trader");
     }
     std::env::current_exe()
         .ok()
@@ -83,11 +81,21 @@ pub use bybit::{
 pub use cache::BarCache;
 #[cfg(not(target_arch = "wasm32"))]
 pub use paper::{PaperFunds, PaperOrder, PaperPosition, TradeEnv, validate_loopback_only};
-#[cfg(not(target_arch = "wasm32"))]
-pub use qfex::{
-    QFEX_STOCK_MAKER_FEE_RATE, QFEX_STOCK_TAKER_FEE_RATE, QfexClient, QfexCredentials, QfexOrderAck,
-    STRICT_ZERO_LEVERAGE, calculate_qfex_execution_fee, from_qfex_symbol, to_qfex_symbol,
-};
+/// Normalize the only supported market identifier. Legacy aliases are accepted
+/// at the boundary solely to prevent old persisted UI state from selecting a
+/// different instrument; they are never forwarded to Bybit.
+pub fn normalize_bybit_symbol(symbol: &str) -> String {
+    let compact: String = symbol.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    if compact.eq_ignore_ascii_case("BTC")
+        || compact.eq_ignore_ascii_case("BTCUSD")
+        || compact.eq_ignore_ascii_case("BTCUSDT")
+        || compact.eq_ignore_ascii_case("BTCUSDTCURNCY")
+    {
+        BYBIT_SYMBOL.to_string()
+    } else {
+        String::new()
+    }
+}
 
 /// Latest quote for a symbol.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -306,7 +306,7 @@ impl DemoBook {
             Amount::Units(u) => u,
             // Rounded down, so a dollar amount never costs more than it says (including QFEX taker fee).
             Amount::Notional(n) => {
-                let net_n = if req.side == Side::Buy { n / (1.0 + tr_data::QFEX_STOCK_TAKER_FEE_RATE) } else { n };
+                let net_n = if req.side == Side::Buy { n / (1.0 + tr_data::TAKER_FEE_RATE) } else { n };
                 (net_n / price * 1e6).floor() / 1e6
             }
         };
@@ -522,7 +522,7 @@ impl DemoBook {
             (o.is_buy(), o.quantity.unwrap_or(0.0), o.symbol.clone())
         };
         let value = units * px;
-        let brokerage = tr_data::calculate_qfex_execution_fee(value, false);
+        let brokerage = tr_data::calculate_bybit_execution_fee(value, false);
         if buy {
             // This order's own reservation is part of the cash it may use.
             let own = self.orders[i].limit_price.or(self.orders[i].stop_price).map_or(0.0, |l| l * units);

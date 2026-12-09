@@ -2,7 +2,7 @@
 
 ## Objective
 
-Complete and ship one shared, causal adaptive-exit engine for the BTCUSDT Bybit paper bot. The same implementation must be used by paper execution, backtesting, optimization, JEPA integration, persistence/restart recovery, and chart reconciliation.
+Complete and ship one shared, causal ATR14 exit engine for the BTCUSDT Bybit paper bot. The same implementation must be used by paper execution, backtesting, optimization, persistence/restart recovery, and chart reconciliation.
 
 Do not ship a partial implementation. If any phase below is incomplete, keep the current tested full-exit behavior and report the blocker.
 
@@ -16,7 +16,7 @@ Do not ship a partial implementation. If any phase below is incomplete, keep the
 - A reversal must fully close the existing position before opening the opposite direction.
 - Signals use completed candles only. No repainting, forming-candle entries, or after-the-fact exits.
 - Real Bybit data only: WebSocket-first, persisted 1m candles, and a local 1m-derived 4m aggregate.
-- Backtests and optimization score exactly the trailing 12 hours (720 1m bars) plus real indicator/JEPA warmup. Warmup cannot create trades or count in results.
+- Backtests and optimization score exactly the trailing 12 hours (720 1m bars) plus real indicator warmup. Warmup cannot create trades or count in results.
 - Backtest chart is a frozen scored-window snapshot between promotions. Paper chart remains live.
 - Hard stop-loss can never loosen.
 - Every partial fill, stage transition, parameter snapshot, and research-run identity must survive restart.
@@ -28,8 +28,9 @@ Existing engine already has:
 - Long-only signal selection with one-position protection.
 - One-position guard and persisted paper state.
 - Causal completed-candle signal handling.
-- Ratcheting peak-based trailing stop and profit lock.
-- JEPA protective full exits using completed-candle forecasts.
+- ATR14 hard stop, one guarded 50% scale-out, fee-covered breakeven, and
+  completed-close trailing after the partial fill.
+- Protective full exits use only the shared causal order state machine.
 - 12-hour scored window plus warmup.
 - Strategy interval fixed to 4m.
 - Paper-only live safety lock.
@@ -48,7 +49,7 @@ Create a shared exit decision type used by paper and backtest, for example:
 - `Partial { qty, reason, stage }`
 - `Full { reason }`
 
-The decision must include causal trigger price, direction, stage, and whether JEPA agreed or disagreed. Keep hard-stop and reversal decisions full-size. Define deterministic quantity rounding using the Bybit BTCUSDT lot step and minimum quantity.
+The decision must include causal trigger price, direction, stage, and whether TECHNICAL agreed or disagreed. Keep hard-stop and reversal decisions full-size. Define deterministic quantity rounding using the Bybit BTCUSDT lot step and minimum quantity.
 
 Acceptance:
 
@@ -58,12 +59,13 @@ Acceptance:
 
 Implement dynamic but bounded logic:
 
-- Freeze the entry grid for the position.
+- Freeze ATR14 exit distances for the position; grids are visual-only.
 - Ratchet favorable peak/trailing levels only; never move protection against the position.
-- Use volatility/ATR or equivalent causal range information, distance to next grid, realized excursion, liquidity/quote quality, and completed-candle JEPA confidence.
-- JEPA may change tranche size and tighten/loosen the runner trail within bounded limits; it may not create entries or loosen a hard stop.
-- Strong continuation/JEPA agreement keeps a larger runner.
-- Weakening, neutral, or opposing JEPA takes a larger partial and tightens protection.
+- Use only causal ATR14 range information and completed-candle closes.
+- TECHNICAL cannot change tranche size or exit distances; it may not create
+  entries or loosen a hard stop.
+- Strong continuation/TECHNICAL agreement keeps a larger runner.
+- Weakening, neutral, or opposing TECHNICAL takes a larger partial and tightens protection.
 - Each tranche stage may fire once only.
 
 Acceptance:
@@ -93,10 +95,10 @@ Use the exact shared exit decision engine in every backtest/replay path. Backtes
 
 Acceptance:
 
-- Paper fixture and backtest fixture with identical candles/quotes/JEPA forecasts produce identical signal direction, stage, quantity, reason, and causal fill prices within the defined execution model.
+- Paper fixture and backtest fixture with identical candles/quotes/TECHNICAL forecasts produce identical signal direction, stage, quantity, reason, and causal fill prices within the defined execution model.
 - No forming candle is used.
 
-### Phase 5 — Optimizer and JEPA integration — COMPLETE
+### Phase 5 — Optimizer and TECHNICAL integration — COMPLETE
 
 Candidate generation and evaluation call the same long-only backtest replay used by paper. Partial fills, runner behavior, realized PnL, drawdown, fees, and slippage therefore affect candidate qualification. Adaptive-exit constants are bounded policy controls rather than independently promoted parameters.
 
@@ -104,7 +106,7 @@ Acceptance:
 
 - Optimizer candidates actually vary adaptive-exit inputs.
 - Results show best in-sample separately from validated/out-of-sample results.
-- JEPA forecasts used in replay are causal and persisted.
+- The replay uses the same persisted causal order events as paper mode.
 
 ### Phase 6 — Charts — COMPLETE; durable historical research reconciliation remains separate
 

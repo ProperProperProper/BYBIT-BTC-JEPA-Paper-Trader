@@ -51,7 +51,7 @@ pub const RECV_WINDOW_MS: u64 = 5_000;
 /// Hard research window: the most recent 12 hours of real Bybit BTCUSDT data.
 pub const TESTING_WINDOW_SECONDS: i64 = 12 * 3_600;
 pub const TESTING_WINDOW_ONE_MINUTE_BARS: usize = 12 * 60;
-/// Real preceding candles retained only to warm indicators/JEPA before the
+/// Real preceding candles retained only to warm indicators/TECHNICAL before the
 /// scored 12-hour window. Warmup candles are never counted as test results.
 pub const WARMUP_ONE_MINUTE_BARS: usize = 2_000;
 pub const REQUIRED_ONE_MINUTE_BARS: usize = TESTING_WINDOW_ONE_MINUTE_BARS + WARMUP_ONE_MINUTE_BARS;
@@ -106,7 +106,7 @@ impl BybitCredentials {
 #[cfg(target_os = "macos")]
 fn keychain_value(account: &str) -> Option<String> {
     let output = std::process::Command::new("security")
-        .args(["find-generic-password", "-a", account, "-s", "Bybit BTC Alpha Momentum Trader", "-w"])
+        .args(["find-generic-password", "-a", account, "-s", "Bybit BTC Long Alpha Momentum Trader", "-w"])
         .output()
         .ok()
         .filter(|o| o.status.success())?;

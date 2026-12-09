@@ -15,9 +15,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-pub const KEYCHAIN_SERVICE: &str = "terminal";
+pub const KEYCHAIN_SERVICE: &str = "bybit-btc-long-alpha-momentum-trader";
 /// The service credentials were saved under before the rename.
-pub const LEGACY_KEYCHAIN_SERVICE: &str = "terminal-rs";
+pub const LEGACY_KEYCHAIN_SERVICE: &str = "bybit-btc-long-alpha-momentum-trader-legacy";
 pub const KEYCHAIN_ACCOUNT: &str = "broker";
 
 /// Environment variables that override stored credentials.
@@ -125,7 +125,7 @@ impl SecretStore {
         let file = Backend::File(data_dir.join("secrets").join("broker.json"));
         let force_file = std::env::var("TR_SECRET_STORE").is_ok_and(|v| v.eq_ignore_ascii_case("file"));
         let backend = if cfg!(target_os = "macos") && !force_file {
-            Backend::Keychain { service: KEYCHAIN_SERVICE.into(), legacy: Some(LEGACY_KEYCHAIN_SERVICE.into()) }
+            Backend::Keychain { service: KEYCHAIN_SERVICE.into(), legacy: None }
         } else {
             file
         };
