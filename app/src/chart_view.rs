@@ -1808,7 +1808,18 @@ impl ChartState {
             } else if show_label {
                 let pnl = m.pnl_pct.expect("exit markers carry realized PnL");
                 let pnl_col = theme::cyan();
-                let text_label = format!("LONG CLOSE ${:.2} 11x margin {:+.1}%", m.price, pnl);
+                let exit_kind = if m.label.contains("PARTIAL") || m.label.contains("TAKE_PROFIT") {
+                    "LONG TP1"
+                } else if m.label.contains("STOP_LOSS") {
+                    "LONG STOP"
+                } else if m.label.contains("TRAILING_STOP") {
+                    "LONG TRAIL"
+                } else if m.label.contains("END_OF_DATA") {
+                    "LONG EOD"
+                } else {
+                    "LONG EXIT"
+                };
+                let text_label = format!("{exit_kind} ${:.2} 11x margin {:+.1}%", m.price, pnl);
                 let galley = ui.painter().layout_no_wrap(text_label, mono(10.0), Color32::WHITE);
                 let badge_center = Pos2::new(x, y - full_r - 3.0 - galley.size().y * 0.5);
                 let badge_rect = Rect::from_center_size(badge_center, galley.size() + vec2(8.0, 4.0));
