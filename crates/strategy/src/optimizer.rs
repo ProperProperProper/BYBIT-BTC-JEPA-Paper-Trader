@@ -201,7 +201,7 @@ pub fn run_interval_sweep_with_hourly(
                     if eval_bars.len() < 120 {
                         continue;
                     }
-                    let res = run_backtest(symbol, interval, &eval_bars, params, capital, 0.95, 2.0, 0.0);
+                    let res = run_backtest(symbol, interval, &eval_bars, params, capital, 0.95, tr_data::BACKTEST_SLIPPAGE_BPS, 0.0);
                     partial.push(res);
                     crate::governor::pace_for_cooling(thermal);
                 }
@@ -633,7 +633,7 @@ pub fn generate_ranked_proposals_with_history(
                         &cand,
                         running_cap,
                         0.95,
-                        2.0,
+                        tr_data::BACKTEST_SLIPPAGE_BPS,
                         0.0,
                         &jepa_mask,
                         &ai_mask,
@@ -652,7 +652,7 @@ pub fn generate_ranked_proposals_with_history(
                     &cand,
                     DEFAULT_TESTING_BALANCE,
                     0.95,
-                    2.0,
+                    tr_data::BACKTEST_SLIPPAGE_BPS,
                     0.0,
                     &jepa_mask,
                     &ai_mask,

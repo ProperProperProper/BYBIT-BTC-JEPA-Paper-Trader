@@ -123,7 +123,7 @@ fn best_in_sample_candidate_serial(
             &cand,
             capital,
             0.95,
-            2.0,
+            tr_data::BACKTEST_SLIPPAGE_BPS,
             0.0,
             train_mask,
             train_ai_mask,
@@ -991,7 +991,7 @@ impl PaperTradingBot {
             params,
             capital,
             0.95,
-            2.0,
+            tr_data::BACKTEST_SLIPPAGE_BPS,
             0.0,
             &crate::jepa::evaluate_jepa_causal_mask_for_direction(
                 eval_bars,
@@ -1227,7 +1227,7 @@ impl PaperTradingBot {
                             let pivot = None;
                             run_combined_backtest_range_with_pivot(
                                 symbol, iv, &eval_bars, long_params, short_params,
-                                running_cap, 0.95, 2.0, 0.0,
+                                running_cap, 0.95, tr_data::BACKTEST_SLIPPAGE_BPS, 0.0,
                                 &eval_long_jepa_mask, &eval_short_jepa_mask,
                                 &eval_long_ai_mask, &eval_short_ai_mask,
                                 Some(start_ts), end_ts, pivot,
@@ -1256,7 +1256,7 @@ impl PaperTradingBot {
                                 &params,
                                 *direction_cap,
                                 0.95,
-                                2.0,
+                                tr_data::BACKTEST_SLIPPAGE_BPS,
                                 0.0,
                                 if matches!(params.direction, crate::model::TradeDirection::Short) {
                                     &eval_short_jepa_mask
@@ -1317,7 +1317,7 @@ impl PaperTradingBot {
                             candidate,
                             capital,
                             0.95,
-                            2.0,
+                            tr_data::BACKTEST_SLIPPAGE_BPS,
                             0.0,
                             if matches!(direction, crate::model::TradeDirection::Short) {
                                 &eval_short_jepa_mask
@@ -1340,7 +1340,7 @@ impl PaperTradingBot {
                     &long_params,
                     capital,
                     0.95,
-                    2.0,
+                    tr_data::BACKTEST_SLIPPAGE_BPS,
                     0.0,
                     &eval_long_jepa_mask,
                     &eval_long_ai_mask,
@@ -1375,7 +1375,7 @@ impl PaperTradingBot {
                     &long_params,
                     capital,
                     0.95,
-                    2.0,
+                    tr_data::BACKTEST_SLIPPAGE_BPS,
                     0.0,
                     &fallback_long_jepa,
                     &vec![true; bars.len()],
@@ -1404,7 +1404,7 @@ impl PaperTradingBot {
                 &long_params,
                 capital,
                 0.95,
-                2.0,
+                tr_data::BACKTEST_SLIPPAGE_BPS,
                 0.0,
                 &pair_long_jepa,
                 &[],
@@ -1418,7 +1418,7 @@ impl PaperTradingBot {
                 &short_params,
                 capital,
                 0.95,
-                2.0,
+                tr_data::BACKTEST_SLIPPAGE_BPS,
                 0.0,
                 &pair_short_jepa,
                 &[],

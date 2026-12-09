@@ -148,7 +148,7 @@ mod tests {
             stop_loss_pct: 0.05,
             ..Default::default()
         };
-        let res = run_backtest("US.ANT", 1, &bars, &params, 100_000.0, 0.95, 2.0, 0.0);
+        let res = run_backtest("US.ANT", 1, &bars, &params, 100_000.0, 0.95, tr_data::BACKTEST_SLIPPAGE_BPS, 0.0);
         assert_eq!(res.symbol, "US.ANT");
         assert!(res.ending_equity > 0.0);
     }

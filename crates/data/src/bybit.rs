@@ -28,6 +28,9 @@ pub const PAPER_ONLY: bool = true;
 /// live strategy decision is made outside the paper signal path.
 pub const LIVE_MIRROR_ENABLED: bool = false;
 pub const ISOLATED_LEVERAGE: u8 = 11;
+/// Baseline historical execution impact used when no timestamp-matched BBO
+/// snapshot exists in the persistent market-event cache.
+pub const BACKTEST_SLIPPAGE_BPS: f64 = 2.0;
 pub const MAX_CONCURRENT_POSITIONS: usize = 1;
 pub const MAKER_FEE_RATE: f64 = 0.0002;
 pub const TAKER_FEE_RATE: f64 = 0.00055;
