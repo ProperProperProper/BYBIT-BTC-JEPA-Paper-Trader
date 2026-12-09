@@ -752,6 +752,12 @@ impl PaperTradingBot {
             .into_iter()
             .filter(|(_, pending)| pending.params.direction == crate::model::TradeDirection::Long)
             .collect();
+        // A restored open position owns the account. Never let a stale queued
+        // entry survive alongside it and re-enter immediately after a later
+        // exit tick.
+        for symbol in self.positions.keys() {
+            self.pending_entries.remove(symbol);
+        }
         self.last_backtest_completed_ts = state.last_backtest_completed_ts;
         self.last_session_open = state.last_session_open;
         self.strategy_lock_until_ts = state.strategy_lock_until_ts;
@@ -984,6 +990,8 @@ impl PaperTradingBot {
 
     /// Executes a causal completed-candle backtest using Bybit isolated 11x sizing & taker fees.
     pub fn run_backtest(&self, symbol: &str, bars: &[Bar], params: &StrategyParams) -> BacktestResult {
+        let mut long_params = params.clone();
+        long_params.direction = crate::model::TradeDirection::Long;
         let capital = self.total_super_balance.max(DEFAULT_TESTING_BALANCE);
         let iv = normalize_strategy_interval(self.active_interval);
         let agg = resolve_interval_bars(bars, None, iv);
@@ -993,15 +1001,12 @@ impl PaperTradingBot {
             symbol,
             iv,
             eval_bars,
-            params,
+            &long_params,
             capital,
             tr_data::EXECUTION_ALLOCATION,
             tr_data::BACKTEST_SLIPPAGE_BPS,
             tr_data::EXECUTION_COMMISSION,
-            &crate::jepa::evaluate_jepa_causal_mask_for_direction(
-                eval_bars,
-                matches!(params.direction, crate::model::TradeDirection::Short),
-            ),
+            &crate::jepa::evaluate_jepa_causal_mask_for_direction(eval_bars, false),
             &ai_mask,
         )
     }
@@ -2310,7 +2315,7 @@ impl PaperTradingBot {
             } else {
                 None
             };
-            let (raw_interval, strat_params) =
+            let (raw_interval, mut strat_params) =
                 if let Some((interval, long_params, _short_params, _result)) = latest_unified.as_ref() {
                     (*interval, long_params.clone())
                 } else if sym == active_norm {
@@ -2320,11 +2325,12 @@ impl PaperTradingBot {
                 } else {
                     (STRATEGY_INTERVALS[0], StrategyParams::default())
                 };
+            strat_params.direction = crate::model::TradeDirection::Long;
             // BTCUSDT trades continuously. Keep the persisted optimizer-selected interval
             // active across the full 24x7 paper-trading loop; equity-market session clocks
             // must never alter crypto strategy cadence.
             let strat_interval = normalize_strategy_interval(raw_interval);
-            let long_params = latest_unified
+            let mut long_params = latest_unified
                 .as_ref()
                 .map(|(_, long, _, _)| long.clone())
                 .or_else(|| {
@@ -2336,6 +2342,7 @@ impl PaperTradingBot {
                     long.direction = crate::model::TradeDirection::Long;
                     long
                 });
+            long_params.direction = crate::model::TradeDirection::Long;
 
             // Live signals must have enough persisted 1m history for the
             // selected aggregate interval and grid lookback. A fresh process
@@ -2489,7 +2496,7 @@ impl PaperTradingBot {
                     snapshot_target_cap,
                     position_params.grid_intervals,
                 );
-                position_params.take_profit_pct = managed_target * crate::grid::ACTIVE_TP_FRACTION;
+                position_params.take_profit_pct = crate::grid::profitable_active_tp_pct(managed_target);
                 position_params.grid_intervals = managed_intervals;
                 position_params.stop_loss_pct = crate::grid::market_adaptive_stop(
                     position_params.direction,
@@ -2504,7 +2511,7 @@ impl PaperTradingBot {
                     if snapshot.stop_cap_pct <= 0.0 {
                         snapshot.stop_cap_pct = snapshot_stop_cap;
                     }
-                    let target = pos.entry_price * (1.0 + managed_target);
+                    let target = pos.entry_price * (1.0 + managed_target * crate::grid::ACTIVE_TP_FRACTION);
                     snapshot.exit_grid = Some(crate::grid::target_grid(pos.entry_price, target, managed_intervals));
                 }
                 // An open position owns the immutable strategy snapshot from
@@ -2654,6 +2661,11 @@ impl PaperTradingBot {
                     } else {
                         self.positions.insert(sym.clone(), next_pos);
                     }
+                    // A pending signal can only belong to a flat account. If
+                    // state was restored across an outage, discard it after
+                    // this exit so it cannot create a same-tick or stale
+                    // re-entry.
+                    self.pending_entries.remove(&sym);
                     // Keep the candle guard after exits as well as entries.
                     // Ordinary reversals and duplicate signals cannot act
                     // twice on one completed candle.
@@ -2825,13 +2837,13 @@ impl PaperTradingBot {
                             position_params.take_profit_pct,
                             position_params.grid_intervals,
                         );
-                        position_params.take_profit_pct = target_pct * crate::grid::ACTIVE_TP_FRACTION;
+                        position_params.take_profit_pct = crate::grid::profitable_active_tp_pct(target_pct);
                         position_params.stop_loss_pct = crate::grid::market_adaptive_stop(
                             position_params.direction,
                             &rolling_signal_bars,
                             position_params.stop_loss_pct,
                         );
-                        let target_price = entry_price * (1.0 + target_pct);
+                        let target_price = entry_price * (1.0 + target_pct * crate::grid::ACTIVE_TP_FRACTION);
                         let entry_to_target_grid = crate::grid::target_grid(entry_price, target_price, grid_intervals);
                         let notional = qty * entry_price;
                         let fee = tr_data::calculate_bybit_execution_fee(notional, false);

@@ -8,6 +8,17 @@ use tr_core::Bar;
 /// ceiling. The ceiling remains visible as the red grid boundary.
 pub const ACTIVE_TP_FRACTION: f64 = 0.70;
 
+/// Minimum underlying move required for a long TP to remain net-positive after
+/// one taker fee on entry, one taker fee on exit, and modeled slippage on both
+/// marketable fills. The small buffer avoids classifying a fee tie as profit.
+pub fn minimum_profitable_tp_pct() -> f64 {
+    (2.0 * tr_data::TAKER_FEE_RATE + 2.0 * (tr_data::BACKTEST_SLIPPAGE_BPS / 10_000.0) + 0.0001).max(0.0)
+}
+
+pub fn profitable_active_tp_pct(grid_ceiling_pct: f64) -> f64 {
+    (grid_ceiling_pct * ACTIVE_TP_FRACTION).max(minimum_profitable_tp_pct())
+}
+
 /// Derives a causal profit target and grid density from completed market bars.
 /// This deliberately mirrors the measured profit-taking analysis: average the
 /// recent favorable 4-minute moves, use 70% of that move, and never read a

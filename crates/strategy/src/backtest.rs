@@ -78,7 +78,7 @@ fn dynamic_entry_params(params: &crate::model::StrategyParams, completed: &[Bar]
         adjusted.take_profit_pct,
         adjusted.grid_intervals,
     );
-    adjusted.take_profit_pct = target;
+    adjusted.take_profit_pct = target * crate::grid::ACTIVE_TP_FRACTION;
     adjusted.grid_intervals = intervals;
     adjusted.stop_loss_pct = crate::grid::market_adaptive_stop(params.direction, completed, adjusted.stop_loss_pct);
     adjusted
@@ -520,7 +520,7 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
                 // influence the position-specific TP/SL/grid adaptation.
                 let mut effective_params = dynamic_entry_params(params, &candles[..candle_index]);
                 let grid_ceiling_pct = effective_params.take_profit_pct;
-                effective_params.take_profit_pct *= crate::grid::ACTIVE_TP_FRACTION;
+                effective_params.take_profit_pct = crate::grid::profitable_active_tp_pct(grid_ceiling_pct);
                 position_params = effective_params.clone();
                 let notional = qty * fill_p;
                 let entry_comm =
