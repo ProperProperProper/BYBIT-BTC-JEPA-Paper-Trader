@@ -379,6 +379,10 @@ pub fn load_latest_unified_promoted(
                 interval = None;
                 break;
             };
+            if direction != "Combined" && result.total_trades < crate::model::MIN_BACKTEST_TRADES {
+                interval = None;
+                break;
+            }
             let Ok(params) = serde_json::from_str::<StrategyParams>(&params_json) else {
                 interval = None;
                 break;
@@ -440,6 +444,9 @@ pub fn load_latest_unified_directional_results(root: &Path, symbol: &str) -> Opt
             break;
         }
         let result = serde_json::from_str::<BacktestResult>(&raw).ok()?;
+        if result.total_trades < crate::model::MIN_BACKTEST_TRADES {
+            return None;
+        }
         match direction.as_str() {
             "Long" => long = Some(result),
             "Short" => short = Some(result),
