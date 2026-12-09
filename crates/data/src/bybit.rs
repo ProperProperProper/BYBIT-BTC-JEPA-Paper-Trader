@@ -137,6 +137,8 @@ pub struct BybitClient {
     base: String,
     creds: Option<BybitCredentials>,
     latest_bbo: Arc<RwLock<Option<(i64, f64, f64)>>>,
+    latest_rest_quote: Arc<RwLock<Option<(i64, f64)>>>,
+    last_rest_quote_attempt: Arc<RwLock<Option<i64>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -164,6 +166,8 @@ impl BybitClient {
             base: base.trim_end_matches('/').into(),
             creds: BybitCredentials::from_keychain_or_env(),
             latest_bbo: Arc::new(RwLock::new(None)),
+            latest_rest_quote: Arc::new(RwLock::new(None)),
+            last_rest_quote_attempt: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -765,6 +769,24 @@ impl BybitClient {
         {
             return Ok((bid + ask) / 2.0);
         }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if let Some((ts, price)) = *self.latest_rest_quote.read().await
+            && now_ms - ts < 5_000
+        {
+            return Ok(price);
+        }
+        {
+            let last_attempt = *self.last_rest_quote_attempt.read().await;
+            if last_attempt.is_some_and(|ts| now_ms - ts < 5_000) {
+                if let Some((ts, price)) = *self.latest_rest_quote.read().await
+                    && now_ms - ts < 30_000
+                {
+                    return Ok(price);
+                }
+                bail!("Bybit ticker REST cooldown active");
+            }
+        }
+        *self.last_rest_quote_attempt.write().await = Some(now_ms);
         let v: Value = self
             .http
             .get(format!("{}/v5/market/tickers", self.base))
@@ -777,12 +799,14 @@ impl BybitClient {
         if v["retCode"].as_i64() != Some(0) {
             bail!("Bybit ticker rejected request");
         }
-        v["result"]["list"]
+        let price = v["result"]["list"]
             .as_array()
             .and_then(|a| a.first())
             .and_then(|x| x["lastPrice"].as_str())
             .and_then(|s| s.parse().ok())
-            .ok_or_else(|| anyhow::anyhow!("Bybit BTCUSDT ticker unavailable"))
+            .ok_or_else(|| anyhow::anyhow!("Bybit BTCUSDT ticker unavailable"))?;
+        *self.latest_rest_quote.write().await = Some((now_ms, price));
+        Ok(price)
     }
 
     /// Returns the latest BTCUSDT price and Bybit's rolling 24-hour reference price.

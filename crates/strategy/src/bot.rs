@@ -356,6 +356,10 @@ pub struct PaperTradingBot {
     /// Last authenticated unified-wallet balance read, rate-limited to once
     /// per minute so sizing stays current without REST polling every tick.
     pub last_live_balance_sync_ts: Option<i64>,
+    /// Funding history is supplementary accounting data, not a per-tick feed.
+    last_funding_sync_ts: Option<i64>,
+    /// Prevent repeated REST candle recovery while the WebSocket is reconnecting.
+    last_candle_recovery_ts: Option<i64>,
     // Active symbol convenience projections for UI:
     pub position_qty: f64,
     pub entry_price: f64,
@@ -415,6 +419,8 @@ impl PaperTradingBot {
             status_message: "Initialized".to_string(),
             network_retry_after_ts: None,
             last_live_balance_sync_ts: None,
+            last_funding_sync_ts: None,
+            last_candle_recovery_ts: None,
         };
         let _ = bot.reload_config();
         if let Err(e) = bot.restore_state() {
@@ -535,7 +541,7 @@ impl PaperTradingBot {
         Ok(())
     }
 
-    async fn fetch_1m_bybit(&self, sym: &str, limit: usize) -> Vec<Bar> {
+    async fn fetch_1m_bybit(&mut self, sym: &str, limit: usize) -> Vec<Bar> {
         if sym.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL) {
             // The dedicated Bybit WebSocket persists each kline before the paper
             // loop wakes. Prefer that current cache so interval construction is
@@ -549,6 +555,11 @@ impl PaperTradingBot {
             {
                 return cached;
             }
+            let now = chrono::Utc::now().timestamp();
+            if self.last_candle_recovery_ts.is_some_and(|last| now - last < 30) {
+                return tr_data::BarCache::open(&cache_path).ok().and_then(|c| c.load(sym, Timeframe::M1, limit).ok()).unwrap_or_default();
+            }
+            self.last_candle_recovery_ts = Some(now);
             // Recovery is bounded and active: a transient websocket/REST
             // failure should repair the cache quickly instead of merely
             // pausing the strategy. Three short retries avoid both stale
@@ -1722,13 +1733,16 @@ impl PaperTradingBot {
         // Backfill the authoritative Bybit settlement events alongside candles.
         // SQLite's (symbol, kind, timestamp) key makes this safe on every
         // scheduler retry and after application restarts.
-        if let Ok(events) =
-            self.bybit.fetch_funding_history((now_ts - tr_data::TESTING_WINDOW_SECONDS) * 1_000, now_ts * 1_000).await
-            && let Ok(mut cache) = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
-        {
-            for event in events {
-                let payload = serde_json::json!({ "rate": event.rate, "ts": event.ts * 1_000 }).to_string();
-                cache.store_market_event("funding", event.ts, &payload)?;
+        if self.last_funding_sync_ts.is_none_or(|last| now_ts - last >= 3_600) {
+            self.last_funding_sync_ts = Some(now_ts);
+            if let Ok(events) =
+                self.bybit.fetch_funding_history((now_ts - tr_data::TESTING_WINDOW_SECONDS) * 1_000, now_ts * 1_000).await
+                && let Ok(mut cache) = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
+            {
+                for event in events {
+                    let payload = serde_json::json!({ "rate": event.rate, "ts": event.ts * 1_000 }).to_string();
+                    cache.store_market_event("funding", event.ts, &payload)?;
+                }
             }
         }
         let cache_opt = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3")).ok();
