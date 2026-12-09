@@ -23,6 +23,18 @@ pub fn market_adaptive_target(direction: TradeDirection, bars: &[Bar], base_targ
     (target, intervals.clamp(2, 20))
 }
 
+pub fn target_grid(entry: f64, target: f64, intervals: usize) -> GridLevels {
+    let count = intervals.clamp(2, 20);
+    let levels: Vec<f64> = (0..count).map(|i| entry + (target - entry) * i as f64 / (count - 1) as f64).collect();
+    GridLevels {
+        bottom: entry.min(target),
+        lower_mid: entry + (target - entry) * 0.25,
+        upper_mid: entry + (target - entry) * 0.50,
+        top: entry.max(target),
+        levels,
+    }
+}
+
 /// Calculates rolling causal price grid levels from prior completed high and low bars.
 pub fn calculate_grid_levels(lookback: usize, intervals: usize, highs: &[f64], lows: &[f64]) -> Option<GridLevels> {
     let lookback = lookback.max(2);

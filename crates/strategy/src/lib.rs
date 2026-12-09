@@ -32,7 +32,7 @@ pub use governor::{
     get_governor_state, pace_for_cooling,
 };
 pub use grid::{
-    calculate_grid_levels, evaluate_signals, get_market_session_phase, market_adaptive_target, strategy_signal_latest, utc_to_us_eastern,
+    calculate_grid_levels, evaluate_signals, get_market_session_phase, market_adaptive_target, strategy_signal_latest, target_grid, utc_to_us_eastern,
 };
 pub use model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, EntryMode, ExitMode, GridLevels, MarketSessionPhase, PaperPosition,

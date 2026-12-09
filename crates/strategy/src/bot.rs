@@ -2659,19 +2659,7 @@ impl PaperTradingBot {
                         } else {
                             entry_price * (1.0 + position_params.take_profit_pct)
                         };
-                        let grid_levels: Vec<f64> = (0..grid_intervals)
-                            .map(|i| {
-                                let f = i as f64 / (grid_intervals - 1) as f64;
-                                entry_price + (target_price - entry_price) * f
-                            })
-                            .collect();
-                        let entry_to_target_grid = GridLevels {
-                            bottom: entry_price.min(target_price),
-                            lower_mid: entry_price + (target_price - entry_price) * 0.25,
-                            upper_mid: entry_price + (target_price - entry_price) * 0.50,
-                            top: entry_price.max(target_price),
-                            levels: grid_levels,
-                        };
+                        let entry_to_target_grid = crate::grid::target_grid(entry_price, target_price, grid_intervals);
                         let notional = qty * entry_price;
                         let fee = tr_data::calculate_bybit_execution_fee(notional, false);
                         if sym == tr_data::BYBIT_SYMBOL {

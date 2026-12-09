@@ -405,6 +405,7 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
             // Bybit BTCUSDT perpetual lot size is 0.001 with isolated 11x sizing.
             let qty = if unit_cost > 0.0 { ((spend / unit_cost) * 1000.0).floor() / 1000.0 } else { 0.0 };
             if qty > 0.0 {
+                let effective_params = dynamic_entry_params(params, &candles[..candle_cursor]);
                 let notional = qty * fill_p;
                 let entry_comm =
                     if commission > 0.0 { commission } else { tr_data::calculate_bybit_execution_fee(notional, false) };
@@ -416,8 +417,9 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
                 exit_stage = 0;
                 last_exit_bar_time = None;
                 entry_time = candles[candle_cursor].ts.to_string();
-                entry_grid = execute_entry_grid;
-                risk_tracker = Some(RiskTracker::new(symbol.to_string(), fill_p, qty, params.clone()));
+                let target = if is_short { fill_p * (1.0 - effective_params.take_profit_pct) } else { fill_p * (1.0 + effective_params.take_profit_pct) };
+                entry_grid = Some(crate::grid::target_grid(fill_p, target, effective_params.grid_intervals));
+                risk_tracker = Some(RiskTracker::new(symbol.to_string(), fill_p, qty, effective_params));
             }
         }
 
@@ -779,7 +781,7 @@ pub fn run_combined_backtest_range_with_pivot(
         }
 
         if position.is_none()
-            && let Some((direction, grid, params)) = pending_entry.take()
+            && let Some((direction, _grid, params)) = pending_entry.take()
         {
             let fill_price = if matches!(direction, TradeDirection::Short) {
                 execution_open * (1.0 + slip)
@@ -803,7 +805,7 @@ pub fn run_combined_backtest_range_with_pivot(
                     entry_price: fill_price,
                     entry_fee: fee,
                     entry_time: candle.ts.to_string(),
-                    entry_grid: grid,
+                    entry_grid: crate::grid::target_grid(fill_price, if matches!(direction, TradeDirection::Short) { fill_price * (1.0 - position_params.take_profit_pct) } else { fill_price * (1.0 + position_params.take_profit_pct) }, position_params.grid_intervals),
                     params: position_params,
                     peak_price: fill_price,
                     exit_stage: 0,
