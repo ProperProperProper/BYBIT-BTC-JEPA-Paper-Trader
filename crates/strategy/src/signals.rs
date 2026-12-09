@@ -15,10 +15,6 @@ pub fn minimum_profitable_tp_pct() -> f64 {
     (2.0 * tr_data::TAKER_FEE_RATE + 0.0004).max(0.0)
 }
 
-pub fn profitable_active_tp_pct(grid_ceiling_pct: f64) -> f64 {
-    grid_ceiling_pct.max(minimum_profitable_tp_pct())
-}
-
 /// Causal ATR14 from completed bars only. The last bar in `bars` is already
 /// closed when this function is called by paper and replay.
 pub fn completed_atr14(bars: &[Bar]) -> Option<f64> {
@@ -43,39 +39,6 @@ pub fn atr_exit_distances(entry_price: f64, bars: &[Bar]) -> Option<(f64, f64)> 
         return None;
     }
     Some((EXIT_STOP_ATR * atr / entry_price, EXIT_TARGET_ATR * atr / entry_price))
-}
-
-/// Derives a causal profit target and grid density from completed market bars.
-/// This deliberately mirrors the measured profit-taking analysis: average the
-/// recent favorable 4-minute moves, use 70% of that move, and never read a
-/// forming candle or future price.
-pub fn market_adaptive_target(bars: &[Bar], base_target: f64, base_intervals: usize) -> (f64, usize) {
-    if let Some((_, target)) = atr_exit_distances(bars.last().map(|b| b.close).unwrap_or(0.0), bars) {
-        return (profitable_active_tp_pct(target), base_intervals.clamp(2, 20));
-    }
-    if bars.len() < 8 {
-        return (base_target, base_intervals.clamp(2, 20));
-    }
-    let sample = &bars[bars.len().saturating_sub(72)..];
-    let favorable_moves: Vec<f64> = sample
-        .iter()
-        .filter_map(|bar| {
-            let favorable = (bar.high - bar.open) / bar.open;
-            favorable.is_finite().then_some(favorable.max(0.0))
-        })
-        .filter(|m| *m > 0.0)
-        .collect();
-    if favorable_moves.is_empty() {
-        return (base_target, base_intervals.clamp(2, 20));
-    }
-    let average_move = favorable_moves.iter().sum::<f64>() / favorable_moves.len() as f64;
-    // `base_target` is the optimized ceiling captured for the position. The
-    // evidence-derived target is allowed to move both down and up inside that
-    // ceiling; feeding the prior adaptive result back here would permanently
-    // ratchet TP downward after one quiet sample.
-    let target = (average_move * 0.70).clamp(0.002, base_target.max(0.002));
-    let intervals = ((target / average_move.max(0.0001)) * base_intervals as f64).round() as usize;
-    (target, intervals.clamp(2, 20))
 }
 
 /// Derives a causal hard-stop distance from the recent adverse 4-minute move.
@@ -113,7 +76,7 @@ pub fn market_adaptive_stop(bars: &[Bar], base_stop: f64) -> f64 {
 
 /// The original BTC trend entry: a causal Donchian breakout with volatility,
 /// efficiency, EMA direction, VWAP displacement and volume confirmation.
-/// This deliberately does not inspect grid levels or moving-average crosses.
+/// This deliberately does not inspect moving-average crosses or any exit state.
 fn original_long_breakout(candles: &[Bar], i: usize, lookback: usize) -> bool {
     const ATR_N: usize = 14;
     const ATR_REGIME_N: usize = 50;
@@ -210,7 +173,7 @@ pub fn get_market_session_phase(_ts: i64) -> MarketSessionPhase {
     MarketSessionPhase::OpenSessionActive
 }
 
-/// Evaluates grid signals over a sequence of candlestick bars.
+/// Evaluates causal breakout signals over a sequence of completed candlesticks.
 pub fn evaluate_signals(candles: &[Bar], _params: &StrategyParams) -> Vec<StrategySignal> {
     let mut signals = Vec::with_capacity(candles.len());
     let lookback = 45usize;
@@ -251,7 +214,7 @@ pub fn evaluate_signals(candles: &[Bar], _params: &StrategyParams) -> Vec<Strate
 /// Evaluates the strategy signal for the latest completed candle.
 pub fn strategy_signal_latest(candles: &[Bar], params: &StrategyParams) -> anyhow::Result<StrategySignal> {
     let signals = evaluate_signals(candles, params);
-    signals.into_iter().last().ok_or_else(|| anyhow::anyhow!("insufficient candles for grid strategy"))
+    signals.into_iter().last().ok_or_else(|| anyhow::anyhow!("insufficient completed candles for breakout strategy"))
 }
 
 #[cfg(test)]
@@ -287,24 +250,5 @@ mod tests {
         let stop = market_adaptive_stop(&bars, 0.05);
         assert!((stop - 0.015).abs() < 1e-9);
         assert!(market_adaptive_stop(&bars, 0.01) <= 0.01);
-    }
-
-    #[test]
-    fn adaptive_target_uses_entry_cap_without_self_ratchet() {
-        let strong_bars: Vec<Bar> = (0..12)
-            .map(|i| Bar { ts: i, open: 100.0, high: 102.0, low: 99.5, close: 101.0, volume: 1_000.0 })
-            .collect();
-        let (target, intervals) = market_adaptive_target(&strong_bars, 0.03, 4);
-        assert!((target - 0.014).abs() < 1e-9);
-        assert_eq!(intervals, 3);
-
-        // A later call with the original optimized cap can move the target up;
-        // passing the prior adaptive result as the cap would incorrectly make
-        // this permanently non-increasing.
-        let stronger_bars: Vec<Bar> = (0..12)
-            .map(|i| Bar { ts: i, open: 100.0, high: 103.0, low: 99.5, close: 102.0, volume: 1_000.0 })
-            .collect();
-        let (stronger_target, _) = market_adaptive_target(&stronger_bars, 0.03, 4);
-        assert!(stronger_target > target);
     }
 }

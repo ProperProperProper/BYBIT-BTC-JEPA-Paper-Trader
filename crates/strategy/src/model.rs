@@ -45,7 +45,7 @@ impl MarketSessionPhase {
     pub fn description(&self) -> &'static str {
         match self {
             Self::IdleOffSession => "Off-session idle state.",
-            Self::WakingPreSession => "Pre-session warm-up: ingesting quotes & calculating grid levels.",
+            Self::WakingPreSession => "Pre-session warm-up: ingesting quotes and calculating risk state.",
             Self::OpenSessionActive => {
                 "Bybit BTCUSDT linear perpetual session active (11x isolated paper mode; fixed 4m candles)."
             }

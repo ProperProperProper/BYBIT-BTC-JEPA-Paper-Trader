@@ -65,7 +65,7 @@ pub fn aggregate_bars(bars_1m: &[Bar], interval_minutes: usize) -> Vec<Bar> {
 /// deliberately locked to 4 minutes.
 pub const STRATEGY_INTERVALS: [usize; 1] = [4];
 // Four-minute BTCUSDT research bounds. The lower bound is one candle (the
-// grid implementation enforces its two-candle warmup); the upper bounds cover
+// one-candle warmup); the upper bounds cover
 // the full 12-hour decision window without allowing multi-day stale context.
 
 static OPTIMIZER_COMPLETED: AtomicUsize = AtomicUsize::new(0);
@@ -248,8 +248,6 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
         // and therefore spun forever before evaluation began.
         let min_rel_volume = 0.15 + (((attempt.wrapping_mul(7_919)) % 1_850_001) as f64 / 1_000_000.0);
         attempt = attempt.wrapping_add(1);
-        // Retained only for deserializing old configs; SMA is not an entry or
-        // exit dimension in the canonical ATR/order-engine strategy.
         let candidate = StrategyParams {
             direction: base.direction,
             // Keep the randomized search balanced so every cycle tests both

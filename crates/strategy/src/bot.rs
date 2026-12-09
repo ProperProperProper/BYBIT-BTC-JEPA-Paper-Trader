@@ -2268,7 +2268,7 @@ impl PaperTradingBot {
                 .unwrap_or_else(|| strat_params.clone());
 
             // Live signals must have enough persisted 1m history for the
-            // selected aggregate interval and grid lookback. A fresh process
+            // selected aggregate interval and breakout lookback. A fresh process
             // otherwise sees only the REST tail and silently cannot produce
             // signals for the selected interval.
             let required_1m_bars = strat_interval.saturating_mul(47).max(1_000);
@@ -2346,7 +2346,6 @@ impl PaperTradingBot {
             // A signal is actionable only on the newest completed aggregate
             // candle. Never carry a historical cross forward into a later tick.
             let latest_long_signal = long_signals.iter().rev().find(|signal| signal.bar_time == decision_bar_time);
-            let latest_signal = latest_long_signal;
             let entry_long_signal = latest_long_signal;
 
             // A. Check exit if this symbol currently holds an open position
@@ -2374,12 +2373,6 @@ impl PaperTradingBot {
                     pos.strategy_snapshot.as_ref().map(|s| s.params.clone()).unwrap_or_else(|| strat_params.clone());
                 // Exit levels are immutable once the position opens. ATR14 is
                 // measured at entry and is not recomputed on each quote.
-                // Exit-signal parity is defined by the promoted strategy
-                // stream used by the optimizer/backtest. Position-specific
-                // TP/SL/grid adaptation remains in `position_params` and the
-                // snapshot grid, but it must not silently create a different
-                // candle signal in paper than the replay evaluated.
-                let position_latest_signal = latest_signal;
                 let mut risk_tracker = RiskTracker::new(sym.clone(), pos.entry_price, pos.qty, position_params.clone());
                 risk_tracker.exit_stage = pos.exit_stage;
                 let completed_close = rolling_signal_bars.last().map(|bar| bar.close).unwrap_or(current_price);
@@ -2408,13 +2401,6 @@ impl PaperTradingBot {
                 pos.trailing_armed = risk_tracker.is_trailing_armed();
                 pos.trailing_stop_price = risk_tracker.trailing_stop_price();
 
-                // Close an old-direction position before taking a newly
-                // selected opposite-direction signal. The entry block below
-                // is allowed to run only after this position has been removed;
-                // when live mirroring is enabled, mirror_live_order returns
-                // only after Bybit confirms the full reduce-only fill.
-                let reversal = false;
-                let strategy_exit = position_latest_signal.is_some_and(|sig| sig.exit_signal);
                 let decision_bar_time = if decision_bar_time > 0 { decision_bar_time } else { now_ts };
                 let action = adaptive_exit_decision(AdaptiveExitInput {
                     entry_price: pos.entry_price,
@@ -2425,11 +2411,6 @@ impl PaperTradingBot {
                     bar_time: decision_bar_time,
                     last_exit_bar_time: pos.last_exit_bar_time,
                     risk_reason,
-                    strategy_exit,
-                    reversal,
-                    // Partial-exit sizing is based on the position's adaptive
-                    // TP grid, not the raw entry-analysis range grid from the
-                    // newest signal. This is the same grid used by replay.
                 });
                 let (exit_qty, reason, full_exit) = match action {
                     AdaptiveExitAction::Hold => (0.0, "", false),
@@ -2441,7 +2422,7 @@ impl PaperTradingBot {
                         .map(|trigger| {
                             // Backtest and paper use the same marketable long-exit
                             // impact for an intrabar trigger. Previously paper used
-                            // the raw trigger, overstating TP/profit-lock fills.
+                            // the raw trigger, overstating take-profit fills.
                             long_trigger_fill_price(trigger, tr_data::PAPER_SLIPPAGE_BPS)
                         })
                         .unwrap_or_else(|| {
@@ -2450,9 +2431,8 @@ impl PaperTradingBot {
                                 current_price * (1.0 - slip)
                             })
                         });
-                    // Risk and TECHNICAL exits are protective decisions and must not
-                    // remain stranded behind a PostOnly order. Reversals and
-                    // grid exits retain the maker path.
+                    // Protective exits must not remain stranded behind a
+                    // PostOnly order.
                     let emergency =
                         risk_reason.is_some() || reason.starts_with("TECHNICAL") || reason == "FULL_MINIMUM_LOT_EXIT";
                     if let Err(error) =
@@ -2549,8 +2529,7 @@ impl PaperTradingBot {
                     // re-entry.
                     self.pending_entries.remove(&sym);
                     // Keep the candle guard after exits as well as entries.
-                    // Ordinary reversals and duplicate signals cannot act
-                    // twice on one completed candle.
+                    // Duplicate signals cannot act twice on one completed candle.
                     if decision_bar_time > 0 {
                         self.last_traded_bar_time.insert(sym.clone(), decision_bar_time);
                     }
@@ -2593,9 +2572,8 @@ impl PaperTradingBot {
             }
 
             // B. Handle Flat Position Entry. This is deliberately a separate
-            // check rather than an `else`: a direction reversal can submit the
-            // opposite paper order in this same quote tick, but only after the
-            // old position has been confirmed closed locally/at Bybit.
+            // check rather than an `else`: an entry can only submit after the
+            // account is confirmed flat locally/at Bybit.
             if !self.positions.contains_key(&sym) {
                 if !paper_entry_authorized {
                     self.pending_entries.remove(&sym);

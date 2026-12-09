@@ -158,9 +158,7 @@ fn round_tick(price: f64) -> f64 {
     (price / TICK_SIZE).round() * TICK_SIZE
 }
 
-/// One causal decision from the shared adaptive exit engine. Hard risk and
-/// direction reversal decisions are always full exits; profit-taking decisions
-/// may reduce the position while keeping one position open.
+/// One causal decision from the shared ATR14 exit engine.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AdaptiveExitAction {
     Hold,
@@ -177,8 +175,6 @@ pub struct AdaptiveExitInput<'a> {
     pub bar_time: i64,
     pub last_exit_bar_time: Option<i64>,
     pub risk_reason: Option<&'a str>,
-    pub strategy_exit: bool,
-    pub reversal: bool,
 }
 
 fn stable_reason(reason: Option<&str>) -> &'static str {
@@ -190,9 +186,8 @@ fn stable_reason(reason: Option<&str>) -> &'static str {
     }
 }
 
-/// Shared paper/backtest/optimizer exit policy. It is intentionally pure: all
-/// inputs are from the entry snapshot, the current quote, a completed-candle
-/// grid, and the latest completed-candle TECHNICAL forecast.
+/// Shared paper/backtest/optimizer ATR14 exit policy. It is intentionally pure:
+/// all inputs are from the entry snapshot, current quote, and causal risk state.
 pub fn adaptive_exit_decision(input: AdaptiveExitInput<'_>) -> AdaptiveExitAction {
     if input.qty <= 0.0 || input.entry_price <= 0.0 || input.current_price <= 0.0 {
         return AdaptiveExitAction::Hold;
@@ -200,13 +195,13 @@ pub fn adaptive_exit_decision(input: AdaptiveExitInput<'_>) -> AdaptiveExitActio
     if matches!(input.risk_reason, Some("STOP_LOSS")) {
         return AdaptiveExitAction::Full { reason: "STOP_LOSS" };
     }
-    let risk_profit = matches!(input.risk_reason, Some("TAKE_PROFIT" | "PROFIT_LOCK" | "TRAILING_STOP"));
+    let risk_profit = matches!(input.risk_reason, Some("TAKE_PROFIT" | "TRAILING_STOP"));
     let new_bar = input.last_exit_bar_time != Some(input.bar_time);
     if !new_bar {
         return AdaptiveExitAction::Hold;
     }
     // Signal-driven exits are intentionally disabled. The canonical long bot
-    // exits only through the persistent full-position STOP_MARKET/TP order.
+    // exits only through the persistent ATR14 STOP_MARKET/TP state machine.
     if risk_profit {
         return AdaptiveExitAction::Full { reason: stable_reason(input.risk_reason) };
     }
@@ -243,7 +238,7 @@ pub fn exit_fill_accounting(
     (gross, costs, net, released_margin, entry_fee)
 }
 
-/// Evaluates intrabar risk exits and TECHNICAL-compatible dynamic trailing stops.
+/// Evaluates intrabar ATR14 hard-stop, target, and trailing exits.
 #[derive(Debug, Clone)]
 pub struct RiskTracker {
     pub symbol: String,
@@ -428,8 +423,6 @@ mod tests {
             bar_time: 120,
             last_exit_bar_time: None,
             risk_reason: Some("TAKE_PROFIT"),
-            strategy_exit: false,
-            reversal: false,
         });
         let AdaptiveExitAction::Full { reason } = action else { panic!("expected full exit") };
         assert_eq!(reason, "TAKE_PROFIT");

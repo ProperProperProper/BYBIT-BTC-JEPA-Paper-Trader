@@ -43,9 +43,7 @@ pub use optimizer::{
     strategy_timeframe,
 };
 pub use runner::{BotCommand, BotSnapshot, PaperTradingRunner};
-pub use signals::{
-    evaluate_signals, get_market_session_phase, market_adaptive_target, strategy_signal_latest, utc_to_us_eastern,
-};
+pub use signals::{evaluate_signals, get_market_session_phase, strategy_signal_latest, utc_to_us_eastern};
 pub use storage::{
     LiveExecutionFill, LivePositionRisk, load_latest_unified_directional_results, load_latest_unified_promoted,
     load_live_execution_fills, load_live_position_risk, load_profitable_params, load_promoted_params,
