@@ -1,26 +1,119 @@
-## QFEX
+# Migration Plan (grep audit, Long)
 
-## DRBT
+Generated with grep -rn (rg unavailable). Counts = matching lines in *.rs.
 
-## Congress
+## `TradeDirection`
+- `./crates/strategy/src/bot.rs` (35 hits)
+- `./crates/strategy/src/backtest.rs` (18 hits)
+- `./crates/strategy/src/optimizer.rs` (11 hits)
+- `./crates/strategy/src/model.rs` (10 hits)
+- `./crates/strategy/src/exits.rs` (10 hits)
+- `./crates/strategy/src/grid.rs` (7 hits)
+- `./crates/strategy/src/storage.rs` (6 hits)
+- `./crates/strategy/tests/parity_regressions.rs` (5 hits)
+- `./crates/strategy/src/lib.rs` (1 hits)
+- `./app/tests/test_bybit_backtest.rs` (1 hits)
 
-## Yahoo
+## `ExitMode|grid_|Grid|SmaF|sma_`
+- `./crates/strategy/src/model.rs` (27 hits)
+- `./crates/strategy/src/optimizer.rs` (26 hits)
+- `./crates/strategy/src/grid.rs` (21 hits)
+- `./crates/strategy/src/backtest.rs` (15 hits)
+- `./app/src/chart_view.rs` (15 hits)
+- `./app/tests/run_reoptimizer.rs` (14 hits)
+- `./app/src/strategy_view.rs` (11 hits)
+- `./crates/strategy/src/lib.rs` (9 hits)
+- `./crates/strategy/src/bot.rs` (9 hits)
+- `./app/src/layout.rs` (9 hits)
+- `./crates/core/src/indicators/levels.rs` (8 hits)
+- `./crates/strategy/tests/parity_regressions.rs` (4 hits)
+- `./app/tests/test_live_backtest.rs` (4 hits)
+- `./app/src/equity_view.rs` (3 hits)
+- `./app/src/dock.rs` (3 hits)
+- `./crates/strategy/src/storage.rs` (2 hits)
+- `./crates/core/src/indicators/momentum.rs` (2 hits)
+- `./app/src/widgets.rs` (2 hits)
+- `./app/src/app/trading.rs` (2 hits)
+- `./app/src/app/settings_view.rs` (2 hits)
+- `./app/src/app/palette_view.rs` (2 hits)
+- `./app/src/app/chrome.rs` (2 hits)
+- `./crates/core/src/indicators/registry.rs` (1 hits)
+- `./crates/core/src/indicators/mod.rs` (1 hits)
+- `./app/src/layouts.rs` (1 hits)
+- `./app/src/command.rs` (1 hits)
+- `./app/src/app/hotkeys_view.rs` (1 hits)
+- `./app/src/app/broker.rs` (1 hits)
+- `./app/src/app.rs` (1 hits)
 
-## JEPA
+## `ai_mask|TECHNICAL`
+- `./crates/strategy/src/bot.rs` (30 hits)
+- `./crates/strategy/src/backtest.rs` (13 hits)
+- `./crates/strategy/src/optimizer.rs` (5 hits)
+- `./crates/strategy/src/exits.rs` (2 hits)
+- `./app/src/app/chrome.rs` (2 hits)
+- `./crates/data/src/bybit.rs` (1 hits)
+- `./app/src/strategy_view.rs` (1 hits)
+- `./app/src/chart_view.rs` (1 hits)
 
-## ai_mask
+## `unified_replay|compat|legacy`
+- `./crates/broker/src/secrets.rs` (20 hits)
+- `./crates/strategy/src/storage.rs` (8 hits)
+- `./crates/strategy/src/backtest.rs` (5 hits)
+- `./crates/strategy/src/optimizer.rs` (4 hits)
+- `./crates/strategy/src/bot.rs` (4 hits)
+- `./crates/core/src/indicators/registry.rs` (4 hits)
+- `./crates/strategy/src/model.rs` (2 hits)
+- `./app/src/strategy_view.rs` (2 hits)
+- `./app/src/chart_view.rs` (2 hits)
+- `./app/src/app.rs` (2 hits)
+- `./crates/strategy/src/grid.rs` (1 hits)
+- `./crates/strategy/src/exits.rs` (1 hits)
+- `./crates/data/tests/live.rs` (1 hits)
+- `./crates/data/src/lib.rs` (1 hits)
+- `./crates/chart/src/headless.rs` (1 hits)
 
-## ExitMode
+## `sample::|SampleProvider|mod sample`
+- `./crates/data/src/sample.rs` (12 hits)
+- `./crates/data/src/lib.rs` (11 hits)
+- `./server/tests/gateway.rs` (7 hits)
+- `./crates/chart/src/scene.rs` (7 hits)
+- `./crates/data/src/web.rs` (3 hits)
+- `./app/src/worker.rs` (3 hits)
+- `./crates/chart/tests/render.rs` (2 hits)
+- `./crates/core/src/lib.rs` (1 hits)
+- `./crates/core/benches/indicators.rs` (1 hits)
+- `./crates/chart/examples/framebench.rs` (1 hits)
+- `./crates/chart/benches/frame.rs` (1 hits)
+- `./crates/broker/src/trading.rs` (1 hits)
+- `./crates/broker/src/lib.rs` (1 hits)
+- `./app/src/chart_view.rs` (1 hits)
+- `./app/src/app/trading.rs` (1 hits)
+- `./app/src/app/portfolio_view.rs` (1 hits)
+- `./app/src/app/options_view.rs` (1 hits)
 
-## SMA
+## `demo::|DemoAccount|mod demo`
+- `./app/src/app/trading.rs` (13 hits)
+- `./app/src/app/demo.rs` (9 hits)
+- `./app/src/app.rs` (3 hits)
+- `./crates/broker/src/lib.rs` (1 hits)
+- `./app/src/equity_view.rs` (1 hits)
+- `./app/src/chart_view.rs` (1 hits)
+- `./app/src/app/portfolio_view.rs` (1 hits)
 
-## PGRID
+## `QFEX|DRBT|Congress|Yahoo|JEPA|PGRID`
+- `./crates/data/src/paper.rs` (3 hits)
+- `./crates/broker/src/demo.rs` (3 hits)
+- `./app/src/app/chrome.rs` (2 hits)
+- `./crates/strategy/src/storage.rs` (1 hits)
+- `./crates/strategy/src/bot.rs` (1 hits)
+- `./crates/proto/src/lib.rs` (1 hits)
+- `./crates/core/src/timeframe.rs` (1 hits)
+- `./crates/core/src/indicators/registry.rs` (1 hits)
+- `./crates/broker/src/model.rs` (1 hits)
+- `./app/tests/test_live_backtest.rs` (1 hits)
+- `./app/src/strategy_view.rs` (1 hits)
+- `./app/src/command.rs` (1 hits)
+- `./app/src/app/broker.rs` (1 hits)
 
-## TradeDirection
-
-## TECHNICAL
-
-## sample
-
-## demo
-
+## Phase order
+P2 TradeDirection -> P3 ExitMode/grid/SMA -> P4 ai_mask/TECHNICAL -> P5 compat wrappers -> P6 sample.rs -> P7 demo modules -> P8 text -> P9 validation -> P10 handoff.
