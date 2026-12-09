@@ -86,61 +86,58 @@ impl BacktestPaneState {
         header_ui.vertical(|ui| {
             ui.set_min_height(dp(24.0));
             ui.horizontal_centered(|ui| {
-            ui.add_space(dp(8.0));
-            ui.label(RichText::new("🔬 BACKTEST RUNNER").font(mono(11.0)).strong().color(amber()));
-            ui.label(RichText::new("·").color(muted()));
-            let sec = tr_data::security(&self.symbol);
-            ui.label(RichText::new(&sec.ticker).font(mono(11.5)).strong().color(text()));
-            // The promoted object is one unified pair. The paper config's
-            // legacy single-direction field must not make this chart claim
-            // that only LONG or only SHORT is active.
-            let direction = "UNIFIED LONG/SHORT";
-            ui.label(RichText::new(direction).font(mono(11.0)).strong().color(amber()));
-            let intv_str = tr_strategy::format_interval_label(self.interval);
-            ui.label(RichText::new(format!("★ {}", intv_str)).font(mono(11.0)).color(up()));
-            ui.label(RichText::new("·").color(muted()));
-            let (_intv, return_pct, _wr, _pf, _trades, cum_pnl) = tr_strategy::symbol_promoted_stats(&sec.ticker);
-            let pnl_signed = if cum_pnl >= 0.0 { format!("+${cum_pnl:.2}") } else { format!("-${:.2}", cum_pnl.abs()) };
-            let pnl_col = if cum_pnl >= 0.0 { up() } else { down() };
-            ui.label(
-                RichText::new(format!("Cum PnL: {pnl_signed} ({return_pct:+.1}%)"))
-                    .font(mono(11.0))
-                    .strong()
-                    .color(pnl_col),
-            );
-            ui.label(RichText::new("·").color(muted()));
-            ui.label(
-                RichText::new("Simulated PnL · NOT UNIFIED PIVOT RESULTS · entry campaigns, partial exit fills")
-                    .font(mono(10.0))
-                    .color(down()),
-            )
-            .on_hover_text(&self.status);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(dp(6.0));
-                if ui
-                    .button(RichText::new("📊 Lab").font(ui_font(10.5)))
-                    .on_hover_text("Open DRBT-Grid (Dynamic Range-Break Trend) Strategy Lab")
-                    .clicked()
-                {
-                    actions.push(Action::Command("STRAT".into()));
-                }
-                if ui
-                    .button(RichText::new("📈 Watchlist Chart").font(ui_font(10.5)).color(up()))
-                    .on_hover_text("Open clean standard Watchlist chart")
-                    .clicked()
-                {
-                    actions.push(Action::OpenChart(self.symbol.clone()));
-                }
-            });
+                ui.add_space(dp(8.0));
+                ui.label(RichText::new("🔬 BACKTEST RUNNER").font(mono(11.0)).strong().color(amber()));
+                ui.label(RichText::new("·").color(muted()));
+                let sec = tr_data::security(&self.symbol);
+                ui.label(RichText::new(&sec.ticker).font(mono(11.5)).strong().color(text()));
+                // The promoted object is one unified pair. The paper config's
+                let direction = "LONG-ONLY";
+                ui.label(RichText::new(direction).font(mono(11.0)).strong().color(amber()));
+                let intv_str = tr_strategy::format_interval_label(self.interval);
+                ui.label(RichText::new(format!("★ {}", intv_str)).font(mono(11.0)).color(up()));
+                ui.label(RichText::new("·").color(muted()));
+                let (_intv, return_pct, _wr, _pf, _trades, cum_pnl) = tr_strategy::symbol_promoted_stats(&sec.ticker);
+                let pnl_signed =
+                    if cum_pnl >= 0.0 { format!("+${cum_pnl:.2}") } else { format!("-${:.2}", cum_pnl.abs()) };
+                let pnl_col = if cum_pnl >= 0.0 { up() } else { down() };
+                ui.label(
+                    RichText::new(format!("Cum PnL: {pnl_signed} ({return_pct:+.1}%)"))
+                        .font(mono(11.0))
+                        .strong()
+                        .color(pnl_col),
+                );
+                ui.label(RichText::new("·").color(muted()));
+                ui.label(
+                    RichText::new("Simulated PnL · LONG-ONLY entry campaigns, partial exit fills")
+                        .font(mono(10.0))
+                        .color(down()),
+                )
+                .on_hover_text(&self.status);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(dp(6.0));
+                    if ui
+                        .button(RichText::new("📊 Lab").font(ui_font(10.5)))
+                        .on_hover_text("Open DRBT-Grid (Dynamic Range-Break Trend) Strategy Lab")
+                        .clicked()
+                    {
+                        actions.push(Action::Command("STRAT".into()));
+                    }
+                    if ui
+                        .button(RichText::new("📈 Watchlist Chart").font(ui_font(10.5)).color(up()))
+                        .on_hover_text("Open clean standard Watchlist chart")
+                        .clicked()
+                    {
+                        actions.push(Action::OpenChart(self.symbol.clone()));
+                    }
+                });
             });
             ui.horizontal(|ui| {
                 ui.add_space(dp(8.0));
                 ui.label(
-                    RichText::new("⚠ Standalone Long/Short results · NOT unified pivot results · not a paired replay")
-                        .font(mono(9.0))
-                        .color(amber()),
+                    RichText::new("⚠ Long-only production replay · simulated results").font(mono(9.0)).color(amber()),
                 )
-                .on_hover_text("Long and Short results are optimized independently for research display; their pivots and configurations are not mapped between directions.");
+                .on_hover_text("Results use the current long-only production configuration.");
             });
         });
 

@@ -700,11 +700,8 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                         .positions
                         .values()
                         .map(|p| {
-                            let signed = p.strategy_snapshot.as_ref().is_some_and(|s| {
-                                matches!(s.params.direction, tr_strategy::model::TradeDirection::Short)
-                            });
                             let delta = position_price(p) - p.entry_price;
-                            if signed { -p.qty * delta } else { p.qty * delta }
+                            p.qty * delta
                         })
                         .sum();
                     let has_perp_position = snap.positions.values().any(|p| p.strategy_snapshot.is_some());
@@ -743,13 +740,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                             } else {
                                 tr_broker::InstrumentKind::Crypto
                             },
-                            units: if p.strategy_snapshot.as_ref().is_some_and(|s| {
-                                matches!(s.params.direction, tr_strategy::model::TradeDirection::Short)
-                            }) {
-                                -p.qty
-                            } else {
-                                p.qty
-                            },
+                            units: p.qty,
                             price: Some(position_price(p)),
                             cost_basis: Some(p.entry_price),
                             multiplier: 1.0,
@@ -839,13 +830,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                             .values()
                             .map(|p| {
                                 let delta = position_price(p) - p.entry_price;
-                                if p.strategy_snapshot.as_ref().is_some_and(|s| {
-                                    matches!(s.params.direction, tr_strategy::model::TradeDirection::Short)
-                                }) {
-                                    -p.qty * delta
-                                } else {
-                                    p.qty * delta
-                                }
+                                p.qty * delta
                             })
                             .sum();
                         let has_perp = snap.positions.values().any(|p| p.strategy_snapshot.is_some());
@@ -873,13 +858,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                                     price: px,
                                     cost_price: p.entry_price,
                                     val: p.qty * px,
-                                    pl_val: if p.strategy_snapshot.as_ref().is_some_and(|s| {
-                                        matches!(s.params.direction, tr_strategy::model::TradeDirection::Short)
-                                    }) {
-                                        (p.entry_price - px) * p.qty
-                                    } else {
-                                        (px - p.entry_price) * p.qty
-                                    },
+                                    pl_val: (px - p.entry_price) * p.qty,
                                 }
                             })
                             .collect();
@@ -889,9 +868,6 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                         // to the separate demo-book history.
                         let mut orders = Vec::with_capacity(snap.trade_history.len() * 2);
                         for (idx, trade) in snap.trade_history.iter().enumerate() {
-                            let short = trade.strategy_snapshot.as_ref().is_some_and(|s| {
-                                matches!(s.params.direction, tr_strategy::model::TradeDirection::Short)
-                            });
                             let entry_ts = chrono::DateTime::parse_from_rfc3339(&trade.entry_time)
                                 .map(|t| t.timestamp())
                                 .unwrap_or(0);
@@ -899,10 +875,10 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                                 .map(|t| t.timestamp())
                                 .unwrap_or(entry_ts);
                             orders.push(tr_data::PaperOrder {
-                                order_id: format!("paper-trade-{idx}-{}", if short { "short" } else { "buy" }),
+                                order_id: format!("paper-trade-{idx}-buy"),
                                 symbol: tr_data::BYBIT_SYMBOL.into(),
                                 name: "BTCUSDT Perpetual".into(),
-                                side: if short { 2 } else { 1 },
+                                side: 1,
                                 order_type: 1,
                                 order_status: 11,
                                 qty: trade.qty,
@@ -916,10 +892,10 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                                 update_timestamp: entry_ts,
                             });
                             orders.push(tr_data::PaperOrder {
-                                order_id: format!("paper-trade-{idx}-{}", if short { "cover" } else { "sell" }),
+                                order_id: format!("paper-trade-{idx}-sell"),
                                 symbol: tr_data::BYBIT_SYMBOL.into(),
                                 name: format!("BTCUSDT Perpetual ({})", trade.reason),
-                                side: if short { 1 } else { 2 },
+                                side: 2,
                                 order_type: 1,
                                 order_status: 11,
                                 qty: trade.qty,
@@ -1508,6 +1484,8 @@ mod tests {
                     last_exit_bar_time: None,
                     realized_gross_pnl: 0.0,
                     realized_costs: 0.0,
+                    applied_funding_ts: Vec::new(),
+                    funding_pnl: 0.0,
                 },
             );
             bot.persist_state().unwrap();

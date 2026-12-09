@@ -12,16 +12,15 @@ The local paper engine is the sole strategy authority. The application is curren
 - Real Bybit data only, WebSocket-first; REST is recovery/backfill.
 - SQLite is authoritative for market data, paper state, strategy evidence, learning memory, and restart recovery; model artifacts are persisted alongside it.
 - 24x7 crypto operation; there is no equity-market session gate.
-- Long and short candidates are tested concurrently; every candidate receives one causal in-sample replay, then only the selected best long/short pair receives the single blind out-of-sample replay. Direction-run evidence is persisted independently.
-- A single `StrategyParams` is directional for low-level backtest APIs; the production paper configuration is always created and loaded as an independent Long/Short pair (`default_pair()`), never as a Long-only strategy.
+- Long candidates are tested with one causal replay and the selected long result receives the blind out-of-sample replay. The production configuration is strictly long-only.
 - The latest completed research cycle is the authoritative direction/interval selection; a newly promoted strategy is applied automatically when the paper account is flat.
 - Signals use completed candles only; unfinished candles cannot create or repaint signals.
 - A completed-candle signal is executed on the next available 4m candle, matching the future live-order execution model; no live order is placed during paper validation.
 - Optimizer candidates and paper strategies include trailing-stop parameters.
-- Short protective exits use a completed-candle bullish/opposing JEPA forecast; bearish logic is reserved for short continuation. Long protective exits use the corresponding bearish/opposing forecast.
+- Protective exits use completed-candle causal inputs; JEPA cannot create or veto the long entry.
 - All development, testing, deployment, and Git operations are restricted to this repository.
 
-The BTCUSDT production path does not load or trade QFEX/equity/Yahoo/Congress state. Legacy generic modules and fixtures remain in the workspace only for compatibility and tests; they are excluded from BTC paper, backtest, optimization, JEPA-training, and promotion paths.
+The BTCUSDT production path does not load or trade equity, Yahoo, Congress, or other legacy state. Legacy generic modules and fixtures remain in the workspace only for compatibility and tests; they are excluded from BTC paper, backtest, optimization, JEPA-training, and promotion paths.
 
 ## Architecture
 
@@ -58,23 +57,23 @@ Important stores:
 
 ### How the backtest and paper results work
 
-The optimizer searches long and short parameter sets independently on the same completed 4-minute candles. It then pairs the best long set with the best short set to form the unified strategy. Standalone long and short results are useful direction audits, but they do not represent the account constraint by themselves.
+The optimizer searches long parameters only on completed 4-minute candles and promotes only the long result that passes the active drawdown/return rules.
 
-The backtest banner explicitly labels the independent Long/Short audit figures as `NOT UNIFIED PIVOT RESULTS`: they are not a unified long-to-short/short-to-long pivot replay. The sidebar reports both unified replay and chart-audit counts so the independent markers remain visible without being confused with the paper-account result.
+The backtest banner identifies the result as the long-only causal replay. The sidebar reports the same long-only audit result used by paper trading.
 
-The unified replay and paper engine allow only one BTCUSDT position at a time. When a valid long signal arrives while a short is open, the short is closed first and the long is entered on the next available candle. A short signal does the opposite. The engine never holds long and short exposure simultaneously and never closes and re-enters on the same completed candle. This close-before-reverse behavior is intentional: it makes paper execution representative of the future live order sequence and prevents stale opposite exposure from distorting results.
+The paper engine allows only one BTCUSDT long position at a time. A valid long signal is entered on the next available candle and never repeats on the same completed candle.
 
-Signals are generated only on completed 4-minute candles. Execution is modeled on the next candle, with isolated 11x margin, taker fees, slippage, partial exits, trailing/protective exits, and one-position accounting. The backtest chart shows the persisted unified replay trades, while paper charts show the live paper fills. Therefore the unified paper result can be lower than the best standalone long or short result: the unified account must close, pay costs, and reverse using shared capital. That difference is expected and is the result that matters for live-paper parity.
+Signals are generated only on completed 4-minute candles. Execution is modeled on the next candle, with isolated 11x margin, taker fees, slippage, partial exits, trailing/protective exits, and one-position accounting. The backtest chart shows the persisted long-only replay trades, while the paper chart shows long-only paper fills.
 
-The engine uses the QFEX-compatible grid-cross entry contract for both directions: causal open-to-open grid crossing, configured entry mode, direction-matched candle confirmation, and relative-volume validation. Grid crossings and SMA crosses are also used for exits. The engine evaluates completed 4m locally aggregated candles with stop-loss, take-profit, trailing stops, isolated 11x margin, Bybit taker fees, and blind validation over the trailing 12 hours plus real indicator warmup candles. Positive-return results below the 15% drawdown limit qualify regardless of trade-count or session-count gates; sample size remains visible as an evidence warning. Long and short winners are selected independently and paired directly.
+The engine uses the long grid-cross entry contract: causal open-to-open crossing, configured entry mode, candle confirmation, and relative-volume validation. Grid crossings and SMA crosses are also used for exits. The engine evaluates completed 4m locally aggregated candles with stop-loss, take-profit, trailing stops, isolated 11x margin, Bybit taker fees, and blind validation over the trailing 12 hours plus real indicator warmup candles. Positive-return results below the 15% drawdown limit qualify; sample size remains visible as an evidence warning.
 
 Risk exits use the same shared `RiskTracker` in backtesting and paper execution. At entry, the target is capped from the largest favorable completed-candle excursion in the current 12-hour window and adjusted by causal JEPA direction/surprise; that target is frozen. Exit-grid levels are aligned between entry and the frozen target. Paper/backtest use taker-fee parity; leverage changes margin PnL, not trigger prices.
 
-The optimizer evaluates up to 200,000 randomized, deduplicated parameter combinations per production sweep, balanced between long and short directions. Long and short candidate groups run concurrently across five workers. Each candidate receives one causal replay; the selected pair is validated on the same completed-candle window and persisted as the unified paper configuration. The combined engine allows only one position, requires the existing position to close before reversing, and charges both sides' costs. JEPA supplies causal regime analysis, the entry-time TP cap, and protective exits; it cannot create or veto the core technical entry signal. Each interval records durable direction-run evidence and candidate counts.
+The optimizer evaluates up to 200,000 randomized, deduplicated long parameter combinations per production sweep. Each candidate receives one causal replay and the selected long result is validated on the same completed-candle window. JEPA supplies causal regime analysis, the entry-time TP cap, and protective exits; it cannot create or veto the core technical entry signal.
 
 One research cycle is requested at startup and repeats at the start of every local clock hour (`:00`). If a cycle is already running, the request is skipped rather than queued or restarted. Open paper positions are never replaced by a newly optimized strategy.
 
-Paper charts and backtest/winning-strategy charts are separate, but an open backtest pane follows the currently promoted 4m strategy and reloads combined long/short markers after promotion. Backtest markers remain snapshot-based between promotions and use the same one-position reversal model as the optimizer. Chart indicators are grouped by Long and Short; the on-chart `◉ Long` / `○ Long` and `◉ Short` / `○ Short` eye controls show or hide each side's grid and SMA overlays without changing strategy parameters.
+Paper charts and backtest charts are separate. The backtest pane follows the currently promoted 4m long strategy, and chart indicators show only the long grid and SMA overlays.
 
 ## Local JEPA
 
@@ -83,7 +82,7 @@ JEPA is the only learned component. AI/LLM/provider decision paths and AI-genera
 
 JEPA cannot override hard stop-loss or trailing-stop exits. It may trigger a protective close when its completed-candle forecast confidently opposes an open position. No model can change the BTCUSDT-only instrument rule or create an entry without a matching paper signal.
 
-Hard rule: JEPA cannot create, veto, or delay a long/short entry or reversal. It may adjust the frozen TP cap at the instant a valid core signal opens a position and may provide causal protective-exit input. Long and short parameters are optimized independently; the best long and best short are paired directly without a win-rate, trade-count, or JEPA promotion veto.
+Hard rule: JEPA cannot create, veto, or delay a long entry. It may adjust the frozen TP cap at the instant a valid core signal opens a position and may provide causal protective-exit input.
 
 ## Build and run
 
@@ -98,7 +97,7 @@ Run tests and checks:
     cargo clippy --workspace --all-targets -- -D warnings
     git diff --check
 
-Run the workspace test and check commands above for the current validation counts; counts change as tests are added. The BTC engine tests cover fixed-4m interval behavior, causal completed-candle execution, independent long/short evaluation, one-position reversal, persistence/restart recovery, and paper-only order safety.
+Run the workspace test and check commands above for the current validation counts; counts change as tests are added. The BTC engine tests cover fixed-4m interval behavior, causal completed-candle execution, long-only evaluation, persistence/restart recovery, and paper-only order safety.
 
 Build and deploy:
 

@@ -59,8 +59,8 @@
 ### 9.2 Paper-Execution Rule
 - **JEPA Entry Role:** JEPA must not create or veto a core QFEX-compatible grid/candle/volume entry or reversal.
 - **Paper Decision Source:** Paper entries and reversals use the unified technical signal, JEPA telemetry/protective exit input, risk controls, sizing, one-position rule, fresh Bybit market data, and confirmed close-before-reverse execution path.
-- **Hard JEPA Entry Prohibition:** No JEPA mask, forecast, confidence score, surprise score, or learned state may block, delay, or create a long/short entry or reversal. JEPA may adjust only the frozen TP cap at valid entry time and provide exit/telemetry input.
-- **Hard Independent Promotion Rule:** Optimize long and short candidates independently, select the best long and best short independently, pair those exact parameter sets, and promote the pair without a combined-account replay veto or win-rate/trade-count/JEPA promotion gate. The live paper engine enforces one position and close-before-reverse after promotion.
+- **Hard JEPA Entry Prohibition:** No JEPA mask, forecast, confidence score, surprise score, or learned state may block, delay, or create a long entry. JEPA may adjust only the frozen TP cap at valid entry time and provide exit/telemetry input.
+- **Hard Long-Only Promotion Rule:** Optimize long candidates only and promote only a profitable long result within the drawdown limit. No short candidates, parameters, positions, labels, or reversal paths are part of the product.
 - **Protective JEPA Exits:** A completed-candle JEPA forecast may close an open position when it confidently opposes that position; it cannot create an entry.
 - **Hard Risk Exits Unchanged:** Stop-loss, take-profit, profit-lock, and trailing-stop exits remain mandatory and cannot be overridden.
 

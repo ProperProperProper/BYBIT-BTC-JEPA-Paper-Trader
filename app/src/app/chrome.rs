@@ -545,60 +545,60 @@ impl TerminalApp {
             let wl_open = collapsible_section(ui, "sidebar-watchlist-open", "Watchlist", self.watchlist.len(), true);
             if wl_open {
                 for key in &self.watchlist {
-                let sec = tr_data::security(key);
-                let resp = row_frame(ui, false);
-                let r = resp.rect;
-                let pt = ui.painter();
-                let perp = sec.class == tr_core::AssetClass::Perp;
-                let tc = if perp { theme::perp() } else { text() };
-                pt.text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, &sec.ticker, mono(12.0), tc);
-                if let Some(q) = self.quotes.get(key) {
-                    let up = q.change() >= 0.0;
-                    let c = if up { theme::up() } else { theme::down() };
-                    let pct = format!("{:+.2}%", q.change_pct());
-                    let pill = Rect::from_min_size(pos2(r.right() - 62.0, r.center().y - 8.0), vec2(58.0, 16.0));
-                    pt.rect_filled(pill, 4.0, c.gamma_multiply(0.16));
-                    pt.text(pill.right_center() - vec2(5.0, 0.0), Align2::RIGHT_CENTER, pct, mono(11.0), c);
-                    let d = sec.decimals(q.last);
-                    pt.text(
-                        pos2(pill.left() - 8.0, r.center().y),
-                        Align2::RIGHT_CENTER,
-                        format!("{:.d$}", q.last),
-                        mono(11.5),
-                        text(),
-                    );
-                } else {
-                    pt.text(
-                        pos2(r.right() - 8.0, r.center().y),
-                        Align2::RIGHT_CENTER,
-                        sec.class.yellow_key().label(),
-                        ui_font(10.5),
-                        muted(),
-                    );
-                }
-                if resp.clicked() {
-                    out.push(SidebarCmd::Action(Action::OpenChart(key.clone())));
-                }
-                let resp = resp.on_hover_text(match perp {
-                    true => format!(
-                        "{} — {} · {}",
-                        sec.key(),
-                        sec.name().unwrap_or("HIP-3 perp"),
-                        tr_core::perps::badge(key)
-                    ),
-                    false => format!("{} — {}", sec.key(), sec.name().unwrap_or(&sec.ticker)),
-                });
-                resp.context_menu(|ui| {
-                    if ui.button("Open Chart").clicked() {
+                    let sec = tr_data::security(key);
+                    let resp = row_frame(ui, false);
+                    let r = resp.rect;
+                    let pt = ui.painter();
+                    let perp = sec.class == tr_core::AssetClass::Perp;
+                    let tc = if perp { theme::perp() } else { text() };
+                    pt.text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, &sec.ticker, mono(12.0), tc);
+                    if let Some(q) = self.quotes.get(key) {
+                        let up = q.change() >= 0.0;
+                        let c = if up { theme::up() } else { theme::down() };
+                        let pct = format!("{:+.2}%", q.change_pct());
+                        let pill = Rect::from_min_size(pos2(r.right() - 62.0, r.center().y - 8.0), vec2(58.0, 16.0));
+                        pt.rect_filled(pill, 4.0, c.gamma_multiply(0.16));
+                        pt.text(pill.right_center() - vec2(5.0, 0.0), Align2::RIGHT_CENTER, pct, mono(11.0), c);
+                        let d = sec.decimals(q.last);
+                        pt.text(
+                            pos2(pill.left() - 8.0, r.center().y),
+                            Align2::RIGHT_CENTER,
+                            format!("{:.d$}", q.last),
+                            mono(11.5),
+                            text(),
+                        );
+                    } else {
+                        pt.text(
+                            pos2(r.right() - 8.0, r.center().y),
+                            Align2::RIGHT_CENTER,
+                            sec.class.yellow_key().label(),
+                            ui_font(10.5),
+                            muted(),
+                        );
+                    }
+                    if resp.clicked() {
                         out.push(SidebarCmd::Action(Action::OpenChart(key.clone())));
-                        ui.close();
                     }
-                    if ui.button("Compare on Chart").clicked() {
-                        out.push(SidebarCmd::Function(Function::Compare(Some(key.clone()))));
-                        ui.close();
-                    }
-                });
-            }
+                    let resp = resp.on_hover_text(match perp {
+                        true => format!(
+                            "{} — {} · {}",
+                            sec.key(),
+                            sec.name().unwrap_or("HIP-3 perp"),
+                            tr_core::perps::badge(key)
+                        ),
+                        false => format!("{} — {}", sec.key(), sec.name().unwrap_or(&sec.ticker)),
+                    });
+                    resp.context_menu(|ui| {
+                        if ui.button("Open Chart").clicked() {
+                            out.push(SidebarCmd::Action(Action::OpenChart(key.clone())));
+                            ui.close();
+                        }
+                        if ui.button("Compare on Chart").clicked() {
+                            out.push(SidebarCmd::Function(Function::Compare(Some(key.clone()))));
+                            ui.close();
+                        }
+                    });
+                }
             }
             if nav_row(ui, Icon::List, "Open Watchlist Pane", None, is_focused(&PaneKind::Watchlist)).clicked() {
                 out.push(SidebarCmd::Function(Function::Watchlist));
@@ -613,19 +613,28 @@ impl TerminalApp {
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Exits:").font(ui_font(10.0)).color(theme::muted()));
-                ui.label(RichText::new("Unified Long/Short Signal + Hard SL / Trailing Stop").font(mono(9.5)).color(theme::text()));
+                ui.label(RichText::new("Long Signal + Hard SL / Trailing Stop").font(mono(9.5)).color(theme::text()));
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Sweep Engine:").font(ui_font(10.0)).color(theme::muted()));
-                ui.label(RichText::new("1m-derived Bybit BTCUSDT 4m engine · paper + live mirror").font(mono(9.5)).color(theme::text()));
+                ui.label(
+                    RichText::new("1m-derived Bybit BTCUSDT 4m engine · paper + live mirror")
+                        .font(mono(9.5))
+                        .color(theme::text()),
+                );
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Safety:").font(ui_font(10.0)).color(theme::muted()));
-                ui.label(RichText::new("Flat-Check Enforced · Local Paper Trader").font(mono(9.5)).color(theme::text()));
+                ui.label(
+                    RichText::new("Flat-Check Enforced · Local Paper Trader").font(mono(9.5)).color(theme::text()),
+                );
             });
             ui.add_space(2.0);
             ui.horizontal(|ui| {
-                if ui.button(RichText::new("⚡ Open Bot / Strategy Lab").font(ui_font(11.0)).color(theme::amber())).clicked() {
+                if ui
+                    .button(RichText::new("⚡ Open Bot / Strategy Lab").font(ui_font(11.0)).color(theme::amber()))
+                    .clicked()
+                {
                     out.push(SidebarCmd::Function(Function::Strategy));
                 }
             });
@@ -658,44 +667,46 @@ impl TerminalApp {
             let bt_open = true;
             if bt_open {
                 for key in &self.watchlist {
-                let sec = tr_data::security(key);
-                let (stats_interval, _return_pct, _win_rate, _pf, trades, _cum_pnl) =
-                    tr_strategy::symbol_promoted_stats(&sec.ticker);
-                let active_strategy = tr_strategy::load_symbol_strategy(&crate::worker::data_dir(), &sec.ticker).ok();
-                let interval = tr_strategy::normalize_strategy_interval(if trades > 0 {
-                    stats_interval
-                } else {
-                    active_strategy.as_ref().map(|cfg| cfg.interval).unwrap_or(1)
-                });
-                let direction = if active_strategy.is_some() { "UNIFIED + AUDIT" } else { "UNKNOWN" };
+                    let sec = tr_data::security(key);
+                    let (stats_interval, _return_pct, _win_rate, _pf, trades, _cum_pnl) =
+                        tr_strategy::symbol_promoted_stats(&sec.ticker);
+                    let active_strategy =
+                        tr_strategy::load_symbol_strategy(&crate::worker::data_dir(), &sec.ticker).ok();
+                    let interval = tr_strategy::normalize_strategy_interval(if trades > 0 {
+                        stats_interval
+                    } else {
+                        active_strategy.as_ref().map(|cfg| cfg.interval).unwrap_or(1)
+                    });
+                    let direction = if active_strategy.is_some() { "UNIFIED + AUDIT" } else { "UNKNOWN" };
 
-                let tf = tr_strategy::strategy_timeframe(interval);
+                    let tf = tr_strategy::strategy_timeframe(interval);
 
-                let row_h = theme::dp(24.0);
-                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
-                widgets::hover_wash(ui, r, &resp, false);
-                if resp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    let row_h = theme::dp(24.0);
+                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+                    widgets::hover_wash(ui, r, &resp, false);
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    let pt = ui.painter();
+
+                    // Top Line: Ticker & Interval badge on left, Return / PnL on right
+                    let ticker_galley = pt.layout_no_wrap(sec.ticker.clone(), mono(11.5), theme::text());
+                    let intv_x = r.left() + 6.0 + ticker_galley.size().x + 6.0;
+                    pt.galley(pos2(r.left() + 6.0, r.top() + 3.0), ticker_galley, theme::text());
+                    let interval_badge = format!("★ {}", tr_strategy::format_interval_label(interval));
+                    pt.text(pos2(intv_x, r.top() + 4.0), Align2::LEFT_TOP, &interval_badge, mono(10.0), theme::amber());
+                    let direction_x =
+                        intv_x + pt.layout_no_wrap(interval_badge.clone(), mono(10.0), theme::amber()).size().x + 8.0;
+                    pt.text(pos2(direction_x, r.top() + 4.0), Align2::LEFT_TOP, direction, mono(10.0), theme::up());
+
+                    if resp.clicked() {
+                        out.push(SidebarCmd::Action(Action::ShowStratChart(key.clone(), tf)));
+                    }
+                    resp.on_hover_text(format!(
+                        "{} Backtest (★ {}m · {})\nChart: long-only production markers\nClick to view Backtest chart",
+                        sec.ticker, interval, direction
+                    ));
                 }
-                let pt = ui.painter();
-
-                // Top Line: Ticker & Interval badge on left, Return / PnL on right
-                let ticker_galley = pt.layout_no_wrap(sec.ticker.clone(), mono(11.5), theme::text());
-                let intv_x = r.left() + 6.0 + ticker_galley.size().x + 6.0;
-                pt.galley(pos2(r.left() + 6.0, r.top() + 3.0), ticker_galley, theme::text());
-                let interval_badge = format!("★ {}", tr_strategy::format_interval_label(interval));
-                pt.text(pos2(intv_x, r.top() + 4.0), Align2::LEFT_TOP, &interval_badge, mono(10.0), theme::amber());
-                let direction_x = intv_x + pt.layout_no_wrap(interval_badge.clone(), mono(10.0), theme::amber()).size().x + 8.0;
-                pt.text(pos2(direction_x, r.top() + 4.0), Align2::LEFT_TOP, direction, mono(10.0), theme::up());
-
-                if resp.clicked() {
-                    out.push(SidebarCmd::Action(Action::ShowStratChart(key.clone(), tf)));
-                }
-                resp.on_hover_text(format!(
-                    "{} Backtest (★ {}m · {})\nChart: independent Long/Short audit markers\nClick to view Backtest chart",
-                    sec.ticker, interval, direction
-                ));
-            }
             }
 
             section(ui, "Portfolio");
@@ -705,7 +716,9 @@ impl TerminalApp {
             });
             let pf = self.shown_portfolio();
             let value_badge = pf.filter(|p| !p.accounts.is_empty()).map(|p| {
-                let t = p.totals(None, |pos| super::broker::live_price(&self.quotes, &std::collections::HashMap::new(), pos));
+                let t = p.totals(None, |pos| {
+                    super::broker::live_price(&self.quotes, &std::collections::HashMap::new(), pos)
+                });
                 compact_money(t.value)
             });
             let open_orders = pf.map_or(0, |p| p.orders.iter().filter(|o| o.is_open()).count());

@@ -266,7 +266,6 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
     let exit_modes =
         [ExitMode::AnyGridCrossDown, ExitMode::TopBreakdown, ExitMode::BottomBreakdown, ExitMode::LowerHalfBreakdown];
 
-    let mut i = 0usize;
     while candidates.len() < count {
         let lookback = if rng.random_bool(0.40) {
             let offset: i32 = rng.random_range(-25..=25);
@@ -289,7 +288,7 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
         let candidate = StrategyParams {
             // Keep the randomized search balanced so every cycle tests both
             // directions instead of relying on a probabilistic split.
-            direction: if i.is_multiple_of(2) { TradeDirection::Long } else { TradeDirection::Short },
+            direction: TradeDirection::Long,
             grid_lookback: lookback,
             grid_intervals: intervals,
             entry_mode,
@@ -306,7 +305,6 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
         if seen.insert(key) {
             candidates.push(candidate);
         }
-        i += 1;
     }
 
     candidates
@@ -323,21 +321,13 @@ pub fn is_promotion_eligible(res: &BacktestResult) -> bool {
     res.total_return_pct > 0.0 && res.max_drawdown.is_finite() && res.max_drawdown < MAX_PROMOTION_DRAWDOWN_PCT
 }
 
-/// Selects the result that is allowed to qualify the active promotion.
-/// Long-only mode deliberately ignores short and combined research outcomes;
-/// those rows may still be persisted for audit compatibility.
+/// Selects the long-only result that is allowed to qualify active promotion.
 pub fn is_active_promotion_eligible(
     long_result: &BacktestResult,
-    short_result: &BacktestResult,
-    combined_result: &BacktestResult,
+    _short_result: &BacktestResult,
+    _combined_result: &BacktestResult,
 ) -> bool {
-    if tr_data::LONG_ONLY {
-        long_result.params.direction == TradeDirection::Long && is_promotion_eligible(long_result)
-    } else {
-        is_promotion_eligible(combined_result)
-            && long_result.params.direction == TradeDirection::Long
-            && short_result.params.direction == TradeDirection::Short
-    }
+    long_result.params.direction == TradeDirection::Long && is_promotion_eligible(long_result)
 }
 
 /// Result of evaluating an instrument against Alpha Strategy quantitative requirements.
@@ -467,25 +457,10 @@ pub fn generate_jepa_informed_candidates(
     let mut rng = rand::rng();
     let mut out = Vec::with_capacity(count);
     let mut seen = HashSet::with_capacity(count);
-    let target_long = count.div_ceil(2);
-    let target_short = count / 2;
-    let mut long_count = 0usize;
-    let mut short_count = 0usize;
-
-    // Warm starts must not consume the whole pool with one direction. Take
-    // each direction independently, then fill any remaining quota randomly.
-    for direction in [TradeDirection::Long, TradeDirection::Short] {
-        let target = if matches!(direction, TradeDirection::Long) { target_long } else { target_short };
-        for seed in local_seeds.iter().filter(|seed| seed.direction == direction).take(target) {
-            let key = serde_json::to_string(seed).unwrap_or_default();
-            if seen.insert(key) {
-                out.push(seed.clone());
-                if matches!(direction, TradeDirection::Long) {
-                    long_count += 1;
-                } else {
-                    short_count += 1;
-                }
-            }
+    for seed in local_seeds.iter().filter(|seed| seed.direction == TradeDirection::Long).take(count) {
+        let key = serde_json::to_string(seed).unwrap_or_default();
+        if seen.insert(key) {
+            out.push(seed.clone());
         }
     }
     let high_surprise = jepa.is_some_and(|j| j.regime_surprise > j.surprise_p90.max(0.08));
@@ -551,17 +526,8 @@ pub fn generate_jepa_informed_candidates(
         let fast_sma_period = rng.random_range(SMA_PERIOD_MIN..SMA_PERIOD_MAX);
         let slow_sma_period = rng.random_range((fast_sma_period + 1)..=SMA_PERIOD_MAX);
 
-        let direction = if long_count < target_long {
-            TradeDirection::Long
-        } else if short_count < target_short {
-            TradeDirection::Short
-        } else if long_count <= short_count {
-            TradeDirection::Long
-        } else {
-            TradeDirection::Short
-        };
         let candidate = StrategyParams {
-            direction,
+            direction: TradeDirection::Long,
             grid_lookback,
             grid_intervals: rng.random_range(GRID_INTERVALS_MIN..=GRID_INTERVALS_MAX),
             entry_mode: entry_modes[rng.random_range(0..entry_modes.len())],
@@ -577,11 +543,6 @@ pub fn generate_jepa_informed_candidates(
         let key = serde_json::to_string(&candidate).unwrap_or_default();
         if seen.insert(key) {
             out.push(candidate);
-            if matches!(direction, TradeDirection::Long) {
-                long_count += 1;
-            } else {
-                short_count += 1;
-            }
         }
     }
     out
@@ -827,14 +788,14 @@ mod tests {
     }
 
     #[test]
-    fn ai_warm_starts_cannot_starve_short_candidates() {
+    fn long_only_warm_starts_remain_long_candidates() {
         let base = StrategyParams::default();
         let long_seeds = (0..16)
             .map(|i| StrategyParams { grid_lookback: 5 + i, direction: TradeDirection::Long, ..base.clone() })
             .collect::<Vec<_>>();
         let candidates = generate_jepa_informed_candidates(16, &base, None, &long_seeds);
-        assert_eq!(candidates.iter().filter(|p| p.direction == TradeDirection::Long).count(), 8);
-        assert_eq!(candidates.iter().filter(|p| p.direction == TradeDirection::Short).count(), 8);
+        assert_eq!(candidates.len(), 16);
+        assert!(candidates.iter().all(|p| p.direction == TradeDirection::Long));
     }
 
     #[test]

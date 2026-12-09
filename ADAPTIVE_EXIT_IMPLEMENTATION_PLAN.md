@@ -25,7 +25,7 @@ Do not ship a partial implementation. If any phase below is incomplete, keep the
 
 Existing engine already has:
 
-- Unified long/short signal selection and close-before-reverse behavior.
+- Long-only signal selection with one-position protection.
 - One-position guard and persisted paper state.
 - Causal completed-candle signal handling.
 - Ratcheting peak-based trailing stop and profit lock.
@@ -52,7 +52,7 @@ The decision must include causal trigger price, direction, stage, and whether JE
 
 Acceptance:
 
-- Unit tests cover long/short symmetry, zero/low quantity, stage repetition, minimum lot, hard stop precedence, and no loosening of stops.
+- Unit tests cover long-only exits, zero/low quantity, stage repetition, minimum lot, hard stop precedence, and no loosening of stops.
 
 ### Phase 2 — Adaptive ratcheting policy — COMPLETE
 
@@ -69,7 +69,7 @@ Implement dynamic but bounded logic:
 Acceptance:
 
 - Deterministic replay tests prove identical inputs produce identical plans.
-- Long and short tests prove mirrored behavior.
+- Long-only tests prove the production behavior.
 - A restart cannot repeat a completed tranche.
 
 ### Phase 3 — Paper execution and persistence — COMPLETE
@@ -85,7 +85,7 @@ Extend `PaperPosition` with persisted partial-exit stage/remaining quantity and 
 
 Acceptance:
 
-- Paper tests cover partial long, partial short, multiple stages, restart between stages, fee/margin accounting, and one-position enforcement.
+- Paper tests cover partial long exits, multiple stages, restart between stages, fee/margin accounting, and one-position enforcement.
 
 ### Phase 4 — Backtest parity — COMPLETE
 
@@ -98,7 +98,7 @@ Acceptance:
 
 ### Phase 5 — Optimizer and JEPA integration — COMPLETE
 
-Candidate generation and evaluation call the same backtest replay used by paper, for both independent long and short candidates and the unified one-position replay. Partial fills, runner behavior, realized PnL, drawdown, fees, and slippage therefore affect candidate qualification. Adaptive-exit constants are bounded policy controls rather than independently promoted parameters.
+Candidate generation and evaluation call the same long-only backtest replay used by paper. Partial fills, runner behavior, realized PnL, drawdown, fees, and slippage therefore affect candidate qualification. Adaptive-exit constants are bounded policy controls rather than independently promoted parameters.
 
 Acceptance:
 
@@ -108,7 +108,7 @@ Acceptance:
 
 ### Phase 6 — Charts — COMPLETE; durable historical research reconciliation remains separate
 
-- Label partial entries/exits distinctly: `PARTIAL LONG EXIT`, `PARTIAL SHORT COVER`, stage, quantity, reason, and PnL.
+- Label partial exits distinctly: `PARTIAL LONG EXIT`, stage, quantity, reason, and PnL.
 - Keep paper fills and backtest fills visually distinct.
 - The backtest pane must refresh when a new promoted result changes, even if interval is unchanged; it must not receive live candle updates. Paper/live position boxes are separate from backtest boxes; closed paper boxes are retained for the chart session.
 

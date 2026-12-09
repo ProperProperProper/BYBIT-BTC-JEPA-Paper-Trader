@@ -251,7 +251,6 @@ fn test_reoptimize_all_strategies() {
                 interval: best_interval,
                 mode: "SIMULATE".into(),
                 params: best_params.clone(),
-                short_params: None,
                 run_id: format!(
                     "{}-NEXTBAR-REOPT-{}",
                     sym.replace('.', "-"),

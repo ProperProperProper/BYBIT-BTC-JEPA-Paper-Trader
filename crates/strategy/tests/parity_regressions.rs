@@ -29,6 +29,5 @@ fn current_long_only_promotion_contract_is_explicit() {
 
     let base = StrategyParams::default();
     let candidates = generate_jepa_informed_candidates(64, &base, None, &[]);
-    assert!(candidates.iter().any(|p| p.direction == TradeDirection::Long));
-    assert!(candidates.iter().any(|p| p.direction == TradeDirection::Short));
+    assert!(candidates.iter().all(|p| p.direction == TradeDirection::Long));
 }

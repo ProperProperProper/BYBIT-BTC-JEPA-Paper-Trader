@@ -40,7 +40,7 @@ Items 1–7 are implemented and covered by the local regression suite. This does
 - **6 Order-book execution — top-of-book only:** persisted BBO spread is replayed causally; historical L2 depth, queue position, and latency are unavailable and therefore not modeled.
 - **7 Funding and exchange impact — available-data scope:** taker fees, BBO spread, and persisted funding are modeled; no unavailable historical depth/queue model is fabricated.
 - **9 Restart parity — unresolved:** position restoration exists, but there is no automated interrupted-versus-uninterrupted replay comparison.
-- **13 Unified-pair selection — partial:** the optimizer runs a combined replay for candidate scoring, but it explicitly supplies `pivot = None`; this is a unified long/short replay, not a validated profitability-pivot replay. Pair promotion and directional audit rows therefore must not be described as pivot-validated.
+- **13 Long-only selection — complete:** the optimizer runs the same causal long replay used by paper execution. There is no directional pair or pivot promotion path.
 - **16 Parameter sensitivity — unresolved:** nearby-parameter robustness is not emitted as a required promotion report.
 - **18 Paper-vs-backtest ledger — unresolved:** no complete per-decision matching ledger is persisted.
 - **19 Parity failure report — unresolved:** no automatic mismatch report covers signal candle, fill, quantity, fees, reason, and balance.
@@ -104,7 +104,7 @@ The project is paper-only and the core unit tests pass. Items 1–7 are implemen
     - The optimizer should use all intended chronological folds, not only one final fold, while counting each candidate’s progress once.
 
 13. **Unified-pair selection**
-    - Long and short parameters must be optimized independently, then evaluated together in one shared-account replay.
+    - Long parameters are optimized and evaluated in the same one-position replay used by paper execution.
     - Promotion, paper configuration, and chart results must use that same pair.
 
 14. **No result deletion**

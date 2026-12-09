@@ -102,15 +102,14 @@ fn mask_allows(mask: &[bool], candle_index: usize) -> bool {
 pub fn trades_to_markers(trades: &[Trade]) -> Vec<StrategyMarker> {
     let mut markers = Vec::new();
     for t in trades {
-        let short = t.strategy_snapshot.as_ref().is_some_and(|s| matches!(s.params.direction, TradeDirection::Short));
         let entry_ts = parse_trade_timestamp(&t.entry_time);
         let exit_ts = parse_trade_timestamp(&t.exit_time);
         if entry_ts > 0 {
             markers.push(StrategyMarker {
                 ts: entry_ts,
                 price: t.entry_price,
-                is_buy: !short,
-                label: format!("{} ENTRY @ ${:.2}", if short { "SHORT" } else { "LONG" }, t.entry_price),
+                is_buy: true,
+                label: format!("LONG ENTRY @ ${:.2}", t.entry_price),
                 pnl_pct: None,
             });
         }
@@ -119,16 +118,10 @@ pub fn trades_to_markers(trades: &[Trade]) -> Vec<StrategyMarker> {
             markers.push(StrategyMarker {
                 ts: exit_ts,
                 price: t.exit_price,
-                is_buy: short,
+                is_buy: false,
                 label: format!(
                     "{} {} @ ${:.2}",
-                    if partial {
-                        if short { "SHORT PARTIAL COVER" } else { "LONG PARTIAL EXIT" }
-                    } else if short {
-                        "SHORT COVER"
-                    } else {
-                        "LONG EXIT"
-                    },
+                    if partial { "LONG PARTIAL EXIT" } else { "LONG EXIT" },
                     t.reason,
                     t.exit_price
                 ),

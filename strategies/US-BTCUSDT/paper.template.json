@@ -15,7 +15,6 @@
     "trailing_activation_pct": 0.01,
     "trailing_stop_pct": 0.002
   },
-  "short_params": null,
   "symbol": "BTCUSDT",
   "updated_at": ""
 }

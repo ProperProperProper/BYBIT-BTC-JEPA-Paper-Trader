@@ -20,7 +20,6 @@ pub struct StrategyPaneState {
     pub bot: PaperTradingBot,
     pub runner: tr_strategy::PaperTradingRunner,
     pub active_params: StrategyParams,
-    pub short_params: StrategyParams,
     pub active_interval: usize,
     pub sweep_results: Vec<BacktestResult>,
     pub jepa_proposals: Vec<StrategyParams>,
@@ -55,22 +54,13 @@ impl StrategyPaneState {
             interval: ACTIVE_INTERVAL,
             mode: "PAPER".into(),
             params: StrategyParams::default(),
-            short_params: Some(StrategyParams::default_pair().1),
             run_id: "DEFAULT".into(),
             updated_at: String::new(),
         });
 
-        let (active_params, short_params, active_interval) =
-            tr_strategy::load_latest_unified_promoted(&root, &active_symbol)
-                .map(|(_, long_params, short_params, _)| (long_params, short_params, ACTIVE_INTERVAL))
-                .unwrap_or_else(|| {
-                    let short = strat.short_params.clone().unwrap_or_else(|| {
-                        let mut p = strat.params.clone();
-                        p.direction = tr_strategy::TradeDirection::Short;
-                        p
-                    });
-                    (strat.params.clone(), short, ACTIVE_INTERVAL)
-                });
+        let (active_params, active_interval) = tr_strategy::load_latest_unified_promoted(&root, &active_symbol)
+            .map(|(_, long_params, _, _)| (long_params, ACTIVE_INTERVAL))
+            .unwrap_or_else(|| (strat.params.clone(), ACTIVE_INTERVAL));
 
         // Do not run or display a launch-time sweep.  It can expose an
         // unqualified baseline as if it were the current promoted research
@@ -83,7 +73,6 @@ impl StrategyPaneState {
             bot,
             runner,
             active_params,
-            short_params,
             active_interval,
             sweep_results: Vec::new(),
             jepa_proposals: Vec::new(),
@@ -147,18 +136,12 @@ fn seed_strategy_config(root: &std::path::Path) {
 /// the legacy long-only interval sweep.
 fn run_unified_ui_backtest(symbol: &str, bars_1m: &[tr_core::Bar]) -> BacktestResult {
     let root = crate::worker::data_dir();
-    let (long_params, short_params) = tr_strategy::load_latest_unified_promoted(&root, symbol)
-        .map(|(_, long, short, _)| (long.clone(), short.clone()))
-        .or_else(|| {
-            tr_strategy::load_symbol_strategy(&root, symbol).ok().map(|cfg| {
-                let short = cfg.short_params.clone().unwrap_or_else(|| cfg.params.clone());
-                (cfg.params, short)
-            })
-        })
-        .unwrap_or_else(|| (StrategyParams::default(), StrategyParams::default()));
+    let long_params = tr_strategy::load_latest_unified_promoted(&root, symbol)
+        .map(|(_, long, _, _)| long.clone())
+        .or_else(|| tr_strategy::load_symbol_strategy(&root, symbol).ok().map(|cfg| cfg.params))
+        .unwrap_or_else(StrategyParams::default);
     let (candles, scored_start_ts) = ui_rolling_backtest_window(bars_1m);
     let long_jepa = tr_strategy::jepa::evaluate_jepa_causal_mask_for_direction(&candles, false);
-    let short_jepa = tr_strategy::jepa::evaluate_jepa_causal_mask_for_direction(&candles, true);
     let allow = vec![true; candles.len()];
     run_combined_backtest_range_with_intrabar(
         symbol,
@@ -166,13 +149,13 @@ fn run_unified_ui_backtest(symbol: &str, bars_1m: &[tr_core::Bar]) -> BacktestRe
         &candles,
         Some(bars_1m),
         &long_params,
-        &short_params,
+        &long_params,
         tr_strategy::DEFAULT_TESTING_BALANCE,
         0.95,
         2.0,
         0.0,
         &long_jepa,
-        &short_jepa,
+        &long_jepa,
         &allow,
         &allow,
         Some(scored_start_ts),
@@ -206,17 +189,9 @@ fn do_switch_symbol(state: &mut StrategyPaneState, sym: &str, actions: &mut Vec<
     let root = crate::worker::data_dir();
     if let Some((_interval, long_params, _, _)) = tr_strategy::load_latest_unified_promoted(&root, bybit_sym) {
         state.active_params = long_params;
-        if let Some((_, _, short_params, _)) = tr_strategy::load_latest_unified_promoted(&root, bybit_sym) {
-            state.short_params = short_params;
-        }
         state.active_interval = ACTIVE_INTERVAL;
     } else if let Ok(strat) = tr_strategy::load_symbol_strategy(&root, bybit_sym) {
         state.active_params = strat.params;
-        state.short_params = strat.short_params.unwrap_or_else(|| {
-            let mut p = state.active_params.clone();
-            p.direction = tr_strategy::TradeDirection::Short;
-            p
-        });
         state.active_interval = ACTIVE_INTERVAL;
     }
     let bars_1m = load_real_history(bybit_sym, 1000);
@@ -468,7 +443,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
 
         // --- 3. Active Strategy Parameters & Controls ---
         ui.label(RichText::new("STRATEGY PARAMETERS & RISK EXITS").font(ui_font(12.0)).strong());
-        ui.label(RichText::new("ACTIVE ENGINE: LONG + SHORT · independent parameter sets · 4m").font(mono(10.5)).color(up()));
+        ui.label(RichText::new("ACTIVE ENGINE: LONG-ONLY · 4m").font(mono(10.5)).color(up()));
         ui.add_space(dp(4.0));
 
         ui.horizontal(|ui| {
@@ -553,7 +528,6 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                         interval: normalize_strategy_interval(state.active_interval),
                         mode: "PAPER".into(),
                         params: state.active_params.clone(),
-                        short_params: Some({ let mut p = state.short_params.clone(); p.direction = tr_strategy::TradeDirection::Short; p }),
                         run_id: format!("{}-MANUAL", state.symbol.replace('.', "-")),
                         updated_at: chrono::Utc::now().to_rfc3339(),
                     };
@@ -671,7 +645,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                 ui.label(RichText::new(&gate.reason).font(mono(11.0)).color(text()));
                 ui.label(RichText::new("· Auto-Switch: OFF").font(mono(11.0)).color(muted()));
                 if gate.allowed {
-                    ui.label(RichText::new("Unified pair promotion is automatic after the combined long/short replay; standalone rows are audit-only.").font(mono(10.0)).color(muted()));
+                    ui.label(RichText::new("Long-only promotion is automatic after the production replay.").font(mono(10.0)).color(muted()));
                 }
             });
         }
@@ -754,11 +728,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             for trade in state.bot.trade_history.iter().rev().take(10) {
                 ui.horizontal(|ui| {
                     let ret_color = if trade.net_pnl >= 0.0 { up() } else { down() };
-                    let direction = trade
-                        .strategy_snapshot
-                        .as_ref()
-                        .map(|snapshot| if matches!(snapshot.params.direction, tr_strategy::TradeDirection::Short) { "SHORT" } else { "LONG" })
-                        .unwrap_or("UNKNOWN");
+                    let direction = "LONG";
                     ui.label(RichText::new(&trade.exit_time).font(mono(10.5)).color(muted()));
                     ui.label(RichText::new(format!("{direction} · {}", trade.reason)).font(mono(10.5)).color(amber()));
                     ui.label(RichText::new(format!("Qty: {:.3} @ ${:.2} -> ${:.2}", trade.qty, trade.entry_price, trade.exit_price)).font(mono(10.5)));

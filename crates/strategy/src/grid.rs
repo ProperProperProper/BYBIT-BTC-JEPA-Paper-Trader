@@ -9,7 +9,7 @@ use tr_core::Bar;
 /// recent favorable 4-minute moves, use 70% of that move, and never read a
 /// forming candle or future price.
 pub fn market_adaptive_target(
-    direction: TradeDirection,
+    _direction: TradeDirection,
     bars: &[Bar],
     base_target: f64,
     base_intervals: usize,
@@ -18,11 +18,10 @@ pub fn market_adaptive_target(
         return (base_target, base_intervals.clamp(2, 20));
     }
     let sample = &bars[bars.len().saturating_sub(72)..];
-    let short = matches!(direction, TradeDirection::Short);
     let favorable_moves: Vec<f64> = sample
         .iter()
         .filter_map(|bar| {
-            let favorable = if short { (bar.open - bar.low) / bar.open } else { (bar.high - bar.open) / bar.open };
+            let favorable = (bar.high - bar.open) / bar.open;
             favorable.is_finite().then_some(favorable.max(0.0))
         })
         .filter(|m| *m > 0.0)
@@ -41,16 +40,15 @@ pub fn market_adaptive_target(
 /// the configured strategy stop. This prevents an oversized optimized stop
 /// from keeping a losing position open through a regime change. Profit
 /// protection is handled separately by RiskTracker's ratcheting trail.
-pub fn market_adaptive_stop(direction: TradeDirection, bars: &[Bar], base_stop: f64) -> f64 {
+pub fn market_adaptive_stop(_direction: TradeDirection, bars: &[Bar], base_stop: f64) -> f64 {
     if bars.len() < 8 || base_stop <= 0.0 {
         return base_stop;
     }
     let sample = &bars[bars.len().saturating_sub(72)..];
-    let short = matches!(direction, TradeDirection::Short);
     let adverse_moves: Vec<f64> = sample
         .iter()
         .filter_map(|bar| {
-            let move_pct = if short { (bar.high - bar.open) / bar.open } else { (bar.open - bar.low) / bar.open };
+            let move_pct = (bar.open - bar.low) / bar.open;
             move_pct.is_finite().then_some(move_pct.max(0.0))
         })
         .filter(|move_pct| *move_pct > 0.0)
@@ -186,27 +184,6 @@ pub fn sma_cross_down(candles: &[Bar], fast_period: usize, slow_period: usize) -
     previous_fast >= previous_slow && current_fast < current_slow
 }
 
-/// Returns true only when the fast SMA crosses up through the slow SMA on
-/// the just-completed candle. This is the mirrored short-position exit.
-pub fn sma_cross_up(candles: &[Bar], fast_period: usize, slow_period: usize) -> bool {
-    if fast_period < 2 || slow_period < 2 || fast_period >= slow_period {
-        return false;
-    }
-    let required = slow_period + 1;
-    if candles.len() < required {
-        return false;
-    }
-    let sma = |end: usize, period: usize| -> f64 {
-        candles[end - period..end].iter().map(|bar| bar.close).sum::<f64>() / period as f64
-    };
-    let end = candles.len();
-    let previous_fast = sma(end - 1, fast_period);
-    let previous_slow = sma(end - 1, slow_period);
-    let current_fast = sma(end, fast_period);
-    let current_slow = sma(end, slow_period);
-    previous_fast <= previous_slow && current_fast > current_slow
-}
-
 /// Translates any UTC timestamp to US Eastern Time (ET), accurately switching between
 /// Eastern Daylight Time (EDT: UTC-4) and Eastern Standard Time (EST: UTC-5).
 pub fn utc_to_us_eastern(ts: i64) -> Option<DateTime<FixedOffset>> {
@@ -290,7 +267,6 @@ pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<Strateg
         }
 
         let top_breakout = cur_open > grid.top && prev_open <= grid.top;
-        let bottom_breakout = cur_open > grid.bottom && prev_open <= grid.bottom;
         let top_breakdown = cur_open < grid.top && prev_open >= grid.top;
         let bottom_breakdown = cur_open < grid.bottom && prev_open >= grid.bottom;
 
@@ -298,7 +274,6 @@ pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<Strateg
         let lower_half_cross = (cur_open > grid.lower_mid && prev_open <= grid.lower_mid)
             || (cur_open > grid.bottom && prev_open <= grid.bottom);
         let lower_half_breakdown = (cur_open < grid.lower_mid && prev_open >= grid.lower_mid) || bottom_breakdown;
-        let upper_half_breakup = top_breakout || (cur_open > grid.upper_mid && prev_open <= grid.upper_mid);
         let long_entry_trigger = match params.entry_mode {
             EntryMode::AnyGridCross => open_cross_up,
             EntryMode::TopBreakout => top_breakout,
@@ -325,39 +300,16 @@ pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<Strateg
             if params.min_rel_volume.is_finite() { params.min_rel_volume.clamp(0.15, 3.0) } else { 0.25 };
         let has_volume = cur_bar.volume > 0.0 && (avg_vol <= 0.0 || cur_bar.volume >= min_vol_ratio * avg_vol);
         let bullish = cur_close > cur_open && cur_bar.high > cur_bar.low;
-        let bearish = cur_close < cur_open && cur_bar.high > cur_bar.low;
         let buy_signal = long_entry_trigger && bullish && has_volume;
-        let short_entry_trigger = match params.entry_mode {
-            EntryMode::AnyGridCross => open_cross_down,
-            EntryMode::TopBreakout => top_breakdown,
-            EntryMode::UpperHalfCross => top_breakdown || (cur_open < grid.upper_mid && prev_open >= grid.upper_mid),
-            EntryMode::LowerHalfCross => lower_half_breakdown,
-        };
-        let short_entry = short_entry_trigger && bearish && has_volume;
-        // Exit modes are directional mirrors: a short exits on the upward
-        // counterpart of the configured long-side downward breakdown.
-        let short_exit_trigger = match params.exit_mode {
-            ExitMode::AnyGridCrossDown => open_cross_up,
-            ExitMode::TopBreakdown => top_breakout,
-            ExitMode::BottomBreakdown => bottom_breakout,
-            ExitMode::LowerHalfBreakdown => upper_half_breakup,
-        };
-        let grid_close_signal =
-            if matches!(params.direction, TradeDirection::Short) { short_exit_trigger } else { close_trigger };
+        // The strategy model is long-only. Downward crossings are exits, never
+        // short entries, and the long SMA cross-down is the only SMA exit.
+        let grid_close_signal = close_trigger;
         // SMA crosses are additional directional exits. They are evaluated
         // on the same completed-candle signal path as grid exits, so paper and
         // backtest receive identical causal decisions.
-        let sma_close_signal = match params.direction {
-            TradeDirection::Long => sma_cross_down(&candles[..=i], params.fast_sma_period, params.slow_sma_period),
-            TradeDirection::Short => sma_cross_up(&candles[..=i], params.fast_sma_period, params.slow_sma_period),
-            TradeDirection::Unified => sma_cross_down(&candles[..=i], params.fast_sma_period, params.slow_sma_period),
-        };
+        let sma_close_signal = sma_cross_down(&candles[..=i], params.fast_sma_period, params.slow_sma_period);
         let close_signal = grid_close_signal || sma_close_signal;
-        let entry_signal = match params.direction {
-            TradeDirection::Long => buy_signal,
-            TradeDirection::Short => short_entry,
-            TradeDirection::Unified => buy_signal,
-        };
+        let entry_signal = buy_signal;
 
         signals.push(StrategySignal {
             bar_time: cur_bar.ts,
@@ -369,7 +321,7 @@ pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<Strateg
             buy_signal: entry_signal,
             close_signal,
             long_signal: entry_signal,
-            reverse_signal: if matches!(params.direction, TradeDirection::Short) { buy_signal } else { short_entry },
+            reverse_signal: false,
             exit_signal: close_signal,
             entry_mode: format!("{:?}", params.entry_mode),
             exit_mode: format!("{:?}", params.exit_mode),
@@ -434,7 +386,7 @@ mod tests {
     }
 
     #[test]
-    fn directional_sma_cross_exits_both_sides() {
+    fn long_sma_cross_down_is_the_only_sma_exit() {
         let bars = sma_test_bars(&[100.0, 100.0, 100.0, 100.0, 100.0, 90.0]);
         let long = StrategyParams {
             direction: TradeDirection::Long,
@@ -443,11 +395,10 @@ mod tests {
             slow_sma_period: 5,
             ..StrategyParams::default()
         };
-        let short = StrategyParams { direction: TradeDirection::Short, ..long.clone() };
         assert!(evaluate_signals(&bars, &long).last().is_some_and(|signal| signal.exit_signal));
 
         let rising = sma_test_bars(&[100.0, 100.0, 100.0, 100.0, 90.0, 120.0]);
-        assert!(sma_cross_up(&rising, short.fast_sma_period, short.slow_sma_period));
+        assert!(!sma_cross_down(&rising, long.fast_sma_period, long.slow_sma_period));
     }
 
     #[test]

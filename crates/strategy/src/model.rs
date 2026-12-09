@@ -180,28 +180,15 @@ impl Default for StrategyParams {
     }
 }
 
-impl StrategyParams {
-    /// The mandatory unified default: one independent template per direction.
-    /// A single StrategyParams remains directional for backtest APIs, while
-    /// paper/live configuration must use this pair and never invent a side.
-    pub fn default_pair() -> (Self, Self) {
-        let long = Self { direction: TradeDirection::Long, ..Self::default() };
-        let mut short = long.clone();
-        short.direction = TradeDirection::Short;
-        (long, short)
-    }
-}
+impl StrategyParams {}
 
 #[cfg(test)]
 mod tests {
     use super::{GridLevels, PendingPaperEntry, StrategyParams, StrategySignal, TradeDirection, funding_cashflow};
 
     #[test]
-    fn default_strategy_is_unified_and_pair_expands_both_directions() {
+    fn default_strategy_is_long_only() {
         assert_eq!(StrategyParams::default().direction, TradeDirection::Long);
-        let (long, short) = StrategyParams::default_pair();
-        assert_eq!(long.direction, TradeDirection::Long);
-        assert_eq!(short.direction, TradeDirection::Short);
     }
 
     #[test]
@@ -239,7 +226,7 @@ mod tests {
             symbol: "BTCUSDT".to_string(),
             signal_bar_time: signal.bar_time,
             execution_bucket: signal.bar_time + 240,
-            params: StrategyParams::default_pair().0,
+            params: StrategyParams::default(),
             signal,
         };
         let restored: PendingPaperEntry = serde_json::from_str(&serde_json::to_string(&pending).unwrap()).unwrap();
@@ -291,11 +278,6 @@ pub struct SymbolPaperConfig {
     #[serde(default = "default_mode")]
     pub mode: String,
     pub params: StrategyParams,
-    /// Independent short-side parameters for unified live/paper execution.
-    /// Missing on legacy configs; the loader supplies a direction-swapped
-    /// compatibility fallback until a pair is promoted or configured.
-    #[serde(default)]
-    pub short_params: Option<StrategyParams>,
     #[serde(default)]
     pub run_id: String,
     #[serde(default)]

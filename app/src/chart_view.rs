@@ -70,7 +70,6 @@ struct DrawState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum IndicatorGroup {
     Long,
-    Short,
     Other,
 }
 
@@ -94,7 +93,6 @@ pub struct PositionRiskOverlay {
     pub target: f64,
     pub grid_bottom: f64,
     pub grid_top: f64,
-    pub is_short: bool,
     pub exit_ts: Option<i64>,
 }
 
@@ -171,7 +169,6 @@ pub struct ChartState {
     synced_strategy_tf: Option<Timeframe>,
     indicator_groups: Vec<IndicatorGroup>,
     long_indicators_visible: bool,
-    short_indicators_visible: bool,
 }
 
 pub fn interval_to_timeframe(interval: usize) -> Timeframe {
@@ -203,38 +200,22 @@ impl ChartState {
     fn indicator_visible(&self, index: usize) -> bool {
         match self.indicator_groups.get(index).copied().unwrap_or(IndicatorGroup::Other) {
             IndicatorGroup::Long => self.long_indicators_visible,
-            IndicatorGroup::Short => self.short_indicators_visible,
             IndicatorGroup::Other => true,
         }
     }
 
     fn sync_strategy_sma_indicators(&mut self, w: &Worker) {
         let root = crate::worker::data_dir();
-        let pair = tr_strategy::load_latest_unified_promoted(&root, tr_data::BYBIT_SYMBOL)
-            .map(|(_, long, short, _)| (long, short))
-            .or_else(|| {
-                tr_strategy::load_symbol_strategy(&root, tr_data::BYBIT_SYMBOL).ok().map(|cfg| {
-                    let mut short = cfg.short_params.unwrap_or_else(|| cfg.params.clone());
-                    short.direction = tr_strategy::TradeDirection::Short;
-                    (cfg.params, short)
-                })
-            });
-        let Some((long, short)) = pair else { return };
+        let long = tr_strategy::load_latest_unified_promoted(&root, tr_data::BYBIT_SYMBOL)
+            .map(|(_, long, _, _)| long)
+            .or_else(|| tr_strategy::load_symbol_strategy(&root, tr_data::BYBIT_SYMBOL).ok().map(|cfg| cfg.params));
+        let Some(long) = long else { return };
         let mut target = IndicatorSpec::new("PGRID", &[long.grid_lookback as f64]).into_iter().collect::<Vec<_>>();
         let mut groups = vec![IndicatorGroup::Long];
-        if short.grid_lookback != long.grid_lookback {
-            target.extend(IndicatorSpec::new("PGRID", &[short.grid_lookback as f64]));
-            groups.push(IndicatorGroup::Short);
-        }
-        for (period, group) in [
-            (long.fast_sma_period, IndicatorGroup::Long),
-            (long.slow_sma_period, IndicatorGroup::Long),
-            (short.fast_sma_period, IndicatorGroup::Short),
-            (short.slow_sma_period, IndicatorGroup::Short),
-        ] {
+        for period in [long.fast_sma_period, long.slow_sma_period] {
             if !target.iter().any(|spec| spec.same_kind(&IndicatorSpec::new("SMA", &[period as f64]).unwrap())) {
                 target.extend(IndicatorSpec::new("SMA", &[period as f64]));
-                groups.push(group);
+                groups.push(IndicatorGroup::Long);
             }
         }
         self.indicator_groups = groups;
@@ -302,7 +283,6 @@ impl ChartState {
             synced_strategy_tf: None,
             indicator_groups: Vec::new(),
             long_indicators_visible: true,
-            short_indicators_visible: true,
         }
     }
 
@@ -790,7 +770,7 @@ impl ChartState {
 
     pub fn show(&mut self, ui: &mut Ui, rect: Rect, focused: bool, w: &Worker) -> bool {
         // Keep every strategy chart tied to the currently promoted unified
-        // Long/Short SMA periods rather than stale 5/9 defaults.
+        // Long-side SMA periods rather than stale 5/9 defaults.
         self.sync_strategy_sma_indicators(w);
         let painter = ui.painter_at(rect);
         // Sits under a tab strip inside a card: square top, rounded bottom.
@@ -1133,7 +1113,7 @@ impl ChartState {
                 Rect::from_min_max(pos2(box_left, target_y.min(entry_y)), pos2(box_right, target_y.max(entry_y)));
             let loss_rect =
                 Rect::from_min_max(pos2(box_left, entry_y.min(stop_y)), pos2(box_right, entry_y.max(stop_y)));
-            let profit_alpha = if risk.is_short { 0.14 } else { 0.12 };
+            let profit_alpha = 0.12;
             price_painter.rect_filled(profit_rect, 3.0, target_col.gamma_multiply(profit_alpha));
             price_painter.rect_filled(loss_rect, 3.0, stop_col.gamma_multiply(0.12));
             let border = Stroke::new(1.4, Color32::from_white_alpha(115));
@@ -1429,14 +1409,9 @@ impl ChartState {
             }
             ui.separator();
             ui.label(RichText::new("Strategy indicator groups").small().color(muted()));
-            ui.horizontal(|ui| {
-                if ui.selectable_label(self.long_indicators_visible, "Long").clicked() {
-                    self.long_indicators_visible = !self.long_indicators_visible;
-                }
-                if ui.selectable_label(self.short_indicators_visible, "Short").clicked() {
-                    self.short_indicators_visible = !self.short_indicators_visible;
-                }
-            });
+            if ui.selectable_label(self.long_indicators_visible, "Long").clicked() {
+                self.long_indicators_visible = !self.long_indicators_visible;
+            }
             if !self.indicators.is_empty() {
                 ui.separator();
                 ui.label(RichText::new("On this chart").small().color(muted()));
@@ -1550,12 +1525,10 @@ impl ChartState {
         put(format!("{:+.dec$} ({:+.2}%)", chg, if prev != 0.0 { chg / prev * 100.0 } else { 0.0 }), col, &mut x);
         put(format!("Vol {}", scale::format_volume(b.volume)), muted(), &mut x);
 
-        // TradingView-style visibility eyes for the two strategy indicator groups.
-        // These are deliberately on-chart controls, not only menu state.
+        // TradingView-style visibility eye for the long strategy indicators.
         let eye_y = y + 16.0;
         let eye_w = 76.0;
-        let short_rect = Rect::from_min_size(pos2(price_rect.right() - eye_w - 6.0, eye_y), vec2(eye_w, 18.0));
-        let long_rect = Rect::from_min_size(pos2(short_rect.left() - eye_w - 4.0, eye_y), vec2(eye_w, 18.0));
+        let long_rect = Rect::from_min_size(pos2(price_rect.right() - eye_w - 6.0, eye_y), vec2(eye_w, 18.0));
         if ui
             .put(
                 long_rect,
@@ -1566,17 +1539,6 @@ impl ChartState {
         {
             self.long_indicators_visible = !self.long_indicators_visible;
         }
-        if ui
-            .put(
-                short_rect,
-                egui::Button::new(if self.short_indicators_visible { "◉ Short" } else { "○ Short" })
-                    .fill(Color32::TRANSPARENT),
-            )
-            .clicked()
-        {
-            self.short_indicators_visible = !self.short_indicators_visible;
-        }
-
         // Overlay indicator values, one per line.
         let mut ly = y + 16.0;
         let value_at = |l: &LineRef| {
@@ -1773,23 +1735,20 @@ impl ChartState {
             return;
         }
         let data_root = crate::worker::data_dir();
-        // The backtest chart intentionally shows the independently optimized
-        // Long/Short audit trades. The banner and sidebar label this clearly.
-        let Some((long_result, short_result)) =
-            tr_strategy::load_latest_unified_directional_results(&data_root, tr_data::BYBIT_SYMBOL)
+        // The backtest chart shows the current long-only promoted replay.
+        let Some((_, _, _, result)) = tr_strategy::load_latest_unified_promoted(&data_root, tr_data::BYBIT_SYMBOL)
         else {
             self.strategy_markers.clear();
             self.backtest_markers_loaded = true;
             return;
         };
-        if long_result.total_trades == 0 && short_result.total_trades == 0 {
+        if result.total_trades == 0 {
             self.strategy_markers.clear();
             self.backtest_markers_loaded = true;
             return;
         }
 
-        let mut trades = long_result.trades;
-        trades.extend(short_result.trades);
+        let mut trades = result.trades;
         trades.sort_by_key(|trade| trade.entry_time.clone());
         self.strategy_markers = tr_strategy::trades_to_markers(&trades);
         self.backtest_markers_loaded = true;
@@ -1808,9 +1767,7 @@ impl ChartState {
         let mut last_label_x = None;
 
         for (mi, m) in self.strategy_markers.iter().enumerate() {
-            let is_short_trade = m.label.starts_with("SHORT");
-            if (is_short_trade && !self.short_indicators_visible) || (!is_short_trade && !self.long_indicators_visible)
-            {
+            if !self.long_indicators_visible {
                 continue;
             }
             let idx = self.index_of_ts(m.ts).floor();
@@ -1823,15 +1780,12 @@ impl ChartState {
             let off = 6.0 + full_r;
 
             let is_exit = m.pnl_pct.is_some();
-            // Marker colours encode both direction and lifecycle.  A buy is a
-            // long entry or short exit; a sell is a short entry or long exit.
-            // P&L remains in the exit label, while colour makes side/action
-            // immediately distinguishable on the chart.
+            // Long-only marker colours encode entry versus exit.
             let marker_col = match (is_exit, m.is_buy) {
-                (false, true) => theme::up(),    // long entry
-                (true, false) => theme::cyan(),  // long exit
-                (false, false) => theme::down(), // short entry
-                (true, true) => theme::amber(),  // short exit / cover
+                (false, true) => theme::up(),   // long entry
+                (true, false) => theme::cyan(), // long exit
+                (false, false) => theme::up(),
+                (true, true) => theme::cyan(),
             };
             let (y, col, letter) = if m.is_buy {
                 (rect.top() + s.y_of(bar.low) as f32 + off, marker_col, if is_exit { "C" } else { "L" })
@@ -1845,29 +1799,23 @@ impl ChartState {
             p.text(c, Align2::CENTER_CENTER, letter, mono(full_r * 1.3), Color32::WHITE);
 
             // Entries show price only; exits show realized PnL.  This must use
-            // pnl_pct presence rather than buy/sell side because short entries
-            // are sells and short exits are buys.
+            // Use the persisted PnL marker rather than inferring trade state
+            // from the exchange-side action.
             let show_label = marker_label_allowed(v.bar_px, x, last_label_x, is_exit);
             if show_label {
                 last_label_x = Some(x);
             }
             if show_label && !is_exit {
-                let text_label = format!("{} ${:.2}", if m.is_buy { "LONG ENTRY" } else { "SHORT ENTRY" }, m.price);
+                let text_label = format!("LONG ENTRY ${:.2}", m.price);
                 let galley = ui.painter().layout_no_wrap(text_label, mono(10.0), Color32::WHITE);
                 let badge_center = Pos2::new(x, y + full_r + 3.0 + galley.size().y * 0.5);
                 let badge_rect = Rect::from_center_size(badge_center, galley.size() + vec2(8.0, 4.0));
-                // Short entries are sells and must remain visually bearish;
-                // never paint them with the long-entry green.
-                p.rect_filled(badge_rect, 3.0, if m.is_buy { theme::up() } else { theme::amber() });
+                p.rect_filled(badge_rect, 3.0, theme::up());
                 p.galley(badge_rect.center() - galley.size() * 0.5, galley, Color32::WHITE);
             } else if show_label {
                 let pnl = m.pnl_pct.expect("exit markers carry realized PnL");
-                let pnl_col = match m.is_buy {
-                    true => theme::amber(), // short exit / cover
-                    false => theme::cyan(), // long exit
-                };
-                let exit_action = if m.is_buy { "SHORT COVER" } else { "LONG CLOSE" };
-                let text_label = format!("{exit_action} ${:.2} 11x margin {:+.1}%", m.price, pnl);
+                let pnl_col = theme::cyan();
+                let text_label = format!("LONG CLOSE ${:.2} 11x margin {:+.1}%", m.price, pnl);
                 let galley = ui.painter().layout_no_wrap(text_label, mono(10.0), Color32::WHITE);
                 let badge_center = Pos2::new(x, y - full_r - 3.0 - galley.size().y * 0.5);
                 let badge_rect = Rect::from_center_size(badge_center, galley.size() + vec2(8.0, 4.0));
@@ -1945,7 +1893,6 @@ impl ChartState {
                     target: risk.take_profit,
                     grid_bottom: risk.stop_loss,
                     grid_top: risk.take_profit,
-                    is_short: risk.side.eq_ignore_ascii_case("Sell") || risk.side.eq_ignore_ascii_case("Short"),
                     exit_ts: None,
                 });
             }
@@ -2105,18 +2052,9 @@ impl ChartState {
             if matches_sym(&position.symbol) {
                 self.open_position_qty += position.qty;
                 let Some(snapshot) = position.strategy_snapshot.as_ref() else { continue };
-                let short = snapshot.params.direction == tr_strategy::TradeDirection::Short;
                 let entry = position.entry_price;
-                let stop = if short {
-                    entry * (1.0 + snapshot.params.stop_loss_pct)
-                } else {
-                    entry * (1.0 - snapshot.params.stop_loss_pct)
-                };
-                let target = if short {
-                    entry * (1.0 - snapshot.params.take_profit_pct)
-                } else {
-                    entry * (1.0 + snapshot.params.take_profit_pct)
-                };
+                let stop = entry * (1.0 - snapshot.params.stop_loss_pct);
+                let target = entry * (1.0 + snapshot.params.take_profit_pct);
                 self.position_risk = Some(PositionRiskOverlay {
                     entry_ts: chrono::DateTime::parse_from_rfc3339(&position.entry_time)
                         .map(|t| t.timestamp())
@@ -2126,7 +2064,6 @@ impl ChartState {
                     target,
                     grid_bottom: snapshot.entry_grid.bottom,
                     grid_top: snapshot.entry_grid.top,
-                    is_short: short,
                     exit_ts: None,
                 });
             }
@@ -2136,7 +2073,6 @@ impl ChartState {
                 continue;
             }
             let is_buy = matches!(alert.alert_type, tr_strategy::SignalAlertType::Buy);
-            let is_short = alert.reason.starts_with("SHORT_");
             let price = if is_buy { alert.entry_price } else { alert.exit_price.unwrap_or(alert.entry_price) };
             self.order_fill_markers.push(OrderFillMarker {
                 ts: alert.timestamp,
@@ -2147,8 +2083,8 @@ impl ChartState {
                 label: match (alert.pnl_aud, alert.return_pct) {
                     (Some(pnl), Some(return_pct)) => format!(
                         "AUTONOMOUS PAPER {} {} {:.2} @ ${:.2} · PnL ${:+.2} (11x margin {:+.2}%)",
-                        if is_short { "SHORT" } else { "LONG" },
-                        if is_buy { "COVER/BUY" } else { "SELL/ENTRY" },
+                        "LONG",
+                        if is_buy { "SELL/CLOSE" } else { "BUY/ENTRY" },
                         alert.qty,
                         price,
                         pnl,
@@ -2156,8 +2092,8 @@ impl ChartState {
                     ),
                     _ => format!(
                         "AUTONOMOUS PAPER {} {} {:.2} @ ${:.2}",
-                        if is_short { "SHORT" } else { "LONG" },
-                        if is_buy { "COVER/BUY" } else { "SELL/ENTRY" },
+                        "LONG",
+                        if is_buy { "SELL/CLOSE" } else { "BUY/ENTRY" },
                         alert.qty,
                         price
                     ),
@@ -2209,16 +2145,9 @@ impl ChartState {
                 && marker_label_allowed(v.bar_px, x, last_label_x, true)
             {
                 last_label_x = Some(x);
-                let pnl_col = if m.label.contains("SHORT") {
-                    theme::amber()
-                } else if pnl >= 0.0 {
-                    theme::up()
-                } else {
-                    theme::down()
-                };
-                let side = if m.label.contains("SHORT") { "SHORT" } else { "LONG" };
-                let action = if m.is_buy { "COVER" } else { "ENTRY/SELL" };
-                let label = format!("{side} {action} · PnL ${pnl:+.2} (11x margin {return_pct:+.2}%)");
+                let pnl_col = if pnl >= 0.0 { theme::up() } else { theme::down() };
+                let action = if m.is_buy { "ENTRY/BUY" } else { "EXIT/SELL" };
+                let label = format!("LONG {action} · PnL ${pnl:+.2} (11x margin {return_pct:+.2}%)");
                 let galley = p.layout_no_wrap(label.clone(), mono(10.0), pnl_col);
                 let y_offset = if m.is_buy { -8.0 } else { 8.0 };
                 let right_pos = c + vec2(full_r + 5.0, y_offset);
@@ -2262,20 +2191,8 @@ fn marker_label_allowed(bar_px: f64, x: f32, last_label_x: Option<f32>, priority
 }
 
 fn order_fill_hover_card(ui: &Ui, at: Pos2, m: &OrderFillMarker) {
-    let action_str = if m.label.contains("SHORT") {
-        if m.is_buy { "SHORT COVER: BUY" } else { "SHORT ENTRY: SELL" }
-    } else if m.is_buy {
-        "LONG ENTRY: BUY"
-    } else {
-        "LONG EXIT: SELL"
-    };
-    let action_col = if m.label.contains("SHORT") {
-        theme::amber()
-    } else if m.is_buy {
-        theme::up()
-    } else {
-        theme::down()
-    };
+    let action_str = if m.is_buy { "LONG ENTRY: BUY" } else { "LONG EXIT: SELL" };
+    let action_col = if m.is_buy { theme::up() } else { theme::down() };
     let dt = tr_strategy::utc_to_us_eastern(m.ts)
         .map(|d| d.format("%Y-%m-%d %H:%M ET").to_string())
         .or_else(|| chrono::DateTime::from_timestamp(m.ts, 0).map(|d| d.format("%Y-%m-%d %H:%M:%S UTC").to_string()))
@@ -2337,12 +2254,8 @@ fn strat_hover_card(ui: &Ui, at: Pos2, m: &tr_strategy::StrategyMarker) {
         .or_else(|| chrono::DateTime::from_timestamp(m.ts, 0).map(|d| d.format("%Y-%m-%d").to_string()))
         .unwrap_or_else(|| m.ts.to_string());
     let is_exit = m.pnl_pct.is_some();
-    let (title, title_col) = match (is_exit, m.is_buy) {
-        (false, true) => ("LONG ENTRY (PROMOTED)", theme::up()),
-        (true, false) => ("LONG EXIT (PROMOTED)", theme::cyan()),
-        (false, false) => ("SHORT ENTRY (PROMOTED)", theme::down()),
-        (true, true) => ("SHORT EXIT / COVER (PROMOTED)", theme::amber()),
-    };
+    let (title, title_col) =
+        if is_exit { ("LONG EXIT (PROMOTED)", theme::cyan()) } else { ("LONG ENTRY (PROMOTED)", theme::up()) };
     let mut lines = vec![
         (title.to_string(), title_col),
         (m.label.clone(), theme::text()),

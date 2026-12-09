@@ -10,8 +10,7 @@ use tr_chart::scene::ChartType;
 pub use tr_core::indicators::registry::Spec as IndicatorSpec;
 use tr_core::{Security, Timeframe, YellowKey};
 
-/// Indicators on every new strategy chart: Price Grid plus both directional
-/// SMA overlays used by the unified Long/Short exit logic.
+/// Indicators on every new strategy chart: Price Grid plus long-side SMA overlays.
 pub fn default_indicators() -> Vec<IndicatorSpec> {
     let mut indicators = IndicatorSpec::new("PGRID", &[45.0]).into_iter().collect::<Vec<_>>();
     indicators.extend(IndicatorSpec::new("SMA", &[5.0]));
