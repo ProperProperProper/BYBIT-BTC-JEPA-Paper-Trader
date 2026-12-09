@@ -572,7 +572,10 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
         }
         if position_qty > 0.0 && !exit_occurred && sig.is_some_and(|signal| signal.exit_signal) {
             pending_exit_signal = true;
-            pending_exit_grid = sig.map(|signal| signal.grid.clone());
+            // Partial-exit sizing belongs to the open position's adaptive TP
+            // grid. The signal grid is an entry-analysis range and can differ
+            // from the position snapshot after TP/grid adaptation.
+            pending_exit_grid = exit_grid.clone().or_else(|| sig.map(|signal| signal.grid.clone()));
         }
 
         // Track running equity and drawdown
@@ -1263,11 +1266,10 @@ pub fn run_combined_backtest_range_with_intrabar_and_bbo(
             });
             let opposite = pivot_opposite || if open_short { long_allowed } else { short_allowed };
             if opposite {
-                let queued_grid = if open_short {
-                    short_sig.map(|sig| sig.grid.clone()).unwrap_or_else(|| open.exit_grid.clone())
-                } else {
-                    long_sig.map(|sig| sig.grid.clone()).unwrap_or_else(|| open.exit_grid.clone())
-                };
+                // Use the open position's adaptive exit grid. The current
+                // signal's raw range grid is for entry analysis and must not
+                // alter the already-open position's partial-exit sizing.
+                let queued_grid = open.exit_grid.clone();
                 pending_exit = Some((
                     if pivot_opposite {
                         if open_short { "PIVOT_REVERSAL_TO_LONG" } else { "PIVOT_REVERSAL_TO_SHORT" }
@@ -1295,11 +1297,7 @@ pub fn run_combined_backtest_range_with_intrabar_and_bbo(
             } else if (open_short && short_sig.is_some_and(|sig| sig.exit_signal))
                 || (!open_short && long_sig.is_some_and(|sig| sig.exit_signal))
             {
-                let queued_grid = if open_short {
-                    short_sig.map(|sig| sig.grid.clone()).unwrap_or_else(|| open.exit_grid.clone())
-                } else {
-                    long_sig.map(|sig| sig.grid.clone()).unwrap_or_else(|| open.exit_grid.clone())
-                };
+                let queued_grid = open.exit_grid.clone();
                 pending_exit = Some((
                     if open_short { "OPEN_CROSSED_GRID_UP" } else { "OPEN_CROSSED_GRID_DOWN" }.to_string(),
                     queued_grid,

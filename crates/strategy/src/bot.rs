@@ -2574,7 +2574,14 @@ impl PaperTradingBot {
                     risk_reason,
                     strategy_exit,
                     reversal,
-                    grid: position_latest_signal.map(|sig| &sig.grid),
+                    // Partial-exit sizing is based on the position's adaptive
+                    // TP grid, not the raw entry-analysis range grid from the
+                    // newest signal. This is the same grid used by replay.
+                    grid: pos
+                        .strategy_snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.exit_grid.as_ref())
+                        .or_else(|| position_latest_signal.map(|sig| &sig.grid)),
                     jepa: self.last_jepa_forecast.get(&sym),
                 });
                 let (exit_qty, reason, full_exit) = match action {
@@ -2729,7 +2736,7 @@ impl PaperTradingBot {
                 // aggregate bucket; it is never filled on the signal tick.
                 let bucket_seconds = (strat_interval.max(1) as i64) * 60;
                 let current_bucket = now_ts - now_ts.rem_euclid(bucket_seconds);
-                if self.pending_entries.get(&sym).is_none() {
+                if !self.pending_entries.contains_key(&sym) {
                     if let Some(sig) = entry_long_signal {
                         self.pending_entries.insert(
                             sym.clone(),
