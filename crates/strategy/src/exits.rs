@@ -45,8 +45,7 @@ fn dynamic_partial_fraction(input: &AdaptiveExitInput<'_>, adverse_jepa: f64) ->
     let progress = if input.entry_price > 0.0 {
         match input.direction {
             TradeDirection::Long => ((input.current_price / input.entry_price) - 1.0).max(0.0),
-            TradeDirection::Short => ((input.entry_price / input.current_price.max(1e-9)) - 1.0).max(0.0),
-            TradeDirection::Unified => ((input.current_price / input.entry_price) - 1.0).max(0.0),
+            _ => ((input.current_price / input.entry_price) - 1.0).max(0.0),
         }
     } else {
         0.0
@@ -56,13 +55,11 @@ fn dynamic_partial_fraction(input: &AdaptiveExitInput<'_>, adverse_jepa: f64) ->
         .and_then(|grid| {
             let mut levels = grid.levels.iter().copied().filter(|level| match input.direction {
                 TradeDirection::Long => *level > input.entry_price,
-                TradeDirection::Short => *level < input.entry_price,
-                TradeDirection::Unified => *level > input.entry_price,
+                _ => *level > input.entry_price,
             });
             let target = match input.direction {
                 TradeDirection::Long => levels.next(),
-                TradeDirection::Short => levels.next_back(),
-                TradeDirection::Unified => levels.next(),
+                _ => levels.next(),
             }?;
             Some((target - input.entry_price).abs() / input.entry_price.max(1e-9))
         })
@@ -165,8 +162,7 @@ pub fn exit_fill_accounting(
     let entry_fee = if initial_qty > 0.0 { total_entry_fee * (qty / initial_qty).clamp(0.0, 1.0) } else { 0.0 };
     let gross = match direction {
         TradeDirection::Long => (exit_price - entry_price) * qty,
-        TradeDirection::Short => (entry_price - exit_price) * qty,
-        TradeDirection::Unified => (exit_price - entry_price) * qty,
+        _ => (exit_price - entry_price) * qty,
     };
     let costs = entry_fee + exit_fee;
     let net = gross - costs;
@@ -200,30 +196,19 @@ impl RiskTracker {
             return None;
         }
 
-        let short = matches!(self.params.direction, crate::model::TradeDirection::Short);
-        if short {
-            self.peak_price = self.peak_price.min(current_price);
-        } else if current_price > self.peak_price {
+        if current_price > self.peak_price {
             self.peak_price = current_price;
         }
 
         // The hard stop always remains active.
-        if self.params.stop_loss_pct > 0.0
-            && ((short && current_price >= self.entry_price * (1.0 + self.params.stop_loss_pct))
-                || (!short && current_price <= self.entry_price * (1.0 - self.params.stop_loss_pct)))
-        {
+        if self.params.stop_loss_pct > 0.0 && current_price <= self.entry_price * (1.0 - self.params.stop_loss_pct) {
             return Some("STOP_LOSS");
         }
 
         // A configured take-profit remains an executable win even after the
         // adaptive trail has armed. The trail protects a reversal; it must not
         // suppress a target that has already been reached.
-        if self.params.take_profit_pct > 0.0
-            && if short {
-                current_price <= self.entry_price * (1.0 - self.params.take_profit_pct)
-            } else {
-                current_price >= self.entry_price * (1.0 + self.params.take_profit_pct)
-            }
+        if self.params.take_profit_pct > 0.0 && current_price >= self.entry_price * (1.0 + self.params.take_profit_pct)
         {
             return Some("TAKE_PROFIT");
         }
@@ -232,10 +217,7 @@ impl RiskTracker {
         // configured trailing activation. At 11x isolated leverage, a modest
         // underlying move is already material P&L; waiting for the raw
         // multi-percent activation can turn a winning trade into a loss.
-        if self.profit_lock_armed()
-            && ((short && current_price >= self.profit_lock_price())
-                || (!short && current_price <= self.profit_lock_price()))
-        {
+        if self.profit_lock_armed() && current_price <= self.profit_lock_price() {
             return Some("PROFIT_LOCK");
         }
 
@@ -244,10 +226,7 @@ impl RiskTracker {
         let trailing_armed = self.is_trailing_armed();
         let trailing_stop = self.adaptive_trailing_stop_pct();
 
-        if trailing_armed
-            && ((short && current_price >= self.peak_price * (1.0 + trailing_stop))
-                || (!short && current_price <= self.peak_price * (1.0 - trailing_stop)))
-        {
+        if trailing_armed && current_price <= self.peak_price * (1.0 - trailing_stop) {
             return Some("TRAILING_STOP");
         }
 
@@ -259,22 +238,14 @@ impl RiskTracker {
         let activation = self.adaptive_trailing_activation_pct();
         activation > 0.0
             && self.params.trailing_stop_pct > 0.0
-            && if matches!(self.params.direction, crate::model::TradeDirection::Short) {
-                self.peak_price <= self.entry_price * (1.0 - activation)
-            } else {
-                self.peak_price >= self.entry_price * (1.0 + activation)
-            }
+            && self.peak_price >= self.entry_price * (1.0 + activation)
     }
 
     /// Returns the current stop level if trailing is armed.
     pub fn trailing_stop_price(&self) -> Option<f64> {
         if self.is_trailing_armed() {
             let trail = self.adaptive_trailing_stop_pct();
-            Some(if matches!(self.params.direction, crate::model::TradeDirection::Short) {
-                self.peak_price * (1.0 + trail)
-            } else {
-                self.peak_price * (1.0 - trail)
-            })
+            Some(self.peak_price * (1.0 - trail))
         } else if self.profit_lock_armed() {
             Some(self.profit_lock_price())
         } else {
@@ -303,42 +274,21 @@ impl RiskTracker {
     pub fn profit_lock_armed(&self) -> bool {
         let activation =
             (self.params.take_profit_pct * 0.50).clamp(0.001, 0.004).min(self.adaptive_trailing_activation_pct());
-        if matches!(self.params.direction, crate::model::TradeDirection::Short) {
-            self.peak_price <= self.entry_price * (1.0 - activation)
-        } else {
-            self.peak_price >= self.entry_price * (1.0 + activation)
-        }
+        self.peak_price >= self.entry_price * (1.0 + activation)
     }
 
     pub fn profit_lock_price(&self) -> f64 {
-        let short = matches!(self.params.direction, crate::model::TradeDirection::Short);
-        if short {
-            self.entry_price * (1.0 - Self::PROFIT_LOCK_BUFFER_PCT)
-        } else {
-            self.entry_price * (1.0 + Self::PROFIT_LOCK_BUFFER_PCT)
-        }
+        self.entry_price * (1.0 + Self::PROFIT_LOCK_BUFFER_PCT)
     }
 
     /// Returns the executable underlying price for an intrabar risk trigger.
     /// The candle may continue past the trigger before it closes; using the
     /// close would introduce a directionally wrong fill, especially for
-    /// shorts that touched profit and then rebounded.
+    /// long positions that touched profit and then rebounded.
     pub fn executable_exit_price(&self, reason: &str, trigger_price: f64) -> f64 {
         match reason {
-            "STOP_LOSS" => {
-                if matches!(self.params.direction, crate::model::TradeDirection::Short) {
-                    self.entry_price * (1.0 + self.params.stop_loss_pct)
-                } else {
-                    self.entry_price * (1.0 - self.params.stop_loss_pct)
-                }
-            }
-            "TAKE_PROFIT" => {
-                if matches!(self.params.direction, crate::model::TradeDirection::Short) {
-                    self.entry_price * (1.0 - self.params.take_profit_pct)
-                } else {
-                    self.entry_price * (1.0 + self.params.take_profit_pct)
-                }
-            }
+            "STOP_LOSS" => self.entry_price * (1.0 - self.params.stop_loss_pct),
+            "TAKE_PROFIT" => self.entry_price * (1.0 + self.params.take_profit_pct),
             "PROFIT_LOCK" => self.profit_lock_price(),
             "TRAILING_STOP" => self.trailing_stop_price().unwrap_or(trigger_price),
             _ => trigger_price,
@@ -355,18 +305,13 @@ mod tests {
     use crate::model::{StrategyParams, TradeDirection};
 
     #[test]
-    fn adverse_first_intrabar_order_hits_stop_for_both_directions() {
+    fn adverse_intrabar_order_hits_long_stop() {
         let mut long_params = StrategyParams::default();
         long_params.direction = TradeDirection::Long;
         long_params.stop_loss_pct = 0.01;
         long_params.take_profit_pct = 0.01;
         let mut long = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, long_params.clone());
         assert_eq!(long.evaluate_intrabar_exit(99.0), Some("STOP_LOSS"));
-
-        let mut short_params = long_params;
-        short_params.direction = TradeDirection::Short;
-        let mut short = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, short_params);
-        assert_eq!(short.evaluate_intrabar_exit(101.0), Some("STOP_LOSS"));
     }
 
     #[test]
@@ -387,53 +332,9 @@ mod tests {
         assert!((entry_fee - 0.055).abs() < 1e-12);
     }
 
-    fn short_params() -> StrategyParams {
-        StrategyParams {
-            direction: TradeDirection::Short,
-            stop_loss_pct: 0.10,
-            take_profit_pct: 0.05,
-            trailing_activation_pct: 0.03,
-            trailing_stop_pct: 0.02,
-            ..StrategyParams::default()
-        }
-    }
-
-    #[test]
-    fn short_take_profit_and_stop_are_inverted() {
-        let mut tp_params = short_params();
-        tp_params.trailing_activation_pct = 0.0;
-        let mut tracker = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, tp_params);
-        assert_eq!(tracker.evaluate_intrabar_exit(94.0), Some("TAKE_PROFIT"));
-
-        let mut tracker = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, short_params());
-        assert_eq!(tracker.evaluate_intrabar_exit(111.0), Some("STOP_LOSS"));
-    }
-
-    #[test]
-    fn short_trailing_ratchets_down_and_exits_on_rebound() {
-        let mut tracker = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, short_params());
-        assert_eq!(tracker.evaluate_intrabar_exit(96.0), None);
-        assert!(tracker.is_trailing_armed());
-        assert_eq!(tracker.peak_price, 96.0);
-        // The ratchet is now derived from half of the active 5% TP (2.5%
-        // activation, 1.25% trail), not a fixed legacy distance.
-        assert!((tracker.trailing_stop_price().unwrap() - 97.2).abs() < 1e-9);
-        assert_eq!(tracker.evaluate_intrabar_exit(98.0), Some("TRAILING_STOP"));
-    }
-
-    #[test]
-    fn early_profit_lock_protects_short_before_large_trailing_activation() {
-        let mut tracker = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, short_params());
-        assert!(!tracker.is_trailing_armed());
-        assert_eq!(tracker.evaluate_intrabar_exit(99.5), None);
-        assert!(tracker.profit_lock_armed());
-        assert!((tracker.profit_lock_price() - 99.85).abs() < 1e-9);
-        assert_eq!(tracker.evaluate_intrabar_exit(99.86), Some("PROFIT_LOCK"));
-    }
-
     #[test]
     fn early_profit_lock_protects_long_before_large_trailing_activation() {
-        let mut params = short_params();
+        let mut params = StrategyParams::default();
         params.direction = crate::model::TradeDirection::Long;
         let mut tracker = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, params);
         assert_eq!(tracker.evaluate_intrabar_exit(100.5), None);
@@ -444,9 +345,9 @@ mod tests {
 
     #[test]
     fn intrabar_exit_fill_uses_trigger_not_later_candle_close() {
-        let mut tracker = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, short_params());
-        assert_eq!(tracker.evaluate_intrabar_exit(94.0), Some("TAKE_PROFIT"));
-        assert_eq!(tracker.executable_exit_price("TAKE_PROFIT", 94.0), 95.0);
+        let mut tracker = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, StrategyParams::default());
+        assert_eq!(tracker.evaluate_intrabar_exit(103.0), Some("TAKE_PROFIT"));
+        assert_eq!(tracker.executable_exit_price("TAKE_PROFIT", 103.0), 103.0);
     }
 
     #[test]
@@ -528,7 +429,7 @@ mod tests {
     #[test]
     fn exit_accounting_allocates_entry_fee_proportionally() {
         let (gross, costs, net, margin, entry_fee) =
-            exit_fill_accounting(TradeDirection::Short, 100.0, 95.0, 0.4, 1.0, 1.0, 0.2, 11.0);
+            exit_fill_accounting(TradeDirection::Long, 100.0, 105.0, 0.4, 1.0, 1.0, 0.2, 11.0);
         assert!((gross - 2.0).abs() < 1e-9);
         assert!((entry_fee - 0.4).abs() < 1e-9);
         assert!((costs - 0.6).abs() < 1e-9);

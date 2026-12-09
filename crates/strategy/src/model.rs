@@ -30,8 +30,7 @@ pub enum TradeDirection {
     Short,
 }
 
-/// Cash impact of one Bybit funding settlement. Positive funding is paid by
-/// longs and received by shorts; negative funding reverses that flow.
+/// Cash impact of one Bybit funding settlement.
 pub fn funding_cashflow(direction: TradeDirection, notional: f64, rate: f64) -> f64 {
     let amount = notional.max(0.0) * rate;
     if matches!(direction, TradeDirection::Short) { amount } else { -amount }

@@ -29,8 +29,6 @@ pub const PAPER_ONLY: bool = true;
 /// live strategy decision is made outside the paper signal path.
 pub const LIVE_MIRROR_ENABLED: bool = false;
 /// Current production mode: only the long strategy may open paper positions.
-/// Short research/replay code remains available for audit, but it cannot
-/// generate a paper entry or be promoted into the active trading loop.
 pub const LONG_ONLY: bool = true;
 pub const ISOLATED_LEVERAGE: u8 = 11;
 /// Baseline historical execution impact used when no timestamp-matched BBO
