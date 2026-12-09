@@ -11,6 +11,13 @@ pub struct BarCache {
     conn: Connection,
 }
 
+/// A persisted Bybit linear-perpetual funding settlement.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FundingEvent {
+    pub ts: i64,
+    pub rate: f64,
+}
+
 /// The only market-data cache accepted by the Bybit BTC bot: real BTCUSDT linear 1m bars
 /// within the rolling 12-hour testing window plus real indicator warmup. The database is authoritative; callers should not
 /// make a strategy decision until this succeeds.
@@ -75,6 +82,38 @@ impl BarCache {
     pub fn store_market_event(&mut self, kind: &str, ts: i64, payload: &str) -> Result<()> {
         self.conn.execute("INSERT INTO market_events(symbol,kind,ts,payload) VALUES ('BTCUSDT',?1,?2,?3) ON CONFLICT(symbol,kind,ts) DO UPDATE SET payload=excluded.payload", params![kind, ts, payload])?;
         Ok(())
+    }
+
+    /// Loads persisted Bybit market events in chronological order for causal
+    /// execution replay. BBO and funding events are retained separately from
+    /// candle data so a backtest can use the same observable data as paper.
+    pub fn load_market_events(&self, kind: &str, start_ts: i64, end_ts: i64) -> Result<Vec<(i64, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT ts,payload FROM market_events
+             WHERE symbol='BTCUSDT' AND kind=?1 AND ts>=?2 AND ts<=?3
+             ORDER BY ts ASC",
+        )?;
+        let rows = stmt.query_map(params![kind, start_ts, end_ts], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Loads valid funding settlements in time order. The market_events primary
+    /// key makes ingestion idempotent; this method also de-duplicates malformed
+    /// duplicate payloads defensively for restart-safe accounting.
+    pub fn load_funding_events(&self, start_ts: i64, end_ts: i64) -> Result<Vec<FundingEvent>> {
+        let mut out = Vec::new();
+        for (ts, payload) in self.load_market_events("funding", start_ts, end_ts)? {
+            let rate = serde_json::from_str::<serde_json::Value>(&payload)
+                .ok()
+                .and_then(|v| v.get("rate").and_then(|r| r.as_f64()))
+                .filter(|r| r.is_finite() && r.abs() < 0.1);
+            if let Some(rate) = rate
+                && !out.iter().any(|event: &FundingEvent| event.ts == ts)
+            {
+                out.push(FundingEvent { ts, rate });
+            }
+        }
+        Ok(out)
     }
 
     pub fn store(&mut self, symbol: &str, tf: Timeframe, bars: &[Bar]) -> Result<()> {
@@ -201,6 +240,16 @@ mod universe_tests {
         cache.store("BTCUSDT", Timeframe::M1, &[b2_upd]).unwrap();
         assert_eq!(cache.latest_bar_ts("BTCUSDT", Timeframe::M1), Some(1_700_000_060));
         assert_eq!(cache.load("BTCUSDT", Timeframe::M1, 10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn funding_events_are_idempotent_and_ordered() {
+        let mut cache = BarCache::open_in_memory().unwrap();
+        cache.store_market_event("funding", 300, r#"{"rate":0.001}"#).unwrap();
+        cache.store_market_event("funding", 100, r#"{"rate":-0.0005}"#).unwrap();
+        cache.store_market_event("funding", 300, r#"{"rate":0.002}"#).unwrap();
+        let events = cache.load_funding_events(0, 400).unwrap();
+        assert_eq!(events, vec![FundingEvent { ts: 100, rate: -0.0005 }, FundingEvent { ts: 300, rate: 0.002 }]);
     }
 }
 

@@ -17,7 +17,9 @@ pub mod storage;
 pub use backtest::{
     run_backtest, run_backtest_range_with_jepa_and_ai_mask, run_backtest_range_with_jepa_mask,
     run_backtest_windowed_with_jepa_mask, run_backtest_with_jepa_and_ai_mask, run_backtest_with_jepa_mask,
-    run_combined_backtest_range_with_jepa_and_ai_masks, stitch_walk_forward_results, trades_to_markers,
+    parse_causal_bbo_snapshots, run_combined_backtest_range_with_intrabar,
+    run_combined_backtest_range_with_intrabar_and_bbo, run_combined_backtest_range_with_jepa_and_ai_masks,
+    stitch_walk_forward_results, trades_to_markers,
 };
 pub use bot::{
     PaperAccountSnapshot, PaperChartState, PaperTradingBot, PortfolioCullReport, load_paper_account_snapshot,
@@ -252,6 +254,7 @@ mod tests {
             total_trades: 5,
             sharpe: 1.2,
             ending_equity: 101.5,
+            funding_pnl: 0.0,
         };
 
         let mut candidate = base.clone();

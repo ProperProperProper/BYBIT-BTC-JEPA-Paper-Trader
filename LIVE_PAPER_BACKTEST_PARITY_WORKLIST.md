@@ -2,6 +2,42 @@
 
 This is the audit worklist for making backtesting and optimization accurately reproduce the live paper-trading scenario. No implementation changes are implied by this document.
 
+## Truthful implementation status — 2026-12-09
+
+This status is based on the current source tree and the local test suite, not on prior release notes. It does not certify profitability or live readiness.
+
+### Verified or substantially implemented
+
+- **1 Leverage configuration:** verified in `tr-data`; the production model uses fixed isolated 11x accounting.
+- **4 Intrabar replay:** partially implemented. The combined replay accepts persisted 1-minute candles for protective exits and falls back to aggregate OHLC when they are absent. This is not yet a complete exchange-execution replay.
+- **5 Partial-exit state:** substantially implemented in the shared exit/accounting paths, including quantity rounding and fee accounting, but no known-data paper-vs-replay ledger proves exact equivalence.
+- **8 Position snapshot:** substantially implemented. Entry parameters and entry/target grids are stored on positions; exact cross-engine equivalence remains unproven.
+- **10 Exit labels:** direction-specific labels and reversal reasons exist, but full event-by-event parity is not demonstrated.
+- **11 Completed 4-minute window:** the interval resolver aggregates from 1-minute bars and removes the forming bucket; the current cache contains 720 4-minute bars plus warmup 1-minute data. A fresh integrity report is still required for every run.
+- **12 Walk-forward machinery:** chronological fold code and progress accounting exist, but the resulting promotion evidence is not yet sufficient to establish a robust out-of-sample edge.
+- **14 Audit retention:** audit rows are persisted separately from promotion-qualified rows in the current storage path.
+- **15 Candidate uniqueness:** randomized candidate generation has a unit test for within-run uniqueness.
+- **17 Trade accounting:** the model distinguishes partial fills from entry campaigns in several paths, but persisted chart/stat consumers are not yet proven consistent everywhere.
+- **21 Data integrity:** the cache can expose canonical bars and the current BTC cache has 2,720 one-minute bars with 720 four-minute bars; an automated repair/gap report is not yet part of the validation artifact.
+- **22 Live safety:** live placement is currently hard-disabled (`PAPER_ONLY=true`, `LIVE_MIRROR_ENABLED=false`).
+
+### Unresolved or only partially verified
+
+- **2 Paper entry timing — unresolved:** paper entries use the current completed-candle tick/BBO, while replay queues execution at the next aggregate-candle open. This is a material parity gap.
+- **3 Reversal timing — unresolved:** replay models queued next-candle execution; paper closes/reverses in its current processing cycle. Same-candle decision logic exists, but matching fill timing is not proven.
+- **6 Order-book execution — unresolved:** replay does not use historical Bybit depth, spread, or latency; fixed slippage is still used.
+- **7 Funding and exchange impact — unresolved:** taker fees are present, but historical funding/spread/depth impact are not fully modelled.
+- **9 Restart parity — unresolved:** position restoration exists, but there is no automated interrupted-versus-uninterrupted replay comparison.
+- **13 Unified-pair selection — partial:** the optimizer runs a combined replay for candidate scoring, but it explicitly supplies `pivot = None`; this is a unified long/short replay, not a validated profitability-pivot replay. Pair promotion and directional audit rows therefore must not be described as pivot-validated.
+- **16 Parameter sensitivity — unresolved:** nearby-parameter robustness is not emitted as a required promotion report.
+- **18 Paper-vs-backtest ledger — unresolved:** no complete per-decision matching ledger is persisted.
+- **19 Parity failure report — unresolved:** no automatic mismatch report covers signal candle, fill, quantity, fees, reason, and balance.
+- **20 Known-data replay — unresolved:** no test feeds the exact persisted 1-minute sequence through both paper and replay and compares decisions/accounting.
+
+### Current conclusion
+
+The project is paper-only and the core unit tests pass, but the parity work is not complete. The current implementation must not be described as live-ready, pivot-validated, or execution-parity-accurate. Any positive backtest result remains research evidence only until items 2, 3, 6, 7, 18, 19, and 20 are closed and the result survives an untouched out-of-sample window with at least four completed campaigns.
+
 ## Confirmed parity gaps
 
 1. **Leverage configuration — verified**

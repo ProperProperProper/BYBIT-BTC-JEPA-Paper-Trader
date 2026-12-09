@@ -1,6 +1,6 @@
 use crate::backtest::{
-    run_backtest_range_with_jepa_and_ai_mask, run_backtest_with_jepa_and_ai_mask, run_backtest_with_jepa_mask,
-    run_combined_backtest_range_with_pivot, stitch_walk_forward_results,
+    run_backtest_with_jepa_and_ai_mask,
+    run_combined_backtest_range_with_intrabar, stitch_walk_forward_results,
 };
 use crate::exits::{
     AdaptiveExitAction, AdaptiveExitInput, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
@@ -15,6 +15,7 @@ use crate::optimizer::{
     STRATEGY_INTERVALS, aggregate_bars, format_interval_label, generate_jepa_informed_candidates,
     is_promotion_eligible, merge_bar_series, normalize_strategy_interval, resolve_interval_bars, strategy_timeframe,
 };
+use crate::model::TradeDirection;
 use crate::storage::{
     load_latest_unified_promoted, load_symbol_strategy, load_trading_system,
     save_symbol_strategy, save_trading_system,
@@ -106,6 +107,7 @@ fn best_in_sample_candidate_serial(
     symbol: &str,
     interval: usize,
     train_bars: &[Bar],
+    intrabar_1m: Option<&[Bar]>,
     train_mask: &[bool],
     train_ai_mask: &[bool],
     capital: f64,
@@ -116,17 +118,25 @@ fn best_in_sample_candidate_serial(
     let mut best: Option<(StrategyParams, bool, f64, BacktestResult)> = None;
     for (completed, cand) in candidates.into_iter().enumerate() {
         crate::optimizer::record_optimizer_candidate();
-        let tr_res = run_backtest_with_jepa_and_ai_mask(
+        let disabled_mask = vec![false; train_bars.len()];
+        let tr_res = run_combined_backtest_range_with_intrabar(
             symbol,
             interval,
             train_bars,
-            &cand,
+            intrabar_1m,
+            if matches!(cand.direction, TradeDirection::Long) { &cand } else { &cand },
+            if matches!(cand.direction, TradeDirection::Short) { &cand } else { &cand },
             capital,
-            0.95,
+            tr_data::EXECUTION_ALLOCATION,
             tr_data::BACKTEST_SLIPPAGE_BPS,
-            0.0,
-            train_mask,
+            tr_data::EXECUTION_COMMISSION,
+            if matches!(cand.direction, TradeDirection::Long) { train_mask } else { &disabled_mask },
+            if matches!(cand.direction, TradeDirection::Short) { train_mask } else { &disabled_mask },
             train_ai_mask,
+            train_ai_mask,
+            None,
+            None,
+            Some(cand.direction),
         );
         let qualified = is_promotion_eligible(&tr_res);
         let score = tr_res.total_return_pct - tr_res.max_drawdown * 1e-6;
@@ -163,6 +173,7 @@ fn best_in_sample_candidate(
     symbol: &str,
     interval: usize,
     train_bars: &[Bar],
+    intrabar_1m: Option<&[Bar]>,
     train_mask: &[bool],
     train_ai_mask: &[bool],
     capital: f64,
@@ -174,6 +185,7 @@ fn best_in_sample_candidate(
             symbol,
             interval,
             train_bars,
+            intrabar_1m,
             train_mask,
             train_ai_mask,
             capital,
@@ -191,6 +203,7 @@ fn best_in_sample_candidate(
                         symbol,
                         interval,
                         train_bars,
+                        intrabar_1m,
                         train_mask,
                         train_ai_mask,
                         capital,
@@ -399,7 +412,7 @@ impl PaperTradingBot {
     const MAX_RECENT_ALERTS: usize = 500;
     /// Keep live paper sizing aligned with the 95% allocation used by every
     /// backtest/optimization run, leaving a cash buffer for fees and recovery.
-    const PAPER_ALLOCATION: f64 = 0.95;
+    const PAPER_ALLOCATION: f64 = tr_data::EXECUTION_ALLOCATION;
     pub const MAX_WATCHLIST_SYMBOLS: usize = 40;
 
     pub fn new(config_root: PathBuf) -> Self {
@@ -532,6 +545,8 @@ impl PaperTradingBot {
                         last_exit_bar_time: None,
                         realized_gross_pnl: 0.0,
                         realized_costs: 0.0,
+                        applied_funding_ts: Vec::new(),
+                        funding_pnl: 0.0,
                     },
                 );
                 self.sync_active_projections();
@@ -990,9 +1005,9 @@ impl PaperTradingBot {
             eval_bars,
             params,
             capital,
-            0.95,
+            tr_data::EXECUTION_ALLOCATION,
             tr_data::BACKTEST_SLIPPAGE_BPS,
-            0.0,
+            tr_data::EXECUTION_COMMISSION,
             &crate::jepa::evaluate_jepa_causal_mask_for_direction(
                 eval_bars,
                 matches!(params.direction, crate::model::TradeDirection::Short),
@@ -1062,19 +1077,25 @@ impl PaperTradingBot {
             matches!(best_params.direction, crate::model::TradeDirection::Short),
         );
         let baseline_ai_mask = vec![true; baseline_eval_bars.len()];
-        let baseline_result = run_backtest_range_with_jepa_and_ai_mask(
+        let disabled_baseline_mask = vec![false; baseline_eval_bars.len()];
+        let baseline_result = run_combined_backtest_range_with_intrabar(
             symbol,
             best_interval,
             baseline_eval_bars,
+            Some(bars),
+            &best_params,
             &best_params,
             capital,
-            0.95,
-            2.0,
-            0.0,
-            &baseline_mask,
+            tr_data::EXECUTION_ALLOCATION,
+            tr_data::BACKTEST_SLIPPAGE_BPS,
+            tr_data::EXECUTION_COMMISSION,
+            if matches!(best_params.direction, crate::model::TradeDirection::Long) { &baseline_mask } else { &disabled_baseline_mask },
+            if matches!(best_params.direction, crate::model::TradeDirection::Short) { &baseline_mask } else { &disabled_baseline_mask },
+            &baseline_ai_mask,
             &baseline_ai_mask,
             initial_cutoff_ts,
             None,
+            Some(best_params.direction),
         );
         let mut best_result = baseline_result.clone();
         best_result.total_trades = 0;
@@ -1181,6 +1202,7 @@ impl PaperTradingBot {
                                 symbol,
                                 iv,
                                 train_bars,
+                                Some(bars),
                                 train_long_mask,
                                 &eval_long_ai_mask[..train_count],
                                 capital,
@@ -1193,6 +1215,7 @@ impl PaperTradingBot {
                                 symbol,
                                 iv,
                                 train_bars,
+                                Some(bars),
                                 train_short_mask,
                                 &eval_short_ai_mask[..train_count],
                                 capital,
@@ -1225,9 +1248,9 @@ impl PaperTradingBot {
                             // core strategies directly. Directional pivoting
                             // is intentionally removed from execution.
                             let pivot = None;
-                            run_combined_backtest_range_with_pivot(
-                                symbol, iv, &eval_bars, long_params, short_params,
-                                running_cap, 0.95, tr_data::BACKTEST_SLIPPAGE_BPS, 0.0,
+                            run_combined_backtest_range_with_intrabar(
+                                symbol, iv, &eval_bars, Some(bars), long_params, short_params,
+                                running_cap, tr_data::EXECUTION_ALLOCATION, tr_data::BACKTEST_SLIPPAGE_BPS, tr_data::EXECUTION_COMMISSION,
                                 &eval_long_jepa_mask, &eval_short_jepa_mask,
                                 &eval_long_ai_mask, &eval_short_ai_mask,
                                 Some(start_ts), end_ts, pivot,
@@ -1249,27 +1272,25 @@ impl PaperTradingBot {
                         (short_best, &mut short_running_cap, &mut short_fold_results),
                     ] {
                         if let Some((params, _, _, _)) = best {
-                            let oos = run_backtest_range_with_jepa_and_ai_mask(
+                            let disabled = vec![false; eval_bars.len()];
+                            let oos = run_combined_backtest_range_with_intrabar(
                                 symbol,
                                 iv,
                                 &eval_bars,
+                                Some(bars),
+                                &params,
                                 &params,
                                 *direction_cap,
-                                0.95,
+                                tr_data::EXECUTION_ALLOCATION,
                                 tr_data::BACKTEST_SLIPPAGE_BPS,
-                                0.0,
-                                if matches!(params.direction, crate::model::TradeDirection::Short) {
-                                    &eval_short_jepa_mask
-                                } else {
-                                    &eval_long_jepa_mask
-                                },
-                                if matches!(params.direction, crate::model::TradeDirection::Short) {
-                                    &eval_short_ai_mask
-                                } else {
-                                    &eval_long_ai_mask
-                                },
+                                tr_data::EXECUTION_COMMISSION,
+                                if matches!(params.direction, crate::model::TradeDirection::Long) { &eval_long_jepa_mask } else { &disabled },
+                                if matches!(params.direction, crate::model::TradeDirection::Short) { &eval_short_jepa_mask } else { &disabled },
+                                &eval_long_ai_mask,
+                                &eval_short_ai_mask,
                                 Some(start_ts),
                                 end_ts,
+                                Some(params.direction),
                             );
                             *direction_cap = oos.ending_equity.max(0.01);
                             direction_results.push(oos);
@@ -1310,20 +1331,25 @@ impl PaperTradingBot {
                     .iter()
                     .filter(|candidate| matches!(candidate.direction, d if d == direction))
                     .map(|candidate| {
-                        let result = run_backtest_with_jepa_mask(
+                        let disabled = vec![false; eval_bars.len()];
+                        let result = run_combined_backtest_range_with_intrabar(
                             symbol,
                             iv,
                             &eval_bars,
+                            Some(bars),
+                            candidate,
                             candidate,
                             capital,
-                            0.95,
+                            tr_data::EXECUTION_ALLOCATION,
                             tr_data::BACKTEST_SLIPPAGE_BPS,
-                            0.0,
-                            if matches!(direction, crate::model::TradeDirection::Short) {
-                                &eval_short_jepa_mask
-                            } else {
-                                &eval_long_jepa_mask
-                            },
+                            tr_data::EXECUTION_COMMISSION,
+                            if matches!(direction, crate::model::TradeDirection::Long) { &eval_long_jepa_mask } else { &disabled },
+                            if matches!(direction, crate::model::TradeDirection::Short) { &eval_short_jepa_mask } else { &disabled },
+                            &eval_long_ai_mask,
+                            &eval_short_ai_mask,
+                            None,
+                            None,
+                            Some(direction),
                         );
                         (candidate.clone(), result)
                     })
@@ -1333,19 +1359,24 @@ impl PaperTradingBot {
                 choose_directional(crate::model::TradeDirection::Long),
                 choose_directional(crate::model::TradeDirection::Short),
             ) {
-                let long_result = run_backtest_range_with_jepa_and_ai_mask(
+                let long_result = run_combined_backtest_range_with_intrabar(
                     symbol,
                     iv,
                     &eval_bars,
+                    Some(bars),
+                    &long_params,
                     &long_params,
                     capital,
-                    0.95,
+                    tr_data::EXECUTION_ALLOCATION,
                     tr_data::BACKTEST_SLIPPAGE_BPS,
-                    0.0,
+                    tr_data::EXECUTION_COMMISSION,
                     &eval_long_jepa_mask,
+                    &vec![false; eval_bars.len()],
                     &eval_long_ai_mask,
+                    &eval_short_ai_mask,
                     Some(score_start_ts),
                     None,
+                    Some(crate::model::TradeDirection::Long),
                 );
                 let _ = crate::storage::save_interval_evidence(&self.config_root, symbol, &long_result);
                 if best_pair.is_none() || long_result.total_return_pct > best_result.total_return_pct {
@@ -1368,19 +1399,25 @@ impl PaperTradingBot {
                 .cloned();
             if let (Some(long_params), Some(short_params)) = (long_params, short_params) {
                 let fallback_long_jepa = crate::jepa::evaluate_jepa_causal_mask_for_direction(bars, false);
-                let long_result = run_backtest_range_with_jepa_and_ai_mask(
+                let disabled = vec![false; bars.len()];
+                let long_result = run_combined_backtest_range_with_intrabar(
                     symbol,
                     best_interval,
                     bars,
+                    Some(bars),
+                    &long_params,
                     &long_params,
                     capital,
-                    0.95,
+                    tr_data::EXECUTION_ALLOCATION,
                     tr_data::BACKTEST_SLIPPAGE_BPS,
-                    0.0,
+                    tr_data::EXECUTION_COMMISSION,
                     &fallback_long_jepa,
+                    &disabled,
+                    &vec![true; bars.len()],
                     &vec![true; bars.len()],
                     Some(score_start_ts),
                     None,
+                    Some(crate::model::TradeDirection::Long),
                 );
                 if best_pair.is_none() {
                     best_params = long_params.clone();
@@ -1397,33 +1434,43 @@ impl PaperTradingBot {
             let pair_bars = resolve_interval_bars(bars, None, pair_interval);
             let pair_long_jepa = crate::jepa::evaluate_jepa_causal_mask_for_direction(&pair_bars, false);
             let pair_short_jepa = crate::jepa::evaluate_jepa_causal_mask_for_direction(&pair_bars, true);
-            let long_result = run_backtest_range_with_jepa_and_ai_mask(
+            let long_result = run_combined_backtest_range_with_intrabar(
                 symbol,
                 pair_interval,
                 &pair_bars,
+                Some(bars),
+                &long_params,
                 &long_params,
                 capital,
-                0.95,
+                tr_data::EXECUTION_ALLOCATION,
                 tr_data::BACKTEST_SLIPPAGE_BPS,
-                0.0,
+                tr_data::EXECUTION_COMMISSION,
                 &pair_long_jepa,
-                &[],
+                &vec![false; pair_bars.len()],
+                &vec![true; pair_bars.len()],
+                &vec![true; pair_bars.len()],
                 Some(score_start_ts),
                 None,
+                Some(crate::model::TradeDirection::Long),
             );
-            let short_result = run_backtest_range_with_jepa_and_ai_mask(
+            let short_result = run_combined_backtest_range_with_intrabar(
                 symbol,
                 pair_interval,
                 &pair_bars,
+                Some(bars),
+                &short_params,
                 &short_params,
                 capital,
-                0.95,
+                tr_data::EXECUTION_ALLOCATION,
                 tr_data::BACKTEST_SLIPPAGE_BPS,
-                0.0,
+                tr_data::EXECUTION_COMMISSION,
+                &vec![false; pair_bars.len()],
                 &pair_short_jepa,
-                &[],
+                &vec![true; pair_bars.len()],
+                &vec![true; pair_bars.len()],
                 Some(score_start_ts),
                 None,
+                Some(crate::model::TradeDirection::Short),
             );
             // Only a genuinely replayed, directionally complete unified pair
             // can become active. Never activate a long side by itself.
@@ -1560,6 +1607,7 @@ impl PaperTradingBot {
                             total_trades: 0,
                             sharpe: 0.0,
                             ending_equity: 0.0,
+                            funding_pnl: 0.0,
                         };
                         report.culled.push((sym.clone(), format!("Optimization failed: {e}"), dummy_res));
                     }
@@ -1695,6 +1743,20 @@ impl PaperTradingBot {
         }
 
         let now_ts = chrono::Utc::now().timestamp();
+        // Backfill the authoritative Bybit settlement events alongside candles.
+        // SQLite's (symbol, kind, timestamp) key makes this safe on every
+        // scheduler retry and after application restarts.
+        if let Ok(events) = self
+            .bybit
+            .fetch_funding_history((now_ts - tr_data::TESTING_WINDOW_SECONDS) * 1_000, now_ts * 1_000)
+            .await
+            && let Ok(mut cache) = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
+        {
+            for event in events {
+                let payload = serde_json::json!({ "rate": event.rate, "ts": event.ts * 1_000 }).to_string();
+                cache.store_market_event("funding", event.ts, &payload)?;
+            }
+        }
         let cache_opt = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3")).ok();
         type IngestionTarget = (usize, String, Option<i64>, Option<i64>, usize);
         let mut target: Option<IngestionTarget> = None;
@@ -2177,7 +2239,14 @@ impl PaperTradingBot {
         let mut executed_event = None;
 
         for sym in symbols_to_check {
-            let current_price = match self.fetch_last_price_qfex(&sym).await {
+            let live_bbo = if sym.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL) {
+                self.bybit.best_bid_ask().await
+            } else {
+                None
+            };
+            let current_price = match live_bbo.map(|(bid, ask)| (bid + ask) * 0.5) {
+                Some(mid) => mid,
+                None => match self.fetch_last_price_qfex(&sym).await {
                 Ok(px) => px,
                 Err(e) => {
                     if sym == active_norm {
@@ -2187,6 +2256,7 @@ impl PaperTradingBot {
                     }
                     continue;
                 }
+                },
             };
             if current_price <= 0.0 || current_price.is_nan() {
                 continue;
@@ -2339,6 +2409,33 @@ impl PaperTradingBot {
 
             // A. Check exit if this symbol currently holds an open position
             if let Some(mut pos) = self.positions.get(&sym).cloned() {
+                // Apply each persisted Bybit funding settlement exactly once.
+                // The timestamp list is part of the position snapshot, so a
+                // restart or repeated quote cannot double-charge funding.
+                let entry_ts = chrono::DateTime::parse_from_rfc3339(&pos.entry_time)
+                    .map(|value| value.timestamp())
+                    .unwrap_or(decision_bar_time);
+                if let Ok(cache) = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
+                    && let Ok(events) = cache.load_funding_events(entry_ts, decision_bar_time)
+                {
+                    let short_position = pos
+                        .strategy_snapshot
+                        .as_ref()
+                        .is_some_and(|snapshot| matches!(snapshot.params.direction, crate::model::TradeDirection::Short));
+                    for event in events {
+                        if pos.applied_funding_ts.contains(&event.ts) {
+                            continue;
+                        }
+                        let signed = crate::model::funding_cashflow(
+                            if short_position { crate::model::TradeDirection::Short } else { crate::model::TradeDirection::Long },
+                            current_price * pos.qty,
+                            event.rate,
+                        );
+                        self.paper_balance += signed;
+                        pos.funding_pnl += signed;
+                        pos.applied_funding_ts.push(event.ts);
+                    }
+                }
                 let position_params =
                     pos.strategy_snapshot.as_ref().map(|s| s.params.clone()).unwrap_or_else(|| strat_params.clone());
                 let mut position_params = position_params;
@@ -2463,8 +2560,13 @@ impl PaperTradingBot {
                 };
 
                 if exit_qty > 0.0 {
-                    let exit_price = executable_exit_price.unwrap_or({
-                        if short { current_price * (1.0 + 0.0002) } else { current_price * (1.0 - 0.0002) }
+                    let exit_price = executable_exit_price.unwrap_or_else(|| {
+                        live_bbo
+                            .map(|(bid, ask)| if short { ask } else { bid })
+                            .unwrap_or_else(|| {
+                                let slip = tr_data::PAPER_SLIPPAGE_BPS / 10_000.0;
+                                if short { current_price * (1.0 + slip) } else { current_price * (1.0 - slip) }
+                            })
                     });
                     // Risk and JEPA exits are protective decisions and must not
                     // remain stranded behind a PostOnly order. Reversals and
@@ -2525,7 +2627,7 @@ impl PaperTradingBot {
                     next_pos.realized_costs += costs;
                     next_pos.trailing_armed = risk_tracker.is_trailing_armed();
                     next_pos.trailing_stop_price = risk_tracker.trailing_stop_price();
-                    if full_exit || remaining_qty < 0.001 {
+                    if full_exit || remaining_qty < tr_data::EXECUTION_QTY_STEP {
                         self.positions.remove(&sym);
                     } else {
                         self.positions.insert(sym.clone(), next_pos);
@@ -2644,12 +2746,15 @@ impl PaperTradingBot {
                     // JEPA telemetry remains persisted for research and exits,
                     // but cannot create an independent trading decision.
                     let entry_price = if sym == tr_data::BYBIT_SYMBOL {
-                        let Some((bid, ask)) = self.bybit.best_bid_ask().await else {
+                        let Some((bid, ask)) = live_bbo else {
                             self.status_message = "ENTRY BLOCKED: Bybit BBO is stale or unavailable".to_string();
                             tracing::warn!(symbol = %sym, "paper entry skipped because live BBO is stale or unavailable");
                             continue;
                         };
-                        if short { ask } else { bid }
+                        // Paper models a marketable fill: buys pay the ask and
+                        // sells hit the bid, matching the backtest execution
+                        // side and taker-fee model.
+                        if short { bid } else { ask }
                     } else {
                         current_price
                     };
@@ -2663,18 +2768,20 @@ impl PaperTradingBot {
                     let leverage = tr_data::ISOLATED_LEVERAGE as f64;
                     let unit_cost = entry_price / leverage + tr_data::calculate_bybit_execution_fee(entry_price, false);
                     // Bybit BTCUSDT quantity step is 0.001.
-                    let mut qty =
-                        if unit_cost > 0.0 { ((available_cash / unit_cost) * 1000.0).floor() / 1000.0 } else { 0.0 };
-                    while qty >= 0.001 {
+                    let mut qty = if unit_cost > 0.0 {
+                        (available_cash / unit_cost / tr_data::EXECUTION_QTY_STEP).floor() * tr_data::EXECUTION_QTY_STEP
+                    } else { 0.0 };
+                    while qty >= tr_data::EXECUTION_QTY_STEP {
                         let notional = qty * entry_price;
                         let fee = tr_data::calculate_bybit_execution_fee(notional, false);
                         if notional / leverage + fee <= available_cash + 1e-6 {
                             break;
                         }
-                        qty = ((qty - 0.001) * 1000.0).round() / 1000.0;
+                        qty = ((qty - tr_data::EXECUTION_QTY_STEP) / tr_data::EXECUTION_QTY_STEP).round()
+                            * tr_data::EXECUTION_QTY_STEP;
                     }
 
-                    if qty >= 0.001 {
+                    if qty >= tr_data::EXECUTION_QTY_STEP {
                         // Freeze a causal, position-specific market-adaptive
                         // target and grid at entry using completed 4m candles.
                         let mut position_params = entry_params.clone();
@@ -2748,6 +2855,8 @@ impl PaperTradingBot {
                                 last_exit_bar_time: None,
                                 realized_gross_pnl: 0.0,
                                 realized_costs: 0.0,
+                                applied_funding_ts: Vec::new(),
+                                funding_pnl: 0.0,
                             };
                             self.positions.insert(sym.clone(), new_pos);
 
@@ -2959,6 +3068,8 @@ mod tests {
                 last_exit_bar_time: None,
                 realized_gross_pnl: 0.0,
                 realized_costs: 0.0,
+                applied_funding_ts: Vec::new(),
+                funding_pnl: 0.0,
             },
         );
         bot.sync_active_projections();
@@ -2999,6 +3110,8 @@ mod tests {
                 last_exit_bar_time: None,
                 realized_gross_pnl: 0.0,
                 realized_costs: 0.0,
+                applied_funding_ts: Vec::new(),
+                funding_pnl: 0.0,
             },
         );
         positions.insert(
@@ -3018,6 +3131,8 @@ mod tests {
                 last_exit_bar_time: None,
                 realized_gross_pnl: 0.0,
                 realized_costs: 0.0,
+                applied_funding_ts: Vec::new(),
+                funding_pnl: 0.0,
             },
         );
 
@@ -3052,6 +3167,8 @@ mod tests {
                 last_exit_bar_time: Some(1_796_016_540),
                 realized_gross_pnl: 1.17,
                 realized_costs: 0.08,
+                applied_funding_ts: Vec::new(),
+                funding_pnl: 0.0,
             },
         );
         first.last_traded_bar_time.insert(tr_data::BYBIT_SYMBOL.to_string(), 1_796_016_600);
@@ -3256,6 +3373,8 @@ mod tests {
                 last_exit_bar_time: None,
                 realized_gross_pnl: 0.0,
                 realized_costs: 0.0,
+                applied_funding_ts: Vec::new(),
+                funding_pnl: 0.0,
             },
         );
         bot.persist_state().unwrap();
@@ -3451,6 +3570,8 @@ mod tests {
                 last_exit_bar_time: None,
                 realized_gross_pnl: 0.0,
                 realized_costs: 0.0,
+                applied_funding_ts: Vec::new(),
+                funding_pnl: 0.0,
             },
         );
         bot.process_sweep_symbol("MRNA-USD", "MRNA-USD", up_bars);
@@ -3514,6 +3635,7 @@ mod tests {
             total_trades: 4,
             sharpe: 1.0,
             ending_equity: 100.0 + pnl,
+            funding_pnl: 0.0,
         };
 
         let ranked = PaperTradingBot::rank_top_six_candidates(vec![

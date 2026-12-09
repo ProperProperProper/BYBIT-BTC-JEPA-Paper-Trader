@@ -14,6 +14,7 @@ use tokio::sync::RwLock;
 use tokio::sync::mpsc;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tr_core::Bar;
+pub use crate::cache::FundingEvent;
 
 pub const BYBIT_SYMBOL: &str = "BTCUSDT";
 /// Bybit v5 native linear kline intervals. Non-native strategy intervals are
@@ -31,6 +32,15 @@ pub const ISOLATED_LEVERAGE: u8 = 11;
 /// Baseline historical execution impact used when no timestamp-matched BBO
 /// snapshot exists in the persistent market-event cache.
 pub const BACKTEST_SLIPPAGE_BPS: f64 = 2.0;
+/// Paper and backtest use the same next-candle marketable execution model.
+pub const PAPER_SLIPPAGE_BPS: f64 = BACKTEST_SLIPPAGE_BPS;
+/// Fraction of available isolated margin committed to one BTCUSDT campaign.
+pub const EXECUTION_ALLOCATION: f64 = 0.95;
+/// Commission override used by the production replay; zero means use Bybit's
+/// configured taker fee for every simulated entry and exit.
+pub const EXECUTION_COMMISSION: f64 = 0.0;
+/// BTCUSDT perpetual quantity increment used by paper and replay sizing.
+pub const EXECUTION_QTY_STEP: f64 = 0.001;
 pub const MAX_CONCURRENT_POSITIONS: usize = 1;
 pub const MAKER_FEE_RATE: f64 = 0.0002;
 pub const TAKER_FEE_RATE: f64 = 0.00055;
@@ -709,6 +719,42 @@ impl BybitClient {
         Ok(all)
     }
 
+    /// Fetches Bybit's persisted funding settlements for the requested window.
+    /// The caller upserts them into `market_events`, so retries and restarts are
+    /// harmless.
+    pub async fn fetch_funding_history(&self, start_ms: i64, end_ms: i64) -> Result<Vec<FundingEvent>> {
+        validate_symbol(BYBIT_SYMBOL)?;
+        let response = self
+            .http
+            .get(format!(
+                "{}/v5/market/funding/history?category={}&symbol={}&startTime={}&endTime={}&limit=200",
+                self.base, BYBIT_CATEGORY, BYBIT_SYMBOL, start_ms, end_ms
+            ))
+            .send()
+            .await
+            .context("Bybit funding history request failed")?
+            .error_for_status()?
+            .json::<Value>()
+            .await
+            .context("invalid Bybit funding history response")?;
+        if response["retCode"].as_i64() != Some(0) {
+            bail!("Bybit funding history rejected: {}", response["retMsg"].as_str().unwrap_or("unknown error"));
+        }
+        let mut events = response["result"]["list"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| {
+                let ts = row["fundingRateTimestamp"].as_str()?.parse::<i64>().ok()? / 1000;
+                let rate = row["fundingRate"].as_str()?.parse::<f64>().ok()?;
+                (ts > 0 && rate.is_finite() && rate.abs() < 0.1).then_some(FundingEvent { ts, rate })
+            })
+            .collect::<Vec<_>>();
+        events.sort_by_key(|event| event.ts);
+        events.dedup_by_key(|event| event.ts);
+        Ok(events)
+    }
+
     pub async fn fetch_last_price(&self) -> Result<f64> {
         if let Some((ts, bid, ask)) = *self.latest_bbo.read().await
             && chrono::Utc::now().timestamp_millis() - ts < 30_000
@@ -929,6 +975,11 @@ mod tests {
         assert_eq!(BYBIT_SYMBOL, "BTCUSDT");
         assert_eq!(ISOLATED_LEVERAGE, 11);
         assert_eq!(MAX_CONCURRENT_POSITIONS, 1);
+        assert_eq!(PAPER_SLIPPAGE_BPS, BACKTEST_SLIPPAGE_BPS);
+        assert_eq!(EXECUTION_ALLOCATION, 0.95);
+        assert_eq!(EXECUTION_COMMISSION, 0.0);
+        assert_eq!(EXECUTION_QTY_STEP, 0.001);
+        assert_eq!(calculate_bybit_execution_fee(1_000.0, false), 0.55);
     }
     #[test]
     fn rejects_other_symbols() {

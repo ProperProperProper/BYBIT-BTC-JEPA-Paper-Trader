@@ -1,4 +1,4 @@
-use crate::backtest::{run_backtest, run_backtest_range_with_jepa_and_ai_mask, stitch_walk_forward_results};
+use crate::backtest::{run_combined_backtest_range_with_intrabar, stitch_walk_forward_results};
 use crate::jepa::JepaForecast;
 use crate::model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, EntryMode, ExitMode, PromotionGate, StrategyParams, TradeDirection,
@@ -201,7 +201,30 @@ pub fn run_interval_sweep_with_hourly(
                     if eval_bars.len() < 120 {
                         continue;
                     }
-                    let res = run_backtest(symbol, interval, &eval_bars, params, capital, 0.95, tr_data::BACKTEST_SLIPPAGE_BPS, 0.0);
+                    let mask = crate::jepa::evaluate_jepa_causal_mask_for_direction(
+                        &eval_bars,
+                        matches!(params.direction, TradeDirection::Short),
+                    );
+                    let disabled = vec![false; eval_bars.len()];
+                    let res = run_combined_backtest_range_with_intrabar(
+                        symbol,
+                        interval,
+                        &eval_bars,
+                        Some(bars_1m),
+                        if matches!(params.direction, TradeDirection::Long) { params } else { params },
+                        if matches!(params.direction, TradeDirection::Short) { params } else { params },
+                        capital,
+                        0.95,
+                        tr_data::BACKTEST_SLIPPAGE_BPS,
+                        0.0,
+                        if matches!(params.direction, TradeDirection::Long) { &mask } else { &disabled },
+                        if matches!(params.direction, TradeDirection::Short) { &mask } else { &disabled },
+                        &vec![true; eval_bars.len()],
+                        &vec![true; eval_bars.len()],
+                        None,
+                        None,
+                        Some(params.direction),
+                    );
                     partial.push(res);
                     crate::governor::pace_for_cooling(thermal);
                 }
@@ -626,38 +649,50 @@ pub fn generate_ranked_proposals_with_history(
                 for &(start_idx, end_idx_opt) in &fold_bounds {
                     let start_ts = eval_bars[start_idx].ts;
                     let end_ts = end_idx_opt.map(|ei| eval_bars[ei].ts);
-                    let f = run_backtest_range_with_jepa_and_ai_mask(
+                    let disabled_mask = vec![false; eval_bars.len()];
+                    let f = run_combined_backtest_range_with_intrabar(
                         symbol,
                         iv,
                         &eval_bars,
+                        Some(bars_1m),
+                        &cand,
                         &cand,
                         running_cap,
                         0.95,
                         tr_data::BACKTEST_SLIPPAGE_BPS,
                         0.0,
-                        &jepa_mask,
+                        if matches!(cand.direction, TradeDirection::Long) { &jepa_mask } else { &disabled_mask },
+                        if matches!(cand.direction, TradeDirection::Short) { &jepa_mask } else { &disabled_mask },
+                        &ai_mask,
                         &ai_mask,
                         Some(start_ts),
                         end_ts,
+                        Some(cand.direction),
                     );
                     running_cap = f.ending_equity.max(0.01);
                     folds.push(f);
                 }
                 stitch_walk_forward_results(symbol, iv, &cand, DEFAULT_TESTING_BALANCE, &folds)
             } else {
-                run_backtest_range_with_jepa_and_ai_mask(
+                let disabled_mask = vec![false; eval_bars.len()];
+                run_combined_backtest_range_with_intrabar(
                     symbol,
                     iv,
                     &eval_bars,
+                    Some(bars_1m),
+                    &cand,
                     &cand,
                     DEFAULT_TESTING_BALANCE,
                     0.95,
                     tr_data::BACKTEST_SLIPPAGE_BPS,
                     0.0,
-                    &jepa_mask,
+                    if matches!(cand.direction, TradeDirection::Long) { &jepa_mask } else { &disabled_mask },
+                    if matches!(cand.direction, TradeDirection::Short) { &jepa_mask } else { &disabled_mask },
+                    &ai_mask,
                     &ai_mask,
                     None,
                     None,
+                    Some(cand.direction),
                 )
             };
             let qualifies = is_promotion_eligible(&res);
@@ -693,6 +728,7 @@ mod tests {
             total_trades: 6,
             sharpe: 1.8,
             ending_equity: 104.5,
+            funding_pnl: 0.0,
         };
 
         let qualified = evaluate_alpha_strat_qualification(&res);

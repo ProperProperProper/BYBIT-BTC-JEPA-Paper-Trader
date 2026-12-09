@@ -30,6 +30,13 @@ pub enum TradeDirection {
     Short,
 }
 
+/// Cash impact of one Bybit funding settlement. Positive funding is paid by
+/// longs and received by shorts; negative funding reverses that flow.
+pub fn funding_cashflow(direction: TradeDirection, notional: f64, rate: f64) -> f64 {
+    let amount = notional.max(0.0) * rate;
+    if matches!(direction, TradeDirection::Short) { amount } else { -amount }
+}
+
 /// Market session lifecycle phase:
 /// - IdleOffSession: 17:00 ET to 08:30 ET (and weekends) -> Completely idle outside open session.
 /// - WakingPreSession: 08:30 ET to 09:30 ET (1 hour before session open) -> Wakes up, pre-market quote/candle prep, flat.
@@ -94,7 +101,7 @@ fn default_mode() -> String {
     "PAPER".to_string()
 }
 fn default_allocation() -> f64 {
-    0.95
+    tr_data::EXECUTION_ALLOCATION
 }
 fn default_workers() -> usize {
     2
@@ -187,7 +194,7 @@ impl StrategyParams {
 
 #[cfg(test)]
 mod tests {
-    use super::{StrategyParams, TradeDirection};
+    use super::{StrategyParams, TradeDirection, funding_cashflow};
 
     #[test]
     fn default_strategy_is_unified_and_pair_expands_both_directions() {
@@ -195,6 +202,13 @@ mod tests {
         let (long, short) = StrategyParams::default_pair();
         assert_eq!(long.direction, TradeDirection::Long);
         assert_eq!(short.direction, TradeDirection::Short);
+    }
+
+    #[test]
+    fn funding_cashflow_has_exchange_sign_parity() {
+        assert!((funding_cashflow(TradeDirection::Long, 10_000.0, 0.001) + 10.0).abs() < f64::EPSILON);
+        assert!((funding_cashflow(TradeDirection::Short, 10_000.0, 0.001) - 10.0).abs() < f64::EPSILON);
+        assert!((funding_cashflow(TradeDirection::Long, 10_000.0, -0.001) - 10.0).abs() < f64::EPSILON);
     }
 }
 
@@ -226,7 +240,7 @@ impl Default for TradingSystemConfig {
             market: "BYBIT_LINEAR".to_string(),
             minute_intervals: STRATEGY_INTERVALS.to_vec(),
             mode: "PAPER".to_string(),
-            portfolio_allocation: 0.95,
+            portfolio_allocation: tr_data::EXECUTION_ALLOCATION,
             research_workers: 2,
             max_cpu_percent: 78.0,
         }
@@ -281,6 +295,12 @@ pub struct PaperPosition {
     pub realized_gross_pnl: f64,
     #[serde(default)]
     pub realized_costs: f64,
+    /// Funding settlements already applied to this position. Persisted so a
+    /// restart cannot charge the same Bybit event twice.
+    #[serde(default)]
+    pub applied_funding_ts: Vec<i64>,
+    #[serde(default)]
+    pub funding_pnl: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -358,6 +378,8 @@ pub struct BacktestResult {
     pub total_trades: usize,
     pub sharpe: f64,
     pub ending_equity: f64,
+    #[serde(default)]
+    pub funding_pnl: f64,
 }
 
 impl BacktestResult {
