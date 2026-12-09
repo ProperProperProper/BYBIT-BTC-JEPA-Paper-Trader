@@ -1,6 +1,6 @@
 use crate::backtest::{
     run_backtest_range_with_jepa_and_ai_mask, run_backtest_with_jepa_and_ai_mask, run_backtest_with_jepa_mask,
-    stitch_walk_forward_results,
+    run_combined_backtest_range_with_pivot, stitch_walk_forward_results,
 };
 use crate::exits::{
     AdaptiveExitAction, AdaptiveExitInput, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
@@ -111,10 +111,10 @@ fn best_in_sample_candidate_serial(
     train_ai_mask: &[bool],
     capital: f64,
     candidates: Vec<StrategyParams>,
-) -> Option<(StrategyParams, bool, f64)> {
+) -> Option<(StrategyParams, bool, f64, BacktestResult)> {
     let total_candidates = candidates.len();
     let started = std::time::Instant::now();
-    let mut best: Option<(StrategyParams, bool, f64)> = None;
+    let mut best: Option<(StrategyParams, bool, f64, BacktestResult)> = None;
     for (completed, cand) in candidates.into_iter().enumerate() {
         crate::optimizer::record_optimizer_candidate();
         let tr_res = run_backtest_with_jepa_and_ai_mask(
@@ -133,9 +133,9 @@ fn best_in_sample_candidate_serial(
         let score = tr_res.total_return_pct - tr_res.max_drawdown * 1e-6;
         if best
             .as_ref()
-            .is_none_or(|(_, old_q, old_score)| (qualified && !*old_q) || (qualified == *old_q && score > *old_score))
+            .is_none_or(|(_, old_q, old_score, _)| (qualified && !*old_q) || (qualified == *old_q && score > *old_score))
         {
-            best = Some((cand, qualified, score));
+            best = Some((cand, qualified, score, tr_res));
         }
         let completed = completed + 1;
         if completed % 1_000 == 0 || completed == total_candidates {
@@ -169,7 +169,7 @@ fn best_in_sample_candidate(
     capital: f64,
     candidates: Vec<StrategyParams>,
     workers: usize,
-) -> Option<(StrategyParams, bool, f64)> {
+) -> Option<(StrategyParams, bool, f64, BacktestResult)> {
     if workers <= 1 || candidates.len() < workers {
         return best_in_sample_candidate_serial(
             symbol,
@@ -1186,7 +1186,7 @@ impl PaperTradingBot {
                                 &eval_long_ai_mask[..train_count],
                                 capital,
                                 long_candidates,
-                                3,
+                                crate::model::MIN_BACKTEST_TRADES,
                             )
                         });
                         let short = scope.spawn(|| {
@@ -1198,7 +1198,7 @@ impl PaperTradingBot {
                                 &eval_short_ai_mask[..train_count],
                                 capital,
                                 short_candidates,
-                                2,
+                                crate::model::MIN_BACKTEST_TRADES,
                             )
                         });
                         (long.join().ok().flatten(), short.join().ok().flatten())
@@ -1220,24 +1220,33 @@ impl PaperTradingBot {
                             .filter(|p| matches!(p.direction, crate::model::TradeDirection::Short))
                             .count(),
                     );
-                    let fold_oos = match long_best.as_ref() {
-                        Some((long_params, _, _)) if short_best.is_some() => {
-                            // Long and short are optimized independently. The
-                            // selected pair is promoted directly; no combined
-                            // account replay is used to veto either side.
-                            run_backtest_range_with_jepa_and_ai_mask(
-                                symbol,
-                                iv,
-                                &eval_bars,
-                                long_params,
-                                running_cap,
-                                0.95,
-                                2.0,
-                                0.0,
-                                &eval_long_jepa_mask,
-                                &eval_long_ai_mask,
-                                Some(start_ts),
-                                end_ts,
+                    let fold_oos = match (long_best.as_ref(), short_best.as_ref()) {
+                        (Some((long_params, _, _, long_train)), Some((short_params, _, _, short_train))) => {
+                            let pivot = if long_train.entry_campaign_count() >= crate::model::MIN_BACKTEST_TRADES
+                                && short_train.entry_campaign_count() >= crate::model::MIN_BACKTEST_TRADES
+                                && long_train.total_return_pct > 0.0
+                                && short_train.total_return_pct < 0.0
+                                && long_train.profit_factor > 1.05
+                                && long_train.total_return_pct - short_train.total_return_pct >= 0.25
+                            {
+                                Some(crate::model::TradeDirection::Long)
+                            } else if short_train.entry_campaign_count() >= crate::model::MIN_BACKTEST_TRADES
+                                && long_train.entry_campaign_count() >= crate::model::MIN_BACKTEST_TRADES
+                                && short_train.total_return_pct > 0.0
+                                && long_train.total_return_pct < 0.0
+                                && short_train.profit_factor > 1.05
+                                && short_train.total_return_pct - long_train.total_return_pct >= 0.25
+                            {
+                                Some(crate::model::TradeDirection::Short)
+                            } else {
+                                None
+                            };
+                            run_combined_backtest_range_with_pivot(
+                                symbol, iv, &eval_bars, long_params, short_params,
+                                running_cap, 0.95, 2.0, 0.0,
+                                &eval_long_jepa_mask, &eval_short_jepa_mask,
+                                &eval_long_ai_mask, &eval_short_ai_mask,
+                                Some(start_ts), end_ts, pivot,
                             )
                         }
                         _ => continue,
@@ -1245,7 +1254,7 @@ impl PaperTradingBot {
                     running_cap = fold_oos.ending_equity.max(0.01);
                     latest_fold_params = long_best
                         .as_ref()
-                        .map(|(params, _, _)| params.clone())
+                        .map(|(params, _, _, _)| params.clone())
                         .unwrap_or_else(|| self.active_params.clone());
                     fold_results.push(fold_oos);
 
@@ -1255,7 +1264,7 @@ impl PaperTradingBot {
                         (long_best, &mut long_running_cap, &mut long_fold_results),
                         (short_best, &mut short_running_cap, &mut short_fold_results),
                     ] {
-                        if let Some((params, _, _)) = best {
+                        if let Some((params, _, _, _)) = best {
                             let oos = run_backtest_range_with_jepa_and_ai_mask(
                                 symbol,
                                 iv,
