@@ -2838,6 +2838,12 @@ impl PaperTradingBot {
                             position_params.grid_intervals,
                         );
                         position_params.take_profit_pct = crate::grid::profitable_active_tp_pct(target_pct);
+                        // Persist the interval selected for this position as
+                        // part of the same snapshot used by RiskTracker and
+                        // the backtest OpenPosition. Otherwise paper could
+                        // display one target grid while later management
+                        // recomputed a different grid density.
+                        position_params.grid_intervals = grid_intervals;
                         position_params.stop_loss_pct = crate::grid::market_adaptive_stop(
                             position_params.direction,
                             &rolling_signal_bars,
@@ -2892,7 +2898,11 @@ impl PaperTradingBot {
                                     params: position_params.clone(),
                                     target_cap_pct: entry_params.take_profit_pct,
                                     stop_cap_pct: entry_params.stop_loss_pct,
-                                    entry_grid: sig.grid.clone(),
+                                    // Grids are exit/risk structures, not
+                                    // signal-entry ranges. Keep paper's
+                                    // snapshot identical to the backtest
+                                    // position snapshot.
+                                    entry_grid: entry_to_target_grid.clone(),
                                     exit_grid: Some(entry_to_target_grid),
                                 }),
                                 exit_stage: 0,

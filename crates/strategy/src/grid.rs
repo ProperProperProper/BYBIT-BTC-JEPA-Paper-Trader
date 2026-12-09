@@ -450,4 +450,15 @@ mod tests {
         let (stronger_target, _) = market_adaptive_target(TradeDirection::Long, &stronger_bars, 0.03, 4);
         assert!(stronger_target > target);
     }
+
+    #[test]
+    fn active_target_and_exit_grid_apply_seventy_percent_once() {
+        let ceiling = 0.03;
+        let active_target = profitable_active_tp_pct(ceiling);
+        assert!((active_target - 0.021).abs() < 1e-12);
+
+        let grid = target_grid(100.0, 100.0 * (1.0 + active_target), 4);
+        assert!((grid.top - 102.1).abs() < 1e-12);
+        assert!((grid.levels.last().copied().unwrap_or_default() - grid.top).abs() < 1e-12);
+    }
 }

@@ -132,7 +132,7 @@ fn seed_strategy_config(root: &std::path::Path) {
     }
 
     // Migrate an existing install as well as a fresh install.  Merely seeding
-    // missing files left stale 7m/unified configs active after upgrades.
+    // missing files left stale non-4m/legacy configs active after upgrades.
     let strategy =
         tr_strategy::load_symbol_strategy(root, tr_data::BYBIT_SYMBOL).unwrap_or_else(|_| SymbolPaperConfig {
             symbol: tr_data::BYBIT_SYMBOL.to_string(),
@@ -790,7 +790,7 @@ mod tests {
     use tr_core::Bar;
 
     #[test]
-    fn strategy_lab_is_hard_fixed_to_seven_minutes() {
+    fn strategy_lab_is_hard_fixed_to_four_minutes() {
         assert_eq!(ACTIVE_INTERVAL, 4);
         assert_eq!(INTERVALS_LABEL, "4m Bybit BTCUSDT aggregates");
     }
