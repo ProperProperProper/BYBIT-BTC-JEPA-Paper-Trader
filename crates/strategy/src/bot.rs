@@ -2405,6 +2405,19 @@ impl PaperTradingBot {
                 // when live mirroring is enabled, mirror_live_order returns
                 // only after Bybit confirms the full reduce-only fill.
                 let raw_reversal_decision = select_signal_decision(!short, entry_long_signal, entry_short_signal);
+                // The directional profitability pivot is also an active risk
+                // decision.  It must not merely block the next entry while an
+                // open position continues in the losing direction.  Once the
+                // latest independent results select the opposite side, close
+                // this position so the next eligible completed-candle signal
+                // can establish the winning direction.
+                let pivot_reversal = matches!(
+                    entry_gate,
+                    Some(Some(allowed))
+                        if allowed != crate::model::TradeDirection::Unified
+                            && ((short && allowed == crate::model::TradeDirection::Long)
+                                || (!short && allowed == crate::model::TradeDirection::Short))
+                );
                 // JEPA is predictive/vetting input and protective-exit input. It must not
                 // veto a causal core-strategy reversal by itself; the unified signal and
                 // risk engine remain authoritative.
@@ -2417,7 +2430,8 @@ impl PaperTradingBot {
                 let reversal_already_acted =
                     reversal_bar_time > 0 && self.last_traded_bar_time.get(&sym) == Some(&reversal_bar_time);
                 let reversal = !reversal_already_acted
-                    && ((short && reversal_decision == SignalDecision::Long)
+                    && (pivot_reversal
+                        || (short && reversal_decision == SignalDecision::Long)
                         || (!short && reversal_decision == SignalDecision::Short));
                 let strategy_exit = position_latest_signal.is_some_and(|sig| sig.exit_signal) && !reversal;
                 let decision_bar_time = if decision_bar_time > 0 { decision_bar_time } else { now_ts };
@@ -2514,8 +2528,9 @@ impl PaperTradingBot {
                         self.positions.insert(sym.clone(), next_pos);
                     }
                     // Keep the candle guard after exits as well as entries. A
-                    // reversal must never close and reopen on the same candle.
-                    if decision_bar_time > 0 && !reversal {
+                    // reversal or profitability-pivot exit must never close
+                    // and reopen on the same candle.
+                    if decision_bar_time > 0 {
                         self.last_traded_bar_time.insert(sym.clone(), decision_bar_time);
                     }
                     self.last_trade = Some(trade.clone());
