@@ -15,8 +15,7 @@ pub mod runner;
 pub mod storage;
 
 pub use backtest::{
-    parse_causal_bbo_snapshots, run_backtest, run_combined_backtest_range_with_intrabar,
-    run_combined_backtest_range_with_intrabar_and_bbo, stitch_walk_forward_results, trades_to_markers,
+    parse_causal_bbo_snapshots, run_backtest, run_backtest_range, stitch_walk_forward_results, trades_to_markers,
 };
 pub use bot::{
     PaperAccountSnapshot, PaperChartState, PaperTradingBot, PortfolioCullReport, load_paper_account_snapshot,

@@ -1,4 +1,4 @@
-use crate::model::{ExitMode, GridLevels, MarketSessionPhase, StrategyParams, StrategySignal, TradeDirection};
+use crate::model::{ExitMode, GridLevels, MarketSessionPhase, StrategyParams, StrategySignal};
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, Utc};
 use tr_core::Bar;
 
@@ -49,12 +49,7 @@ pub fn atr_exit_distances(entry_price: f64, bars: &[Bar]) -> Option<(f64, f64)> 
 /// This deliberately mirrors the measured profit-taking analysis: average the
 /// recent favorable 4-minute moves, use 70% of that move, and never read a
 /// forming candle or future price.
-pub fn market_adaptive_target(
-    _direction: TradeDirection,
-    bars: &[Bar],
-    base_target: f64,
-    base_intervals: usize,
-) -> (f64, usize) {
+pub fn market_adaptive_target(bars: &[Bar], base_target: f64, base_intervals: usize) -> (f64, usize) {
     if let Some((_, target)) = atr_exit_distances(bars.last().map(|b| b.close).unwrap_or(0.0), bars) {
         return (profitable_active_tp_pct(target), base_intervals.clamp(2, 20));
     }
@@ -88,7 +83,7 @@ pub fn market_adaptive_target(
 /// the configured strategy stop. This prevents an oversized optimized stop
 /// from keeping a losing position open through a regime change. Profit
 /// protection is handled separately by RiskTracker's ratcheting trail.
-pub fn market_adaptive_stop(_direction: TradeDirection, bars: &[Bar], base_stop: f64) -> f64 {
+pub fn market_adaptive_stop(bars: &[Bar], base_stop: f64) -> f64 {
     if let Some((stop, _)) = atr_exit_distances(bars.last().map(|b| b.close).unwrap_or(0.0), bars) {
         return stop.max(0.0001);
     }
@@ -408,9 +403,9 @@ mod tests {
         let bars: Vec<Bar> = (0..12)
             .map(|i| Bar { ts: i, open: 100.0, high: 101.0, low: 99.0, close: 100.0, volume: 1_000.0 })
             .collect();
-        let stop = market_adaptive_stop(TradeDirection::Long, &bars, 0.05);
+        let stop = market_adaptive_stop(&bars, 0.05);
         assert!((stop - 0.015).abs() < 1e-9);
-        assert!(market_adaptive_stop(TradeDirection::Long, &bars, 0.01) <= 0.01);
+        assert!(market_adaptive_stop(&bars, 0.01) <= 0.01);
     }
 
     #[test]
@@ -418,7 +413,7 @@ mod tests {
         let strong_bars: Vec<Bar> = (0..12)
             .map(|i| Bar { ts: i, open: 100.0, high: 102.0, low: 99.5, close: 101.0, volume: 1_000.0 })
             .collect();
-        let (target, intervals) = market_adaptive_target(TradeDirection::Long, &strong_bars, 0.03, 4);
+        let (target, intervals) = market_adaptive_target(&strong_bars, 0.03, 4);
         assert!((target - 0.014).abs() < 1e-9);
         assert_eq!(intervals, 3);
 
@@ -428,7 +423,7 @@ mod tests {
         let stronger_bars: Vec<Bar> = (0..12)
             .map(|i| Bar { ts: i, open: 100.0, high: 103.0, low: 99.5, close: 102.0, volume: 1_000.0 })
             .collect();
-        let (stronger_target, _) = market_adaptive_target(TradeDirection::Long, &stronger_bars, 0.03, 4);
+        let (stronger_target, _) = market_adaptive_target(&stronger_bars, 0.03, 4);
         assert!(stronger_target > target);
     }
 

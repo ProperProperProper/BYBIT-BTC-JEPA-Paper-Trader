@@ -7,8 +7,8 @@ use tr_core::Bar;
 use tr_data::LONG_ONLY;
 use tr_strategy::{
     BacktestResult, STRATEGY_INTERVALS, StrategyParams, TradeDirection, aggregate_bars,
-    generate_technical_informed_candidates, resolve_interval_bars, run_backtest,
-    run_combined_backtest_range_with_intrabar, stitch_walk_forward_results,
+    generate_technical_informed_candidates, resolve_interval_bars, run_backtest, run_backtest_range,
+    stitch_walk_forward_results,
 };
 
 #[test]
@@ -62,44 +62,8 @@ fn optimizer_replay_does_not_apply_a_technical_entry_veto() {
     let params = StrategyParams { grid_lookback: 10, grid_intervals: 4, ..Default::default() };
     let mask_true = vec![true; bars.len()];
     let mask_false = vec![false; bars.len()];
-    let all_true = run_combined_backtest_range_with_intrabar(
-        "BTCUSDT",
-        4,
-        &bars,
-        None,
-        &params,
-        &params,
-        100.0,
-        0.95,
-        0.0,
-        0.0,
-        &mask_true,
-        &mask_true,
-        &mask_true,
-        &mask_true,
-        None,
-        None,
-        Some(TradeDirection::Long),
-    );
-    let all_false = run_combined_backtest_range_with_intrabar(
-        "BTCUSDT",
-        4,
-        &bars,
-        None,
-        &params,
-        &params,
-        100.0,
-        0.95,
-        0.0,
-        0.0,
-        &mask_false,
-        &mask_false,
-        &mask_false,
-        &mask_false,
-        None,
-        None,
-        Some(TradeDirection::Long),
-    );
+    let all_true = run_backtest_range("BTCUSDT", 4, &bars, &params, 100.0, 0.95, 0.0, 0.0, &mask_true, None, None);
+    let all_false = run_backtest_range("BTCUSDT", 4, &bars, &params, 100.0, 0.95, 0.0, 0.0, &mask_false, None, None);
     assert_eq!(all_true.total_trades, all_false.total_trades);
     assert!((all_true.ending_equity - all_false.ending_equity).abs() < 1e-9);
     assert_eq!(all_true.trades.len(), all_false.trades.len());
@@ -116,10 +80,7 @@ fn canonical_replay_delegates_exactly_to_long_state_machine() {
     let params = StrategyParams::default();
     let mask = vec![true; bars.len()];
     let direct = run_backtest("BTCUSDT", 4, &bars, &params, 100.0, 0.95, 0.0, 0.0);
-    let replay = run_combined_backtest_range_with_intrabar(
-        "BTCUSDT", 4, &bars, None, &params, &params, 100.0, 0.95, 0.0, 0.0, &mask, &mask, &mask, &mask, None, None,
-        None,
-    );
+    let replay = run_backtest_range("BTCUSDT", 4, &bars, &params, 100.0, 0.95, 0.0, 0.0, &mask, None, None);
     assert_eq!(direct.total_trades, replay.total_trades);
     assert_eq!(direct.trades.len(), replay.trades.len());
     assert!((direct.ending_equity - replay.ending_equity).abs() < 1e-9);

@@ -1,6 +1,4 @@
-use crate::backtest::{
-    run_backtest_with_technical_and_ai_mask, run_combined_backtest_range_with_intrabar, stitch_walk_forward_results,
-};
+use crate::backtest::{run_backtest_range, stitch_walk_forward_results};
 use crate::exits::{
     AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
     long_trigger_fill_price, rounded_partial_qty,
@@ -60,9 +58,9 @@ fn best_in_sample_candidate_serial(
     symbol: &str,
     interval: usize,
     train_bars: &[Bar],
-    intrabar_1m: Option<&[Bar]>,
+    _intrabar_1m: Option<&[Bar]>,
     train_mask: &[bool],
-    train_ai_mask: &[bool],
+    _train_ai_mask: &[bool],
     capital: f64,
     candidates: Vec<StrategyParams>,
 ) -> Option<(StrategyParams, bool, f64, BacktestResult)> {
@@ -71,25 +69,18 @@ fn best_in_sample_candidate_serial(
     let mut best: Option<(StrategyParams, bool, f64, BacktestResult)> = None;
     for (completed, cand) in candidates.into_iter().enumerate() {
         crate::optimizer::record_optimizer_candidate();
-        let disabled_mask = vec![false; train_bars.len()];
-        let tr_res = run_combined_backtest_range_with_intrabar(
+        let tr_res = run_backtest_range(
             symbol,
             interval,
             train_bars,
-            intrabar_1m,
-            &cand,
             &cand,
             capital,
             tr_data::EXECUTION_ALLOCATION,
             tr_data::BACKTEST_SLIPPAGE_BPS,
             tr_data::EXECUTION_COMMISSION,
             train_mask,
-            &disabled_mask,
-            train_ai_mask,
-            train_ai_mask,
             None,
             None,
-            Some(cand.direction),
         );
         let qualified = is_promotion_eligible(&tr_res);
         let score = tr_res.total_return_pct - tr_res.max_drawdown * 1e-6;
@@ -260,10 +251,6 @@ fn sanitize_btc_positions(positions: HashMap<String, PaperPosition>) -> HashMap<
                 || !position.symbol.eq_ignore_ascii_case(canonical)
                 || !position.qty.is_finite()
                 || position.qty <= 0.0
-                || position
-                    .strategy_snapshot
-                    .as_ref()
-                    .is_some_and(|snapshot| snapshot.params.direction != crate::model::TradeDirection::Long)
             {
                 return None;
             }
@@ -480,9 +467,13 @@ impl PaperTradingBot {
         let local = self.positions.get(tr_data::BYBIT_SYMBOL).cloned();
         match (exchange, local) {
             (Some((is_long, qty, entry_price)), None) => {
-                let mut params = self.active_params.clone();
-                params.direction =
-                    if is_long { crate::model::TradeDirection::Long } else { crate::model::TradeDirection::Short };
+                if !is_long {
+                    self.running = false;
+                    self.status_message = "FAIL-CLOSED RESTART RECONCILIATION: exchange BTCUSDT position is SHORT; this long-only bot will not adopt it".to_string();
+                    self.persist_state()?;
+                    return Ok(());
+                }
+                let params = self.active_params.clone();
                 self.positions.insert(
                     tr_data::BYBIT_SYMBOL.to_string(),
                     PaperPosition {
@@ -521,15 +512,12 @@ impl PaperTradingBot {
                 self.sync_active_projections();
                 self.status_message = format!(
                     "RESTART RECONCILIATION: adopted open Bybit {} BTCUSDT position ({qty:.3} @ {entry_price:.2})",
-                    if is_long { "LONG" } else { "SHORT" }
+                    "LONG"
                 );
                 self.persist_state()?;
             }
             (Some((is_long, qty, _)), Some(local)) => {
-                let local_is_long = !matches!(
-                    local.strategy_snapshot.as_ref().map(|s| &s.params.direction),
-                    Some(crate::model::TradeDirection::Short)
-                );
+                let local_is_long = true;
                 if local_is_long != is_long || (local.qty - qty).abs() > 0.0005 {
                     self.running = false;
                     self.status_message = format!(
@@ -749,7 +737,6 @@ impl PaperTradingBot {
         self.active_symbol = tr_data::BYBIT_SYMBOL.to_string();
         self.active_interval = normalize_strategy_interval(state.active_interval);
         self.active_params = state.active_params;
-        self.active_params.direction = crate::model::TradeDirection::Long;
         // Migrate older persisted BTC paper states that predate mandatory
         // trailing protection. Existing state must not silently disable the
         // new risk layer after a restart.
@@ -791,11 +778,7 @@ impl PaperTradingBot {
         }
         self.last_traded_bar_time = state.last_traded_bar_time;
         self.last_alerted_bar_time = state.last_alerted_bar_time;
-        self.pending_entries = state
-            .pending_entries
-            .into_iter()
-            .filter(|(_, pending)| pending.params.direction == crate::model::TradeDirection::Long)
-            .collect();
+        self.pending_entries = state.pending_entries.into_iter().collect();
         // A restored open position owns the account. Never let a stale queued
         // entry survive alongside it and re-enter immediately after a later
         // exit tick.
@@ -928,12 +911,10 @@ impl PaperTradingBot {
         {
             self.active_interval = normalize_strategy_interval(interval);
             self.active_params = long_params;
-            self.active_params.direction = crate::model::TradeDirection::Long;
         } else {
             let strat = load_symbol_strategy(&self.config_root, &self.active_symbol)?;
             self.active_interval = normalize_strategy_interval(strat.interval);
             self.active_params = strat.params;
-            self.active_params.direction = crate::model::TradeDirection::Long;
         }
         self.sync_active_projections();
         let pos_str = if self.position_qty > 0.0 {
@@ -976,7 +957,6 @@ impl PaperTradingBot {
         });
         self.active_interval = normalize_strategy_interval(strat.interval);
         self.active_params = strat.params;
-        self.active_params.direction = crate::model::TradeDirection::Long;
 
         self.sync_active_projections();
         let pos_str = if self.position_qty > 0.0 {
@@ -1007,8 +987,6 @@ impl PaperTradingBot {
         }
 
         let norm_iv = normalize_strategy_interval(interval);
-        let mut params = params;
-        params.direction = crate::model::TradeDirection::Long;
         let config = SymbolPaperConfig {
             symbol: bybit_sym.clone(),
             interval: norm_iv,
@@ -1034,14 +1012,12 @@ impl PaperTradingBot {
 
     /// Executes a causal completed-candle backtest using Bybit isolated 11x sizing & taker fees.
     pub fn run_backtest(&self, symbol: &str, bars: &[Bar], params: &StrategyParams) -> BacktestResult {
-        let mut long_params = params.clone();
-        long_params.direction = crate::model::TradeDirection::Long;
+        let long_params = params.clone();
         let capital = self.total_super_balance.max(DEFAULT_TESTING_BALANCE);
         let iv = normalize_strategy_interval(self.active_interval);
         let agg = resolve_interval_bars(bars, None, iv);
         let eval_bars = if agg.len() < 10 { bars } else { &agg };
-        let ai_mask = vec![true; eval_bars.len()];
-        run_backtest_with_technical_and_ai_mask(
+        run_backtest_range(
             symbol,
             iv,
             eval_bars,
@@ -1051,7 +1027,8 @@ impl PaperTradingBot {
             tr_data::BACKTEST_SLIPPAGE_BPS,
             tr_data::EXECUTION_COMMISSION,
             &vec![true; eval_bars.len()],
-            &ai_mask,
+            None,
+            None,
         )
     }
 
@@ -1112,14 +1089,11 @@ impl PaperTradingBot {
         let baseline_wf_bounds = Self::compute_wf_bounds_ts(baseline_eval_bars, Some(score_start_ts));
         let initial_cutoff_ts = baseline_wf_bounds.first().copied().flatten();
         let baseline_mask = vec![true; baseline_eval_bars.len()];
-        let baseline_ai_mask = vec![true; baseline_eval_bars.len()];
         let disabled_baseline_mask = vec![false; baseline_eval_bars.len()];
-        let baseline_result = run_combined_backtest_range_with_intrabar(
+        let baseline_result = run_backtest_range(
             symbol,
             best_interval,
             baseline_eval_bars,
-            Some(bars),
-            &best_params,
             &best_params,
             capital,
             tr_data::EXECUTION_ALLOCATION,
@@ -1130,16 +1104,8 @@ impl PaperTradingBot {
             } else {
                 &disabled_baseline_mask
             },
-            if matches!(best_params.direction, crate::model::TradeDirection::Short) {
-                &baseline_mask
-            } else {
-                &disabled_baseline_mask
-            },
-            &baseline_ai_mask,
-            &baseline_ai_mask,
             initial_cutoff_ts,
             None,
-            Some(best_params.direction),
         );
         let mut best_result = baseline_result.clone();
         best_result.total_trades = 0;
@@ -1178,9 +1144,7 @@ impl PaperTradingBot {
             any_interval_evaluated = true;
             let iv_wf_bounds = Self::compute_wf_bounds_ts(&eval_bars, Some(score_start_ts));
             let eval_long_technical_mask = vec![true; eval_bars.len()];
-            let eval_short_technical_mask = vec![true; eval_bars.len()];
             let eval_long_ai_mask = vec![true; eval_bars.len()];
-            let eval_short_ai_mask = vec![true; eval_bars.len()];
 
             // Recompute the longest-interval TECHNICAL forecast so regime bias reflects its structure cleanly.
             let interval_candidates;
@@ -1262,51 +1226,35 @@ impl PaperTradingBot {
                             .count(),
                     );
                     let fold_oos = match (long_best.as_ref(), short_best.as_ref()) {
-                        (Some((long_params, _, _, _long_train)), _) if tr_data::LONG_ONLY => {
-                            let disabled_short = vec![false; eval_bars.len()];
-                            run_combined_backtest_range_with_intrabar(
-                                symbol,
-                                iv,
-                                &eval_bars,
-                                Some(bars),
-                                long_params,
-                                long_params,
-                                running_cap,
-                                tr_data::EXECUTION_ALLOCATION,
-                                tr_data::BACKTEST_SLIPPAGE_BPS,
-                                tr_data::EXECUTION_COMMISSION,
-                                &eval_long_technical_mask,
-                                &disabled_short,
-                                &eval_long_ai_mask,
-                                &eval_short_ai_mask,
-                                Some(start_ts),
-                                end_ts,
-                                Some(crate::model::TradeDirection::Long),
-                            )
-                        }
-                        (Some((long_params, _, _, _long_train)), Some((short_params, _, _, _short_train))) => {
+                        (Some((long_params, _, _, _long_train)), _) if tr_data::LONG_ONLY => run_backtest_range(
+                            symbol,
+                            iv,
+                            &eval_bars,
+                            long_params,
+                            running_cap,
+                            tr_data::EXECUTION_ALLOCATION,
+                            tr_data::BACKTEST_SLIPPAGE_BPS,
+                            tr_data::EXECUTION_COMMISSION,
+                            &eval_long_technical_mask,
+                            Some(start_ts),
+                            end_ts,
+                        ),
+                        (Some((long_params, _, _, _long_train)), Some((_short_params, _, _, _short_train))) => {
                             // Long-only production optimization uses the long
                             // core strategy directly; short research rows are
                             // retained only for audit compatibility.
-                            let pivot = None;
-                            run_combined_backtest_range_with_intrabar(
+                            run_backtest_range(
                                 symbol,
                                 iv,
                                 &eval_bars,
-                                Some(bars),
                                 long_params,
-                                short_params,
                                 running_cap,
                                 tr_data::EXECUTION_ALLOCATION,
                                 tr_data::BACKTEST_SLIPPAGE_BPS,
                                 tr_data::EXECUTION_COMMISSION,
                                 &eval_long_technical_mask,
-                                &eval_short_technical_mask,
-                                &eval_long_ai_mask,
-                                &eval_short_ai_mask,
                                 Some(start_ts),
                                 end_ts,
-                                pivot,
                             )
                         }
                         _ => continue,
@@ -1326,12 +1274,10 @@ impl PaperTradingBot {
                     ] {
                         if let Some((params, _, _, _)) = best {
                             let disabled = vec![false; eval_bars.len()];
-                            let oos = run_combined_backtest_range_with_intrabar(
+                            let oos = run_backtest_range(
                                 symbol,
                                 iv,
                                 &eval_bars,
-                                Some(bars),
-                                &params,
                                 &params,
                                 *direction_cap,
                                 tr_data::EXECUTION_ALLOCATION,
@@ -1342,16 +1288,8 @@ impl PaperTradingBot {
                                 } else {
                                     &disabled
                                 },
-                                if matches!(params.direction, crate::model::TradeDirection::Short) {
-                                    &eval_short_technical_mask
-                                } else {
-                                    &disabled
-                                },
-                                &eval_long_ai_mask,
-                                &eval_short_ai_mask,
                                 Some(start_ts),
                                 end_ts,
-                                Some(params.direction),
                             );
                             *direction_cap = oos.ending_equity.max(0.01);
                             direction_results.push(oos);
@@ -1393,12 +1331,10 @@ impl PaperTradingBot {
                     .filter(|candidate| matches!(candidate.direction, d if d == direction))
                     .map(|candidate| {
                         let disabled = vec![false; eval_bars.len()];
-                        let result = run_combined_backtest_range_with_intrabar(
+                        let result = run_backtest_range(
                             symbol,
                             iv,
                             &eval_bars,
-                            Some(bars),
-                            candidate,
                             candidate,
                             capital,
                             tr_data::EXECUTION_ALLOCATION,
@@ -1409,16 +1345,8 @@ impl PaperTradingBot {
                             } else {
                                 &disabled
                             },
-                            if matches!(direction, crate::model::TradeDirection::Short) {
-                                &eval_short_technical_mask
-                            } else {
-                                &disabled
-                            },
-                            &eval_long_ai_mask,
-                            &eval_short_ai_mask,
                             None,
                             None,
-                            Some(direction),
                         );
                         (candidate.clone(), result)
                     })
@@ -1432,24 +1360,18 @@ impl PaperTradingBot {
                     direction: crate::model::TradeDirection::Short,
                     ..long_params.clone()
                 });
-                let long_result = run_combined_backtest_range_with_intrabar(
+                let long_result = run_backtest_range(
                     symbol,
                     iv,
                     &eval_bars,
-                    Some(bars),
-                    &long_params,
                     &long_params,
                     capital,
                     tr_data::EXECUTION_ALLOCATION,
                     tr_data::BACKTEST_SLIPPAGE_BPS,
                     tr_data::EXECUTION_COMMISSION,
                     &eval_long_technical_mask,
-                    &vec![false; eval_bars.len()],
-                    &eval_long_ai_mask,
-                    &eval_short_ai_mask,
                     Some(score_start_ts),
                     None,
-                    Some(crate::model::TradeDirection::Long),
                 );
                 let _ = crate::storage::save_interval_evidence(&self.config_root, symbol, &long_result);
                 if best_pair.is_none() || long_result.total_return_pct > best_result.total_return_pct {
@@ -1476,25 +1398,18 @@ impl PaperTradingBot {
                     ..long_params.clone()
                 });
                 let fallback_long_technical = vec![true; bars.len()];
-                let disabled = vec![false; bars.len()];
-                let long_result = run_combined_backtest_range_with_intrabar(
+                let long_result = run_backtest_range(
                     symbol,
                     best_interval,
                     bars,
-                    Some(bars),
-                    &long_params,
                     &long_params,
                     capital,
                     tr_data::EXECUTION_ALLOCATION,
                     tr_data::BACKTEST_SLIPPAGE_BPS,
                     tr_data::EXECUTION_COMMISSION,
                     &fallback_long_technical,
-                    &disabled,
-                    &vec![true; bars.len()],
-                    &vec![true; bars.len()],
                     Some(score_start_ts),
                     None,
-                    Some(crate::model::TradeDirection::Long),
                 );
                 if best_pair.is_none() {
                     best_params = long_params.clone();
@@ -1510,24 +1425,18 @@ impl PaperTradingBot {
             // it so the Short row can never contain long trades (or vice versa).
             let pair_bars = resolve_interval_bars(bars, None, pair_interval);
             let pair_long_technical = vec![true; pair_bars.len()];
-            let long_result = run_combined_backtest_range_with_intrabar(
+            let long_result = run_backtest_range(
                 symbol,
                 pair_interval,
                 &pair_bars,
-                Some(bars),
-                &long_params,
                 &long_params,
                 capital,
                 tr_data::EXECUTION_ALLOCATION,
                 tr_data::BACKTEST_SLIPPAGE_BPS,
                 tr_data::EXECUTION_COMMISSION,
                 &pair_long_technical,
-                &vec![false; pair_bars.len()],
-                &vec![true; pair_bars.len()],
-                &vec![true; pair_bars.len()],
                 Some(score_start_ts),
                 None,
-                Some(crate::model::TradeDirection::Long),
             );
             // Long-only promotion uses the exact replay that paper execution can
             // reproduce. There is no second directional replay or pair gate.
@@ -2321,7 +2230,7 @@ impl PaperTradingBot {
             let persisted_winner = load_latest_unified_promoted(&self.config_root, &sym);
             let paper_entry_authorized = persisted_winner.is_some();
             let latest_unified = if !self.has_any_open_position() { persisted_winner.clone() } else { None };
-            let (raw_interval, mut strat_params) =
+            let (raw_interval, strat_params) =
                 if let Some((interval, long_params, _short_params, _result)) = latest_unified.as_ref() {
                     (*interval, long_params.clone())
                 } else if sym == active_norm {
@@ -2331,24 +2240,18 @@ impl PaperTradingBot {
                 } else {
                     (STRATEGY_INTERVALS[0], StrategyParams::default())
                 };
-            strat_params.direction = crate::model::TradeDirection::Long;
             // BTCUSDT trades continuously. Keep the persisted optimizer-selected interval
             // active across the full 24x7 paper-trading loop; equity-market session clocks
             // must never alter crypto strategy cadence.
             let strat_interval = normalize_strategy_interval(raw_interval);
-            let mut long_params = latest_unified
+            let long_params = latest_unified
                 .as_ref()
                 .map(|(_, long, _, _)| long.clone())
                 .or_else(|| {
                     crate::storage::load_unified_promoted_params(&self.config_root, &sym, strat_interval)
                         .map(|(long, _)| long)
                 })
-                .unwrap_or_else(|| {
-                    let mut long = strat_params.clone();
-                    long.direction = crate::model::TradeDirection::Long;
-                    long
-                });
-            long_params.direction = crate::model::TradeDirection::Long;
+                .unwrap_or_else(|| strat_params.clone());
 
             // Live signals must have enough persisted 1m history for the
             // selected aggregate interval and grid lookback. A fresh process
@@ -2448,11 +2351,7 @@ impl PaperTradingBot {
                         if pos.applied_funding_ts.contains(&event.ts) {
                             continue;
                         }
-                        let signed = crate::model::funding_cashflow(
-                            crate::model::TradeDirection::Long,
-                            current_price * pos.qty,
-                            event.rate,
-                        );
+                        let signed = crate::model::funding_cashflow(current_price * pos.qty, event.rate);
                         self.paper_balance += signed;
                         pos.funding_pnl += signed;
                         pos.applied_funding_ts.push(event.ts);
@@ -2460,8 +2359,6 @@ impl PaperTradingBot {
                 }
                 let position_params =
                     pos.strategy_snapshot.as_ref().map(|s| s.params.clone()).unwrap_or_else(|| strat_params.clone());
-                let mut position_params = position_params;
-                position_params.direction = crate::model::TradeDirection::Long;
                 // Exit levels are immutable once the position opens. ATR14 is
                 // measured at entry and is not recomputed on each quote.
                 // Exit-signal parity is defined by the promoted strategy
@@ -2507,7 +2404,6 @@ impl PaperTradingBot {
                 let strategy_exit = position_latest_signal.is_some_and(|sig| sig.exit_signal);
                 let decision_bar_time = if decision_bar_time > 0 { decision_bar_time } else { now_ts };
                 let action = adaptive_exit_decision(AdaptiveExitInput {
-                    direction: position_params.direction,
                     entry_price: pos.entry_price,
                     current_price,
                     qty: pos.qty,
@@ -2566,7 +2462,6 @@ impl PaperTradingBot {
                     };
                     let exit_comm = tr_data::calculate_bybit_execution_fee(exit_price * exit_qty, false);
                     let (gross, costs, net, released_margin, _) = exit_fill_accounting(
-                        position_params.direction,
                         pos.entry_price,
                         exit_price,
                         exit_qty,

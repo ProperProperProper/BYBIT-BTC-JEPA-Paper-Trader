@@ -73,10 +73,10 @@
 - **Mandatory Build & Deploy:** After completing any code changes (and passing `cargo test` + `cargo clippy`), always run `cargo build --release`, package the macOS bundle (`./scripts/bundle-macos.sh`), deploy to `/Applications/Bybit BTC Long Alpha Momentum Trader.app`, and relaunch the app.
 - **Never Overwrite Other Apps:** Always deploy to `/Applications/Bybit BTC Long Alpha Momentum Trader.app`; never overwrite another trading application.
 
-## 12. Order Execution Hard Rule (Cheapest Maker + Smart Cancel/Adjust)
-- **Current Paper/Backtest Fee Path (`0.0550%` Taker):** Paper and backtest entries and exits model next-candle marketable execution and must use the Bybit non-VIP taker rate. Any future live adapter must document maker/taker execution separately and may not silently change paper parity.
-- **Smart & Fast Cancel/Adjust:** If a resting Post-Only order is not filled quickly or the BBO moves away, immediately **cancel/amend** and re-price to the updated best bid/ask (fast chase loop with bounded retries).
-- **Emergency Risk Exits:** Hard `STOP_LOSS` and `TRAILING_STOP` exits may cross the spread (`IOC`/Market) immediately so risk is never left exposed.
+## 12. Order Execution Hard Rule (Paper/Backtest Parity)
+- **Current paper/backtest fee path (`0.0550%` taker):** Paper and backtest entries and exits model marketable next-candle execution and use the Bybit non-VIP taker rate. This fee and fill model is shared by the causal replay and local paper order engine.
+- **No maker assumption in paper:** A local paper fill must not receive a maker fee or a post-only fill advantage unless the execution model is explicitly changed and parity tests are updated.
+- **Retained live adapter:** The disabled live adapter may contain exchange order/cancel/amend support for a future explicitly authorized mode, but it is not called while `PAPER_ONLY=true` or `LIVE_MIRROR_ENABLED=false`.
 
 ## 13. Official Bybit API Reference Hard Rule (`bybit-exchange/pybit`)
 - **Official Reference Repo:** Maintain a local clone of the official Bybit v5 SDK (`https://github.com/bybit-exchange/pybit`) in `reference/pybit/` and adhere strictly to Bybit's official v5 rules (HMAC-SHA256 `X-BAPI-*` signing, `recv_window`, server time sync, `category=linear`, `BTCUSDT` tick/qty precision, rate limits, and isolated leverage/order endpoints).

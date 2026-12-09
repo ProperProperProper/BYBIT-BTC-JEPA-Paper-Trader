@@ -727,7 +727,6 @@ pub fn load_symbol_strategy(root: &Path, symbol: &str) -> Result<SymbolPaperConf
         config.symbol = tr_data::BYBIT_SYMBOL.to_string();
         config.mode = "PAPER".to_string();
         config.interval = STRATEGY_INTERVALS[0];
-        config.params.direction = crate::model::TradeDirection::Long;
         // Long-only storage rule: discard any legacy short parameters and
         // rewrite only when the canonical content actually changed.
         if config != original
@@ -757,7 +756,6 @@ pub fn save_symbol_strategy(root: &Path, config: &SymbolPaperConfig) -> Result<(
     canonical.symbol = tr_data::BYBIT_SYMBOL.to_string();
     canonical.mode = "PAPER".to_string();
     canonical.interval = STRATEGY_INTERVALS[0];
-    canonical.params.direction = crate::model::TradeDirection::Long;
     let path = strategy_path(root, tr_data::BYBIT_SYMBOL);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;

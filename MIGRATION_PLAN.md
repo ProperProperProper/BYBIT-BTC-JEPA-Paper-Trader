@@ -1,119 +1,78 @@
-# Migration Plan (grep audit, Long)
+# Documentation of the BTC Long Migration
 
-Generated with grep -rn (rg unavailable). Counts = matching lines in *.rs.
+This file records the completed migration audit for this repository. It is not
+an active deletion checklist.
 
-## `TradeDirection`
-- `./crates/strategy/src/bot.rs` (35 hits)
-- `./crates/strategy/src/backtest.rs` (18 hits)
-- `./crates/strategy/src/optimizer.rs` (11 hits)
-- `./crates/strategy/src/model.rs` (10 hits)
-- `./crates/strategy/src/exits.rs` (10 hits)
-- `./crates/strategy/src/grid.rs` (7 hits)
-- `./crates/strategy/src/storage.rs` (6 hits)
-- `./crates/strategy/tests/parity_regressions.rs` (5 hits)
-- `./crates/strategy/src/lib.rs` (1 hits)
-- `./app/tests/test_bybit_backtest.rs` (1 hits)
+## Current product boundary
 
-## `ExitMode|grid_|Grid|SmaF|sma_`
-- `./crates/strategy/src/model.rs` (27 hits)
-- `./crates/strategy/src/optimizer.rs` (26 hits)
-- `./crates/strategy/src/grid.rs` (21 hits)
-- `./crates/strategy/src/backtest.rs` (15 hits)
-- `./app/src/chart_view.rs` (15 hits)
-- `./app/tests/run_reoptimizer.rs` (14 hits)
-- `./app/src/strategy_view.rs` (11 hits)
-- `./crates/strategy/src/lib.rs` (9 hits)
-- `./crates/strategy/src/bot.rs` (9 hits)
-- `./app/src/layout.rs` (9 hits)
-- `./crates/core/src/indicators/levels.rs` (8 hits)
-- `./crates/strategy/tests/parity_regressions.rs` (4 hits)
-- `./app/tests/test_live_backtest.rs` (4 hits)
-- `./app/src/equity_view.rs` (3 hits)
-- `./app/src/dock.rs` (3 hits)
-- `./crates/strategy/src/storage.rs` (2 hits)
-- `./crates/core/src/indicators/momentum.rs` (2 hits)
-- `./app/src/widgets.rs` (2 hits)
-- `./app/src/app/trading.rs` (2 hits)
-- `./app/src/app/settings_view.rs` (2 hits)
-- `./app/src/app/palette_view.rs` (2 hits)
-- `./app/src/app/chrome.rs` (2 hits)
-- `./crates/core/src/indicators/registry.rs` (1 hits)
-- `./crates/core/src/indicators/mod.rs` (1 hits)
-- `./app/src/layouts.rs` (1 hits)
-- `./app/src/command.rs` (1 hits)
-- `./app/src/app/hotkeys_view.rs` (1 hits)
-- `./app/src/app/broker.rs` (1 hits)
-- `./app/src/app.rs` (1 hits)
+- Project: `BYBIT-BTC-Long-Alpha-Momentum-Trader` only.
+- Instrument: Bybit `BTCUSDT` linear perpetual.
+- Direction: long-only. Short candidates, short positions, reversals, and
+  long/short pairing are not active product behavior.
+- Interval: one locally aggregated `4m` strategy series from persisted real
+  Bybit `1m` candles.
+- Execution: causal completed-candle signals, next-candle paper fills, one
+  position, isolated 11x accounting, and shared paper/backtest order semantics.
+- Safety: `PAPER_ONLY=true` and `LIVE_MIRROR_ENABLED=false`.
 
-## `ai_mask|TECHNICAL`
-- `./crates/strategy/src/bot.rs` (30 hits)
-- `./crates/strategy/src/backtest.rs` (13 hits)
-- `./crates/strategy/src/optimizer.rs` (5 hits)
-- `./crates/strategy/src/exits.rs` (2 hits)
-- `./app/src/app/chrome.rs` (2 hits)
-- `./crates/data/src/bybit.rs` (1 hits)
-- `./app/src/strategy_view.rs` (1 hits)
-- `./app/src/chart_view.rs` (1 hits)
+## What the audit established
 
-## `unified_replay|compat|legacy`
-- `./crates/broker/src/secrets.rs` (20 hits)
-- `./crates/strategy/src/storage.rs` (8 hits)
-- `./crates/strategy/src/backtest.rs` (5 hits)
-- `./crates/strategy/src/optimizer.rs` (4 hits)
-- `./crates/strategy/src/bot.rs` (4 hits)
-- `./crates/core/src/indicators/registry.rs` (4 hits)
-- `./crates/strategy/src/model.rs` (2 hits)
-- `./app/src/strategy_view.rs` (2 hits)
-- `./app/src/chart_view.rs` (2 hits)
-- `./app/src/app.rs` (2 hits)
-- `./crates/strategy/src/grid.rs` (1 hits)
-- `./crates/strategy/src/exits.rs` (1 hits)
-- `./crates/data/tests/live.rs` (1 hits)
-- `./crates/data/src/lib.rs` (1 hits)
-- `./crates/chart/src/headless.rs` (1 hits)
+The active strategy path is the original causal breakout: prior-candle Donchian
+breakout, ATR expansion, efficiency ratio, EMA direction, VWAP displacement,
+volume confirmation, fee/slippage hurdle, and quantity floor. Grid levels, SMA
+crosses, pivots, JEPA/AI masks, prompts, and internet research do not authorize
+entries.
 
-## `sample::|SampleProvider|mod sample`
-- `./crates/data/src/sample.rs` (12 hits)
-- `./crates/data/src/lib.rs` (11 hits)
-- `./server/tests/gateway.rs` (7 hits)
-- `./crates/chart/src/scene.rs` (7 hits)
-- `./crates/data/src/web.rs` (3 hits)
-- `./app/src/worker.rs` (3 hits)
-- `./crates/chart/tests/render.rs` (2 hits)
-- `./crates/core/src/lib.rs` (1 hits)
-- `./crates/core/benches/indicators.rs` (1 hits)
-- `./crates/chart/examples/framebench.rs` (1 hits)
-- `./crates/chart/benches/frame.rs` (1 hits)
-- `./crates/broker/src/trading.rs` (1 hits)
-- `./crates/broker/src/lib.rs` (1 hits)
-- `./app/src/chart_view.rs` (1 hits)
-- `./app/src/app/trading.rs` (1 hits)
-- `./app/src/app/portfolio_view.rs` (1 hits)
-- `./app/src/app/options_view.rs` (1 hits)
+The active exit path is the shared ATR14 paper-order state machine: 1.5 ATR hard
+stop, fee-covered TP1 scale-out when quantity permits, breakeven amendment,
+completed-close trailing, cancellation, end-of-data handling, and restart
+reconciliation. Stored target-grid geometry is compatibility/chart state; grid
+crossings are not independent signal triggers.
 
-## `demo::|DemoAccount|mod demo`
-- `./app/src/app/trading.rs` (13 hits)
-- `./app/src/app/demo.rs` (9 hits)
-- `./app/src/app.rs` (3 hits)
-- `./crates/broker/src/lib.rs` (1 hits)
-- `./app/src/equity_view.rs` (1 hits)
-- `./app/src/chart_view.rs` (1 hits)
-- `./app/src/app/portfolio_view.rs` (1 hits)
+The optimizer uses the same causal replay contract as paper execution, searches
+the fixed 4m interval, scores the trailing 12 hours plus indicator warmup, and
+promotes only a profitable long result below the 15% drawdown limit. A cleared
+or unqualified research store does not authorize paper entry.
 
-## `QFEX|DRBT|Congress|Yahoo|JEPA|PGRID`
-- `./crates/data/src/paper.rs` (3 hits)
-- `./crates/broker/src/demo.rs` (3 hits)
-- `./app/src/app/chrome.rs` (2 hits)
-- `./crates/strategy/src/storage.rs` (1 hits)
-- `./crates/strategy/src/bot.rs` (1 hits)
-- `./crates/proto/src/lib.rs` (1 hits)
-- `./crates/core/src/timeframe.rs` (1 hits)
-- `./crates/core/src/indicators/registry.rs` (1 hits)
-- `./crates/broker/src/model.rs` (1 hits)
-- `./app/tests/test_live_backtest.rs` (1 hits)
-- `./app/src/strategy_view.rs` (1 hits)
-- `./app/src/command.rs` (1 hits)
-- `./app/src/app/broker.rs` (1 hits)
+## Intentionally retained compatibility code
 
-## Phase order
-P2 TradeDirection -> P3 ExitMode/grid/SMA -> P4 ai_mask/TECHNICAL -> P5 compat wrappers -> P6 sample.rs -> P7 demo modules -> P8 text -> P9 validation -> P10 handoff.
+The following are retained because the desktop shell and tests still use them:
+
+- `app/src/app/btc_account.rs`: the BTC-specific application boundary over the
+  broker model and local paper account types.
+- `crates/broker/src/demo.rs`: local paper-account presentation behavior; it is
+  not a live execution path.
+- `crates/broker/src/sample.rs` and `crates/data/src/sample.rs`: library/UI
+  fixtures and generic test support only; they are not used by the BTC
+  production market-data or strategy path.
+- `tr_broker::BrokerClient`: retained behind the explicitly disabled live
+  adapter for optional future reconciliation/order support.
+
+These are compatibility surfaces, not alternate strategy authorities. Removing
+them would require a separate type-boundary refactor and is not necessary for
+the current long-only application to run correctly.
+
+## Validation commands
+
+From the repository root:
+
+```text
+cargo fmt --all -- --check
+cargo test --workspace --no-fail-fast
+cargo clippy --workspace --all-targets -- -D warnings
+cargo build --workspace --release
+```
+
+For a macOS deployment, close the installed app first, build the release binary,
+run `./scripts/bundle-macos.sh`, verify the bundle with
+`cargo xtask verify-macos`, copy it to
+`/Applications/Bybit BTC Long Alpha Momentum Trader.app`, and verify the
+installed bundle again.
+
+## Evidence limitation
+
+Build/test validation does not prove profitability or live-trading readiness.
+The current application remains paper-only. Historical paper/backtest
+reconciliation counts and out-of-sample performance claims must be obtained from
+the persisted runtime ledger for a specific research run; this document makes
+no unsupported performance claim.

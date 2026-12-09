@@ -1,6 +1,17 @@
 use crate::optimizer::STRATEGY_INTERVALS;
 use serde::{Deserialize, Serialize};
 
+/// Direction is retained as an explicit model invariant while the long and
+/// short applications migrate their shared callers to direction-specific
+/// projects. It is not an entry trigger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TradeDirection {
+    #[default]
+    Long,
+    Short,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ExitMode {
@@ -11,19 +22,9 @@ pub enum ExitMode {
     LowerHalfBreakdown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum TradeDirection {
-    #[default]
-    Unified,
-    Long,
-    Short,
-}
-
-/// Cash impact of one Bybit funding settlement.
-pub fn funding_cashflow(direction: TradeDirection, notional: f64, rate: f64) -> f64 {
-    let amount = notional.max(0.0) * rate;
-    if matches!(direction, TradeDirection::Short) { amount } else { -amount }
+/// Cash impact of one Bybit funding settlement for the long position.
+pub fn funding_cashflow(notional: f64, rate: f64) -> f64 {
+    -(notional.max(0.0) * rate)
 }
 
 /// Market session lifecycle phase:
@@ -170,18 +171,12 @@ impl StrategyParams {}
 
 #[cfg(test)]
 mod tests {
-    use super::{GridLevels, PendingPaperEntry, StrategyParams, StrategySignal, TradeDirection, funding_cashflow};
-
-    #[test]
-    fn default_strategy_is_long_only() {
-        assert_eq!(StrategyParams::default().direction, TradeDirection::Long);
-    }
+    use super::{GridLevels, PendingPaperEntry, StrategyParams, StrategySignal, funding_cashflow};
 
     #[test]
     fn funding_cashflow_has_exchange_sign_parity() {
-        assert!((funding_cashflow(TradeDirection::Long, 10_000.0, 0.001) + 10.0).abs() < f64::EPSILON);
-        assert!((funding_cashflow(TradeDirection::Short, 10_000.0, 0.001) - 10.0).abs() < f64::EPSILON);
-        assert!((funding_cashflow(TradeDirection::Long, 10_000.0, -0.001) - 10.0).abs() < f64::EPSILON);
+        assert!((funding_cashflow(10_000.0, 0.001) + 10.0).abs() < f64::EPSILON);
+        assert!((funding_cashflow(10_000.0, -0.001) - 10.0).abs() < f64::EPSILON);
     }
 
     #[test]

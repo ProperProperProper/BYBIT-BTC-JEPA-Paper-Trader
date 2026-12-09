@@ -9,10 +9,9 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use super::btc_account;
+use super::btc_account::{DemoBook, Event, InstrumentKind, Order, OrderRequest, Portfolio, STARTING_CASH};
 use anyhow::Context;
-use tr_broker::demo::{DemoBook, Event, STARTING_CASH};
-use tr_broker::trading::OrderRequest;
-use tr_broker::{InstrumentKind, Order, Portfolio};
 use web_time::Instant;
 
 use super::TerminalApp;
@@ -44,7 +43,7 @@ pub fn demo_path() -> PathBuf {
 
 /// Terminal market key for a demo symbol (`AAPL` → `AAPL US Equity`).
 pub fn market_key(symbol: &str) -> Option<String> {
-    tr_broker::model::market_key(InstrumentKind::Stock, symbol, "USD")
+    btc_account::model::market_key(InstrumentKind::Stock, symbol, "USD")
 }
 
 impl DemoState {
@@ -101,12 +100,12 @@ impl DemoState {
         self.book.sync_paper_funds(&funds.acc_id, funds.cash, funds.total_assets);
         let mut mapped = Vec::with_capacity(positions.len());
         for p in positions {
-            let sym = tr_broker::trading::clean_symbol(&p.symbol).unwrap_or(p.symbol);
-            mapped.push(tr_broker::Position {
-                account_id: tr_broker::demo::ACCOUNT_ID.into(),
+            let sym = btc_account::trading::clean_symbol(&p.symbol).unwrap_or(p.symbol);
+            mapped.push(btc_account::Position {
+                account_id: btc_account::ACCOUNT_ID.into(),
                 symbol: sym,
                 description: p.name,
-                kind: tr_broker::InstrumentKind::Crypto,
+                kind: btc_account::InstrumentKind::Crypto,
                 units: p.qty,
                 price: Some(p.price),
                 cost_basis: Some(p.cost_price),
@@ -122,7 +121,7 @@ impl DemoState {
         let mut mapped_orders = Vec::new();
         let mut mapped_activities = Vec::new();
         for o in &orders {
-            let sym = tr_broker::trading::clean_symbol(&o.symbol).unwrap_or_else(|| o.symbol.clone());
+            let sym = btc_account::trading::clean_symbol(&o.symbol).unwrap_or_else(|| o.symbol.clone());
             let action = if o.side == 1 { "BUY" } else { "SELL" };
             let status = match o.order_status {
                 11 => "EXECUTED",
@@ -136,12 +135,12 @@ impl DemoState {
             let updated =
                 if o.update_timestamp > 0 { chrono::DateTime::from_timestamp(o.update_timestamp, 0) } else { placed };
 
-            mapped_orders.push(tr_broker::Order {
-                account_id: tr_broker::demo::ACCOUNT_ID.into(),
+            mapped_orders.push(btc_account::Order {
+                account_id: btc_account::ACCOUNT_ID.into(),
                 id: o.order_id.clone(),
                 symbol: sym.clone(),
                 description: o.name.clone(),
-                kind: tr_broker::InstrumentKind::Crypto,
+                kind: InstrumentKind::Crypto,
                 action: action.into(),
                 status: status.into(),
                 order_type: "LIMIT".into(),
@@ -158,8 +157,8 @@ impl DemoState {
             });
 
             if o.fill_qty > 0.0 {
-                mapped_activities.push(tr_broker::Activity {
-                    account_id: tr_broker::demo::ACCOUNT_ID.into(),
+                mapped_activities.push(btc_account::Activity {
+                    account_id: btc_account::ACCOUNT_ID.into(),
                     id: format!("fill-{}", o.order_id),
                     kind: action.into(),
                     symbol: Some(sym),
@@ -298,9 +297,9 @@ impl TerminalApp {
             Ok(o) => {
                 self.demo.changed();
                 let msg = match o.status.as_str() {
-                    "EXECUTED" => tr_broker::demo::fill_message(o),
-                    "CANCELED" => format!("{} cancelled (not fillable now)", tr_broker::demo::order_line(o)),
-                    _ => format!("{} working", tr_broker::demo::order_line(o)),
+                    "EXECUTED" => btc_account::demo::fill_message(o),
+                    "CANCELED" => format!("{} cancelled (not fillable now)", btc_account::demo::order_line(o)),
+                    _ => format!("{} working", btc_account::demo::order_line(o)),
                 };
                 let saved = self.demo.save_error.is_none();
                 self.trade_toast(format!("Demo: {msg}{}", self.unsaved_note()), saved && o.status != "CANCELED");
@@ -315,7 +314,10 @@ impl TerminalApp {
             Ok(o) => {
                 self.demo.changed();
                 let note = self.unsaved_note();
-                self.trade_toast(format!("Demo: cancelled {}{note}", tr_broker::demo::order_line(&o)), note.is_empty());
+                self.trade_toast(
+                    format!("Demo: cancelled {}{note}", btc_account::demo::order_line(&o)),
+                    note.is_empty(),
+                );
             }
             Err(e) => self.trade_toast(format!("Could not cancel: {e}"), false),
         }
@@ -379,7 +381,7 @@ impl TerminalApp {
             AccountMode::Demo => {
                 self.trade_toast("Switched to Bybit BTCUSDT PAPER account: 24x7 local simulated trading", true);
                 if let Some(t) = &mut self.trading.ticket {
-                    t.account = Some(tr_broker::demo::ACCOUNT_ID.into());
+                    t.account = Some(btc_account::ACCOUNT_ID.into());
                 }
             }
             AccountMode::Live => {

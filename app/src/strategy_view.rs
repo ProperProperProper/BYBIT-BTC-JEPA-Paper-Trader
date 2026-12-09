@@ -4,8 +4,7 @@ use chrono::Timelike;
 use egui::{Color32, RichText, Stroke, Ui};
 use tr_strategy::{
     BacktestResult, ExitMode, PaperTradingBot, PromotionGate, StrategyParams, SymbolPaperConfig, format_interval_label,
-    generate_ranked_proposals_with_history, normalize_strategy_interval, resolve_interval_bars,
-    run_combined_backtest_range_with_intrabar,
+    generate_ranked_proposals_with_history, normalize_strategy_interval, resolve_interval_bars, run_backtest_range,
 };
 
 use crate::action::Action;
@@ -156,24 +155,17 @@ fn run_unified_ui_backtest(symbol: &str, bars_1m: &[tr_core::Bar]) -> BacktestRe
         .unwrap_or_default();
     let (candles, scored_start_ts) = ui_rolling_backtest_window(bars_1m);
     let long_technical = vec![true; candles.len()];
-    let allow = vec![true; candles.len()];
-    run_combined_backtest_range_with_intrabar(
+    run_backtest_range(
         symbol,
         ACTIVE_INTERVAL,
         &candles,
-        Some(bars_1m),
-        &long_params,
         &long_params,
         tr_strategy::DEFAULT_TESTING_BALANCE,
         0.95,
         2.0,
         0.0,
         &long_technical,
-        &long_technical,
-        &allow,
-        &allow,
         Some(scored_start_ts),
-        None,
         None,
     )
 }

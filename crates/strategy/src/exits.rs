@@ -1,4 +1,4 @@
-use crate::model::{PaperOrder, PaperOrderEvent, PaperOrderKind, PaperOrderStatus, StrategyParams, TradeDirection};
+use crate::model::{PaperOrder, PaperOrderEvent, PaperOrderKind, PaperOrderStatus, StrategyParams};
 const MIN_PARTIAL_NOTIONAL: f64 = 10.0;
 const MIN_QTY: f64 = 0.001;
 const QTY_STEP: f64 = 0.001;
@@ -174,7 +174,6 @@ pub enum AdaptiveExitAction {
 
 #[derive(Debug, Clone, Copy)]
 pub struct AdaptiveExitInput<'a> {
-    pub direction: TradeDirection,
     pub entry_price: f64,
     pub current_price: f64,
     pub qty: f64,
@@ -256,7 +255,6 @@ pub fn long_trigger_fill_price(trigger_price: f64, slippage_bps: f64) -> f64 {
 /// fee-inclusive accounting values used by paper and backtest execution.
 #[allow(clippy::too_many_arguments)]
 pub fn exit_fill_accounting(
-    direction: TradeDirection,
     entry_price: f64,
     exit_price: f64,
     qty: f64,
@@ -266,10 +264,7 @@ pub fn exit_fill_accounting(
     leverage: f64,
 ) -> (f64, f64, f64, f64, f64) {
     let entry_fee = if initial_qty > 0.0 { total_entry_fee * (qty / initial_qty).clamp(0.0, 1.0) } else { 0.0 };
-    let gross = match direction {
-        TradeDirection::Long => (exit_price - entry_price) * qty,
-        _ => (exit_price - entry_price) * qty,
-    };
+    let gross = (exit_price - entry_price) * qty;
     let costs = entry_fee + exit_fee;
     let net = gross - costs;
     let released_margin = entry_price * qty / leverage.max(1.0);
@@ -365,7 +360,7 @@ mod tests {
         AdaptiveExitAction, AdaptiveExitInput, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
         long_trigger_fill_price, rounded_partial_qty,
     };
-    use crate::model::{StrategyParams, TradeDirection};
+    use crate::model::StrategyParams;
 
     #[test]
     fn paper_order_engine_covers_split_lifecycle_and_restart() {
@@ -418,12 +413,7 @@ mod tests {
 
     #[test]
     fn adverse_intrabar_order_hits_long_stop() {
-        let long_params = StrategyParams {
-            direction: TradeDirection::Long,
-            stop_loss_pct: 0.01,
-            take_profit_pct: 0.01,
-            ..Default::default()
-        };
+        let long_params = StrategyParams { stop_loss_pct: 0.01, take_profit_pct: 0.01, ..Default::default() };
         let mut long = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, long_params.clone());
         assert_eq!(long.evaluate_intrabar_exit(99.0), Some("STOP_LOSS"));
     }
@@ -444,7 +434,7 @@ mod tests {
     #[test]
     fn fee_and_leverage_accounting_uses_underlying_pnl_and_margin() {
         let (gross, costs, net, released_margin, entry_fee) =
-            exit_fill_accounting(TradeDirection::Long, 100.0, 101.0, 1.0, 1.0, 0.055, 0.055, 11.0);
+            exit_fill_accounting(100.0, 101.0, 1.0, 1.0, 0.055, 0.055, 11.0);
         assert!((gross - 1.0).abs() < 1e-12);
         assert!((costs - 0.11).abs() < 1e-12);
         assert!((net - 0.89).abs() < 1e-12);
@@ -454,7 +444,7 @@ mod tests {
 
     #[test]
     fn second_stage_uses_fee_covered_stop_and_trailing_only() {
-        let params = StrategyParams { direction: crate::model::TradeDirection::Long, ..Default::default() };
+        let params = StrategyParams::default();
         let mut tracker = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, params);
         tracker.exit_stage = 1;
         assert_eq!(tracker.evaluate_intrabar_exit(100.5), None);
@@ -471,7 +461,6 @@ mod tests {
     #[test]
     fn adaptive_profit_exit_scales_out_and_preserves_a_runner() {
         let action = adaptive_exit_decision(AdaptiveExitInput {
-            direction: TradeDirection::Long,
             entry_price: 100.0,
             current_price: 103.0,
             qty: 1.0,
@@ -493,8 +482,7 @@ mod tests {
 
     #[test]
     fn exit_accounting_allocates_entry_fee_proportionally() {
-        let (gross, costs, net, margin, entry_fee) =
-            exit_fill_accounting(TradeDirection::Long, 100.0, 105.0, 0.4, 1.0, 1.0, 0.2, 11.0);
+        let (gross, costs, net, margin, entry_fee) = exit_fill_accounting(100.0, 105.0, 0.4, 1.0, 1.0, 0.2, 11.0);
         assert!((gross - 2.0).abs() < 1e-9);
         assert!((entry_fee - 0.4).abs() < 1e-9);
         assert!((costs - 0.6).abs() < 1e-9);

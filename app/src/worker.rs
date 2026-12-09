@@ -19,6 +19,7 @@ use tr_core::{Bar, Series, Timeframe};
 use tr_data::BarCache;
 use tr_data::{Provider, Quote, SearchHit, YieldCurves, rt};
 
+use crate::app::btc_account as btc;
 use crate::command::IndicatorSpec;
 use crate::theme;
 
@@ -32,23 +33,23 @@ const PERP_RETRY: Duration = if cfg!(test) { Duration::from_millis(100) } else {
 
 pub enum Request {
     /// Load the brokerage portfolio (`None` = the simulated sample).
-    Portfolio(Option<tr_broker::Credentials>),
+    Portfolio(Option<btc::Credentials>),
     /// Register a broker user under the credentials.
     #[allow(dead_code)]
     BrokerRegister {
-        creds: tr_broker::Credentials,
+        creds: btc::Credentials,
         user_id: String,
     },
     /// Generate a read-only Connection Portal link (optionally to reconnect a connection).
     BrokerPortal {
-        creds: tr_broker::Credentials,
+        creds: btc::Credentials,
         dark: bool,
         reconnect: Option<String>,
     },
     /// Remove a brokerage connection at the user's explicit request.
     #[allow(dead_code)]
     BrokerDisconnect {
-        creds: tr_broker::Credentials,
+        creds: btc::Credentials,
         id: String,
     },
     /// Option chain for one expiration (`None` = nearest).
@@ -130,41 +131,41 @@ pub enum Request {
 /// the user confirmed.
 pub enum TradeRequest {
     Preview {
-        creds: tr_broker::Credentials,
-        req: tr_broker::trading::OrderRequest,
+        creds: btc::Credentials,
+        req: btc::OrderRequest,
         ticket: u64,
     },
     Place {
-        creds: tr_broker::Credentials,
-        preview: Box<tr_broker::trading::OrderPreview>,
+        creds: btc::Credentials,
+        preview: Box<btc::OrderPreview>,
         ticket: u64,
     },
     Cancel {
-        creds: tr_broker::Credentials,
+        creds: btc::Credentials,
         account: String,
         order: String,
     },
     /// Connection Portal link requesting trading access.
     Portal {
-        creds: tr_broker::Credentials,
+        creds: btc::Credentials,
         dark: bool,
     },
     /// Which brokerage connections can trade (brokerage support and connection access): one
     /// `/authorizations` request, however many accounts there are.
     Capabilities {
-        creds: tr_broker::Credentials,
+        creds: btc::Credentials,
     },
 }
 
 pub enum TradeResponse {
     Preview {
         ticket: u64,
-        result: Result<Box<tr_broker::trading::OrderPreview>, String>,
+        result: Result<Box<btc::OrderPreview>, String>,
     },
     Placed {
         ticket: u64,
-        preview: Box<tr_broker::trading::OrderPreview>,
-        result: Result<Option<Box<tr_broker::Order>>, tr_broker::trading::PlaceError>,
+        preview: Box<btc::OrderPreview>,
+        result: Result<Option<Box<btc::Order>>, btc::PlaceError>,
     },
     Cancelled {
         account: String,
@@ -173,7 +174,7 @@ pub enum TradeResponse {
     },
     Portal(Result<String, String>),
     /// Capabilities by connection authorization id.
-    Capabilities(Result<std::collections::HashMap<String, tr_broker::trading::Capability>, CapsError>),
+    Capabilities(Result<std::collections::HashMap<String, btc::Capability>, CapsError>),
 }
 
 /// Why trading access could not be read. A rate limit is reported apart from real errors so
@@ -191,7 +192,7 @@ pub struct BuiltIndicator {
 }
 
 pub enum Response {
-    Portfolio(Result<Box<tr_broker::Portfolio>, String>),
+    Portfolio(Result<Box<btc::Portfolio>, String>),
     /// `(userId, userSecret)` for a newly registered broker user.
     BrokerRegistered(Result<(String, String), String>),
     BrokerPortal(Result<String, String>),
@@ -707,14 +708,14 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                     let has_perp_position = snap.positions.values().any(|p| p.strategy_snapshot.is_some());
                     let pos_val: f64 = snap.positions.values().map(|p| p.qty * position_price(p)).sum();
                     let cash = if has_perp_position { snap.paper_balance + margin } else { snap.paper_balance };
-                    let mut pf = tr_broker::Portfolio {
+                    let mut pf = btc::Portfolio {
                         fetched: Some(chrono::Utc::now()),
                         demo: true,
                         simulated: true,
                         ..Default::default()
                     };
                     let live_cash = cash;
-                    let acct = tr_broker::Account {
+                    let acct = btc::Account {
                         id: "bybit-btc-paper-01".into(),
                         name: "Bybit BTCUSDT Paper".into(),
                         number: "bybit-btc-paper-01".into(),
@@ -731,14 +732,14 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                     };
                     pf.accounts.push(acct);
                     for p in snap.positions.values() {
-                        pf.positions.push(tr_broker::Position {
+                        pf.positions.push(btc::Position {
                             account_id: "bybit-btc-paper-01".into(),
                             symbol: p.symbol.clone(),
                             description: format!("{} Bybit linear perpetual", p.symbol),
                             kind: if p.strategy_snapshot.is_some() {
-                                tr_broker::InstrumentKind::Future
+                                btc::InstrumentKind::Future
                             } else {
-                                tr_broker::InstrumentKind::Crypto
+                                btc::InstrumentKind::Crypto
                             },
                             units: p.qty,
                             price: Some(position_price(p)),
@@ -752,7 +753,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
                     }
                     Ok(pf)
                 }
-                Some(c) => match tr_broker::BrokerClient::new(c) {
+                Some(c) => match btc::BrokerClient::new(c) {
                     Ok(client) => client.portfolio().await,
                     Err(e) => Err(e),
                 },
@@ -760,21 +761,21 @@ async fn handle(s: &Arc<Shared>, req: Request) {
             s.send(Response::Portfolio(result.map(Box::new).map_err(|e| format!("{e:#}"))));
         }
         Request::BrokerRegister { creds, user_id } => {
-            let result = match tr_broker::BrokerClient::new(creds) {
+            let result = match btc::BrokerClient::new(creds) {
                 Ok(client) => client.register_user(&user_id).await,
                 Err(e) => Err(e),
             };
             s.send(Response::BrokerRegistered(result.map_err(|e| format!("{e:#}"))));
         }
         Request::BrokerPortal { creds, dark, reconnect } => {
-            let result = match tr_broker::BrokerClient::new(creds) {
+            let result = match btc::BrokerClient::new(creds) {
                 Ok(client) => client.connection_portal_url(dark, reconnect.as_deref()).await,
                 Err(e) => Err(e),
             };
             s.send(Response::BrokerPortal(result.map_err(|e| format!("{e:#}"))));
         }
         Request::BrokerDisconnect { creds, id } => {
-            let result = match tr_broker::BrokerClient::new(creds) {
+            let result = match btc::BrokerClient::new(creds) {
                 Ok(client) => client.delete_connection(&id).await,
                 Err(e) => Err(e),
             };
@@ -923,7 +924,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
 
 async fn trade(t: TradeRequest) -> TradeResponse {
     let err = |e: anyhow::Error| format!("{e:#}");
-    let client = |creds| tr_broker::BrokerClient::new(creds).map_err(err);
+    let client = |creds| btc::BrokerClient::new(creds).map_err(err);
     match t {
         TradeRequest::Preview { creds, req, ticket } => {
             let result = match client(creds) {
@@ -935,7 +936,7 @@ async fn trade(t: TradeRequest) -> TradeResponse {
         TradeRequest::Place { creds, preview, ticket } => {
             let result = match client(creds) {
                 Ok(c) => c.place_previewed(&preview).await.map(|o| o.map(Box::new)),
-                Err(e) => Err(tr_broker::trading::PlaceError::NotSent(e)),
+                Err(e) => Err(btc::PlaceError::NotSent(e)),
             };
             TradeResponse::Placed { ticket, preview, result }
         }
@@ -952,7 +953,7 @@ async fn trade(t: TradeRequest) -> TradeResponse {
         }),
         TradeRequest::Capabilities { creds } => TradeResponse::Capabilities(match client(creds) {
             Ok(c) => c.connection_capabilities().await.map_err(|e| {
-                let throttle = tr_broker::client::throttle(&e);
+                let throttle = btc::client::throttle(&e);
                 CapsError { message: err(e), throttled: throttle.is_some(), retry_after: throttle.flatten() }
             }),
             Err(message) => Err(CapsError { message, throttled: false, retry_after: None }),

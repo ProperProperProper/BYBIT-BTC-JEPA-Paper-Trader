@@ -5,6 +5,7 @@
 //! Hyperliquid HIP-3 perps go by their venue key (`xyz:AAPL`), and `AAPL PERP` opens the perp
 //! linked to a security.
 
+use crate::app::btc_account::trading;
 use tr_chart::drawings::Tool;
 use tr_chart::scene::ChartType;
 pub use tr_core::indicators::registry::Spec as IndicatorSpec;
@@ -507,7 +508,7 @@ fn describe(f: &Function) -> String {
             };
             let mut s = format!("Order ticket: {side}");
             if let Some(u) = t.units {
-                s += &format!(" {}", tr_broker::trading::fmt_units(u));
+                s += &format!(" {}", trading::fmt_units(u));
             }
             if let Some(n) = t.notional {
                 s += &format!(" ${n:.2} of");

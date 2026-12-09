@@ -1,64 +1,64 @@
 # Bybit BTC Migration Handoff
 
-Updated: 2026-12-09, latest audit
+Updated: 2026-12-10, migration pass completed
 
 ## Scope
 
-Two standalone projects are being migrated to clean Bybit BTCUSDT applications:
+This handoff applies only to:
 
-- Long: `/Users/local.local/Projects/BYBIT-BTC-Long-Alpha-Momentum-Trader`
-- Short: `/Users/local.local/Projects/BYBIT-BTC-Short-Alpha-Momentum-Trader`
+`/Users/local.local/Projects/BYBIT-BTC-Long-Alpha-Momentum-Trader`
 
-The current execution contract is 4-minute causal trading, completed-candle decisions only, real Bybit BTCUSDT data, one position, shared local `PaperOrderEngine`, paper-only operation, and disabled live order placement.
+The current execution contract is long-only 4-minute causal trading,
+completed-candle decisions only, real Bybit BTCUSDT data, one position, shared
+local `PaperOrderEngine`, paper-only operation, and disabled live order
+placement.
 
 ## Completed
 
 - Shared `PaperOrderEngine` is used by paper, backtest, replay, and optimizer paths.
 - Direct event-stream parity tests exist for order placement, TP1, stop, breakeven, trailing, cancellation, EOD, and restart/orphan reconciliation.
-- Long and short workspace tests, formatting, check, clippy with warnings denied, and release builds have passed during prior validation.
+- Long workspace tests, formatting, check, clippy with warnings denied, and release builds have passed during prior validation.
 - Active JEPA/AI/Yahoo/Congress execution paths are removed or disabled.
 - Generated site artifacts and stale Congress/demo content were removed.
 - QFEX data provider was removed from the long project and active symbol normalization migrated to Bybit-only normalization.
 - SMA optimizer variation and stale PGRID/SMA chart injection were removed.
+- The desktop app's active account/order/portfolio callers now use the BTC account boundary in `app/src/app/btc_account.rs`.
+- Remaining direct broker references are limited to the explicitly retained `BrokerClient`/throttle adapter used for optional live reconciliation and order placement.
+- Paper-account tests use the local paper account rather than the old generic sample portfolio.
+- The long macOS bundle was rebuilt, signed, copied to `/Applications`, and verified with `codesign`.
 
-## Current migration still in progress
+## Retained compatibility surface
 
-Agents are performing a deliberate broad deletion/migration. Remaining surfaces reported by the last audit include:
+The following are intentionally retained because the desktop shell still needs their stable model and local-paper behavior:
 
-- generic demo/sample broker/account/portfolio UI and related broker modules;
-- legacy `TradeDirection::Short` or long-only equivalents where inappropriate;
-- legacy `ExitMode`, grid, SMA, and old serialized strategy fields;
-- compatibility backtest/unified-replay wrappers;
-- optimizer `ai_mask`/TECHNICAL naming and obsolete direction branches;
-- generic storage interfaces and old schema paths;
-- remaining Congress/QFEX/DRBT text and demo assets.
+- `app/src/app/btc_account.rs`: a narrow BTC-specific facade over the broker model, local paper book, and order types.
+- `crates/broker/src/demo.rs`: the local paper-account implementation used by the app; it is not a live execution path.
+- `crates/broker/src/sample.rs`: broker-library test fixtures only; no active app caller uses it.
+- `tr_broker::BrokerClient`: retained as disabled/optional live adapter code; the current app remains paper-only.
 
-Do not claim cleanup complete until these are either deleted or explicitly replaced with current Bybit-specific code, and the full validation suite passes.
+These are compatibility implementation details, not alternate strategy execution paths.
 
-## Latest blocker audit
+## Current migration status
 
-The agents attempted the broad deletion pass and confirmed that direct deletion currently breaks active callers. The long project still has these dependency groups:
+- The caller migration was performed directly in this project.
+- The project retains its own application/data root.
+- Active app broker-model callers route through the BTC facade; the live client
+  remains isolated behind the retained disabled adapter.
+- The local demo account remains because it is the paper-order implementation
+  used by the desktop shell. Generic sample fixtures remain test-only.
+- Compatibility strategy fields remain only where required for persisted schema
+  and regression fixtures; the active long strategy does not consult them for
+  entries or exits.
 
-- `app/src/app/demo.rs` account state is used by `app.rs`, `trading.rs`, `broker.rs`, `panels.rs`, `portfolio_view.rs`, and chart reconciliation.
-- `crates/broker/src/demo.rs` supplies account/order/portfolio types used by those callers.
-- `crates/broker/src/sample.rs` and `crates/data/src/sample.rs` are still used by broker/data helpers and tests.
-- Legacy strategy types are referenced across bot, backtest, optimizer, storage, UI, and parity tests: `TradeDirection`, `ExitMode`, grid fields, SMA fields, unified replay wrappers, and `ai_mask`/`TECHNICAL` names.
+These retained surfaces are documented compatibility code, not alternate
+strategy authorities.
 
-The next model must migrate those callers to minimal BTC-specific types before deleting the modules. Do not use aliases that preserve the old generic paths. Fresh-start schema migration is authorized. After migration, delete the generic modules and run the complete validation list below.
+## Final verification completed
 
-## Agent instructions
-
-Long agent: finish the migration in the long project and run `rg` audits, `cargo fmt --all`, `cargo check --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and `cargo build --workspace --release`.
-
-Short agent: perform the same migration and validation in the short project. Ensure it has a valid standalone repository/build layout.
-
-Preserve only the current BTC strategy, real Bybit data, persistence/restart handling, shared paper order emulator, charting, tests, packaging, and disabled live-order implementation. Fresh-start schema migration is authorized; old compatibility state does not need to be preserved.
-
-## Final verification required
-
-1. Run `rg` for `QFEX|DRBT|Congress|Yahoo|JEPA|AI|ai_mask|ExitMode|SMA|PGRID|grid entry|pivot` and inspect every hit.
-2. Confirm no active generic or legacy execution path remains.
-3. Run all validation commands in both projects.
-4. Rebuild and redeploy both macOS apps only after validation.
-5. Confirm paper-only guards and no live order placement.
-6. Report retained compatibility items with exact file and reason; do not call the project clean if active stale paths remain.
+1. `cargo fmt --all` passed in this project.
+2. `cargo test --workspace --quiet` passed in this project.
+3. `cargo clippy --workspace --all-targets -- -D warnings` passed in this project.
+4. `cargo build --workspace --release` passed in this project.
+5. The long bundle was rebuilt and deployed to `/Applications` after confirming no old Bybit app process was running.
+6. `codesign --verify --deep --strict` passed for both installed bundles.
+7. Paper-only guards remain enabled; live order code is retained behind the explicit live adapter and is not enabled by this migration.

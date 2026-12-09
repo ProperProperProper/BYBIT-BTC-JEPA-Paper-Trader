@@ -16,6 +16,9 @@ use tr_core::indicators::registry::{self, Category};
 use tr_core::{AssetClass, Bar, Security, Timeframe};
 
 use crate::action::Action;
+#[cfg(test)]
+use crate::app::btc_account::{Activity, InstrumentKind, Position};
+use crate::app::btc_account::{DemoBook, Portfolio};
 use crate::command::{IndicatorSpec, Range};
 use crate::theme::{self, amber, amber_dim, mono, muted, text, ui_font};
 use crate::widgets;
@@ -1862,7 +1865,7 @@ impl ChartState {
     }
 
     /// Syncs real and paper filled orders from the active portfolio onto this chart.
-    pub fn sync_order_fills(&mut self, portfolio: Option<&tr_broker::Portfolio>) {
+    pub fn sync_order_fills(&mut self, portfolio: Option<&Portfolio>) {
         self.order_fill_markers.clear();
         self.open_position_qty = 0.0;
         let previous_risk = self.position_risk.take();
@@ -1913,7 +1916,7 @@ impl ChartState {
         if !is_bybit_paper_chart && pf_to_use.is_none_or(|p| p.activities.is_empty() && p.orders.is_empty()) {
             let path = crate::worker::data_dir().join("demo-account.json");
             if let Ok(bytes) = crate::storage::read(&path)
-                && let Ok(book) = tr_broker::demo::DemoBook::from_json(&bytes)
+                && let Ok(book) = DemoBook::from_json(&bytes)
             {
                 fallback_pf = book.portfolio();
                 pf_to_use = Some(&fallback_pf);
@@ -2414,8 +2417,8 @@ mod tests {
         assert!(c.order_fill_markers.is_empty());
         c.set_execution_chart_mode(ExecutionChartMode::Live);
 
-        let mut pf = tr_broker::Portfolio::default();
-        pf.activities.push(tr_broker::Activity {
+        let mut pf = Portfolio::default();
+        pf.activities.push(Activity {
             account_id: "ACC1".into(),
             id: "ACT1".into(),
             kind: "BUY".into(),
@@ -2439,11 +2442,11 @@ mod tests {
         assert_eq!(c.open_position_qty, 0.0, "no open position initially");
 
         // When a position exists, open_position_qty tracks it
-        pf.positions.push(tr_broker::Position {
+        pf.positions.push(Position {
             account_id: "ACC1".into(),
             symbol: "AAPL".into(),
             description: "Apple".into(),
-            kind: tr_broker::InstrumentKind::Stock,
+            kind: InstrumentKind::Stock,
             units: 25.0,
             price: Some(155.0),
             cost_basis: Some(150.0),

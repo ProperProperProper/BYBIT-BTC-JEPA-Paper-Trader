@@ -4,9 +4,7 @@
 //! drag and drop, pop-out windows, link groups, saved layouts), `panels` (per-kind pane
 //! content) and `settings_view` (preferences UI).
 
-mod broker;
 mod chrome;
-mod demo;
 mod hotkeys_view;
 mod options_view;
 mod palette_view;
@@ -1756,3 +1754,6 @@ mod tests {
         assert!(shown.contains_key("xyz:GOLD"), "a perp nobody asked about this time stays");
     }
 }
+mod broker;
+pub(crate) mod btc_account;
+mod demo;

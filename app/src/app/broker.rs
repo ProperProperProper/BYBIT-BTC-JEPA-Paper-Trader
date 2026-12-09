@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use tr_broker::{Credentials, Portfolio, Position, SecretStore};
+use super::btc_account::{Credentials, InstrumentKind, Portfolio, Position, SecretStore};
 use web_time::Instant;
 
 use super::{PaneKind, TerminalApp};
@@ -167,7 +167,7 @@ pub fn live_price(
     _testnet: &std::collections::HashMap<String, f64>,
     p: &Position,
 ) -> Option<f64> {
-    if p.kind == tr_broker::InstrumentKind::Option {
+    if p.kind == InstrumentKind::Option {
         return None;
     }
     let key = p.market_key()?;
@@ -244,7 +244,7 @@ impl TerminalApp {
             let mut keys: Vec<String> = pf
                 .positions
                 .iter()
-                .filter(|p| p.kind != tr_broker::InstrumentKind::Option)
+                .filter(|p| p.kind != InstrumentKind::Option)
                 .filter_map(Position::market_key)
                 .collect();
             keys.sort();

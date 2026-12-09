@@ -1,5 +1,5 @@
-use crate::backtest::{run_combined_backtest_range_with_intrabar, stitch_walk_forward_results};
-use crate::model::{BacktestResult, DEFAULT_TESTING_BALANCE, ExitMode, PromotionGate, StrategyParams, TradeDirection};
+use crate::backtest::{run_backtest_range, stitch_walk_forward_results};
+use crate::model::{BacktestResult, DEFAULT_TESTING_BALANCE, PromotionGate, StrategyParams, TradeDirection};
 use rand::Rng;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -201,24 +201,18 @@ pub fn run_interval_sweep_with_hourly(
                     // TECHNICAL can bias candidate generation, but it is not an
                     // entry veto. Replay must use the core paper signal.
                     let entry_mask = vec![true; eval_bars.len()];
-                    let res = run_combined_backtest_range_with_intrabar(
+                    let res = run_backtest_range(
                         symbol,
                         interval,
                         &eval_bars,
-                        Some(bars_1m),
-                        params,
                         params,
                         capital,
                         tr_data::EXECUTION_ALLOCATION,
                         tr_data::BACKTEST_SLIPPAGE_BPS,
                         0.0,
                         &entry_mask,
-                        &entry_mask,
-                        &entry_mask,
-                        &entry_mask,
                         None,
                         None,
-                        Some(params.direction),
                     );
                     partial.push(res);
                     crate::governor::pace_for_cooling(thermal);
@@ -248,9 +242,6 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
     let mut candidates = Vec::with_capacity(count);
     let mut seen = HashSet::with_capacity(count);
 
-    let exit_modes =
-        [ExitMode::AnyGridCrossDown, ExitMode::TopBreakdown, ExitMode::BottomBreakdown, ExitMode::LowerHalfBreakdown];
-
     while candidates.len() < count {
         let lookback = if rng.random_bool(0.40) {
             let offset: i32 = rng.random_range(-25..=25);
@@ -259,7 +250,6 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
             rng.random_range(GRID_LOOKBACK_MIN..=GRID_LOOKBACK_MAX)
         };
         let intervals = rng.random_range(GRID_INTERVALS_MIN..=GRID_INTERVALS_MAX);
-        let exit_mode = exit_modes[rng.random_range(0..exit_modes.len())];
         // Exit geometry is fixed by the production ATR14 blueprint and is not
         // an optimizer dimension. The percentages are replaced with the
         // entry-time ATR distances by the execution engine.
@@ -275,12 +265,15 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
         let slow_sma_period = base.slow_sma_period;
 
         let candidate = StrategyParams {
+            direction: base.direction,
             // Keep the randomized search balanced so every cycle tests both
             // directions instead of relying on a probabilistic split.
-            direction: TradeDirection::Long,
             grid_lookback: lookback,
             grid_intervals: intervals,
-            exit_mode,
+            // ExitMode is retained only for old-state deserialization. The
+            // canonical ATR14 order engine owns exits and this field is never
+            // an optimisation dimension.
+            exit_mode: base.exit_mode,
             stop_loss_pct: stop_loss,
             take_profit_pct: take_profit,
             trailing_activation_pct: trailing_act,
@@ -450,9 +443,6 @@ pub fn generate_technical_informed_candidates(
     }
     let high_surprise = false;
 
-    let exit_modes =
-        [ExitMode::AnyGridCrossDown, ExitMode::TopBreakdown, ExitMode::BottomBreakdown, ExitMode::LowerHalfBreakdown];
-
     while out.len() < count {
         let use_local_anchor = !local_seeds.is_empty() && rng.random_bool(0.45);
         let grid_lookback = if use_local_anchor {
@@ -482,10 +472,10 @@ pub fn generate_technical_informed_candidates(
         let slow_sma_period = base.slow_sma_period;
 
         let candidate = StrategyParams {
-            direction: TradeDirection::Long,
+            direction: base.direction,
             grid_lookback,
             grid_intervals: rng.random_range(GRID_INTERVALS_MIN..=GRID_INTERVALS_MAX),
-            exit_mode: exit_modes[rng.random_range(0..exit_modes.len())],
+            exit_mode: base.exit_mode,
             stop_loss_pct,
             take_profit_pct,
             trailing_activation_pct,
@@ -575,48 +565,36 @@ pub fn generate_ranked_proposals_with_history(
                 for &(start_idx, end_idx_opt) in &fold_bounds {
                     let start_ts = eval_bars[start_idx].ts;
                     let end_ts = end_idx_opt.map(|ei| eval_bars[ei].ts);
-                    let f = run_combined_backtest_range_with_intrabar(
+                    let f = run_backtest_range(
                         symbol,
                         iv,
                         &eval_bars,
-                        Some(bars_1m),
-                        &cand,
                         &cand,
                         running_cap,
                         tr_data::EXECUTION_ALLOCATION,
                         tr_data::BACKTEST_SLIPPAGE_BPS,
                         0.0,
                         &entry_mask,
-                        &entry_mask,
-                        &entry_mask,
-                        &entry_mask,
                         Some(start_ts),
                         end_ts,
-                        Some(cand.direction),
                     );
                     running_cap = f.ending_equity.max(0.01);
                     folds.push(f);
                 }
                 stitch_walk_forward_results(symbol, iv, &cand, DEFAULT_TESTING_BALANCE, &folds)
             } else {
-                run_combined_backtest_range_with_intrabar(
+                run_backtest_range(
                     symbol,
                     iv,
                     &eval_bars,
-                    Some(bars_1m),
-                    &cand,
                     &cand,
                     DEFAULT_TESTING_BALANCE,
                     tr_data::EXECUTION_ALLOCATION,
                     tr_data::BACKTEST_SLIPPAGE_BPS,
                     0.0,
                     &entry_mask,
-                    &entry_mask,
-                    &entry_mask,
-                    &entry_mask,
                     None,
                     None,
-                    Some(cand.direction),
                 )
             };
             let qualifies = is_promotion_eligible(&res);

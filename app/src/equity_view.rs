@@ -3,10 +3,9 @@
 
 use std::collections::HashMap;
 
+use crate::app::btc_account::{DemoBook, Order};
 use chrono::{NaiveDate, Utc};
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
-use tr_broker::demo::DemoBook;
-use tr_broker::model::Order;
 
 use crate::action::Action;
 use crate::theme::{self, mono, muted, text, ui_font};

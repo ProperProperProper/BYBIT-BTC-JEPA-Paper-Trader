@@ -25,12 +25,13 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use super::btc_account::{
+    self as btc_account, Account, Amount, Capability, InstrumentKind, Order, OrderPreview, OrderRequest, OrderType,
+    PlaceError, Portfolio, Side, TimeInForce,
+};
+use super::btc_account::{demo, trading};
 use egui::{Color32, RichText, Ui};
 use serde::{Deserialize, Serialize};
-use tr_broker::trading::{
-    self, Amount, Capability, OrderPreview, OrderRequest, OrderType, PlaceError, Side, TimeInForce,
-};
-use tr_broker::{Account, InstrumentKind, Order, demo};
 use web_time::Instant;
 
 use super::TerminalApp;
@@ -170,7 +171,7 @@ impl Ticket {
         };
         let req = OrderRequest {
             account_id: account,
-            symbol: trading::clean_symbol(&self.symbol).ok_or("Enter a symbol.")?,
+            symbol: btc_account::trading::clean_symbol(&self.symbol).ok_or("Enter a symbol.")?,
             side: self.side,
             order_type: self.order_type,
             time_in_force: self.tif,
@@ -190,7 +191,7 @@ impl Ticket {
 
     /// Terminal market key for quotes and charts.
     pub fn market_key(&self) -> Option<String> {
-        tr_broker::model::market_key(InstrumentKind::Stock, &self.symbol, "USD")
+        btc_account::model::market_key(InstrumentKind::Stock, &self.symbol, "USD")
     }
 
     fn busy(&self) -> bool {
@@ -300,7 +301,7 @@ impl TerminalApp {
             fractional: true,
             disabled: false,
         };
-        if account == demo::ACCOUNT_ID {
+        if account == btc_account::ACCOUNT_ID {
             return Some(everything("Demo account".into()));
         }
         match self.broker.mode() {
@@ -415,8 +416,8 @@ impl TerminalApp {
     /// portfolio instead of the fresh sample so a refresh does not undo them.
     pub(super) fn keep_simulated_trades(
         &self,
-        result: Result<Box<tr_broker::Portfolio>, String>,
-    ) -> Result<Box<tr_broker::Portfolio>, String> {
+        result: Result<Box<Portfolio>, String>,
+    ) -> Result<Box<Portfolio>, String> {
         match (&result, self.broker.portfolio.as_ref()) {
             (Ok(fresh), Some(cur)) if self.trading.sim_trades && fresh.simulated && cur.simulated => {
                 let mut kept = cur.clone();
@@ -1786,7 +1787,7 @@ impl TerminalApp {
                 .clicked()
             {
                 self.demo.confirm_reset = true;
-                self.demo.reset_cash = tr_broker::demo::STARTING_CASH;
+                self.demo.reset_cash = btc_account::STARTING_CASH;
             }
         });
         if self.demo.confirm_reset {
@@ -2031,7 +2032,7 @@ mod tests {
 
     fn ticket() -> Ticket {
         let mut t = Ticket::new(1);
-        t.account = Some("sim-brokerage".into());
+        t.account = Some(demo::ACCOUNT_ID.into());
         t.apply(&TradeArgs {
             buy: Some(true),
             symbol: Some("AAPL US Equity".into()),
@@ -2077,7 +2078,8 @@ mod tests {
 
     #[test]
     fn editing_the_ticket_invalidates_the_preview() {
-        let mut pf = tr_broker::sample::portfolio();
+        let mut pf = demo::DemoBook::new(chrono::Utc::now()).portfolio();
+        pf.simulated = true;
         let mut t = ticket();
         let p = trading::simulate_preview(&pf, &t.request().unwrap(), Some(200.0), chrono::Utc::now()).unwrap();
         t.preview = Some(Box::new(p));

@@ -3,8 +3,10 @@
 
 use std::collections::HashMap;
 
+use super::btc_account::{ACTIVITY_DAYS, Account, InstrumentKind, ORDER_DAYS, Portfolio, Position};
+#[cfg(test)]
+use super::btc_account::{Credentials, SecretStore, demo};
 use egui::{Align2, Color32, Rect, RichText, Sense, Ui, pos2, vec2};
-use tr_broker::{Account, Portfolio, Position};
 use tr_data::Quote;
 
 use super::broker::{BrokerMode, BrokerState, PortfolioPane, PosSort};
@@ -715,7 +717,7 @@ fn position_row(
         // Hyperliquid perps trade on their own account; a short closes too (reduce-only).
         let perp = false;
         let tradable = perp
-            || (matches!(p.kind, tr_broker::InstrumentKind::Stock | tr_broker::InstrumentKind::Etf)
+            || (matches!(p.kind, InstrumentKind::Stock | InstrumentKind::Etf)
                 && matches!(tr_data::security(k).class, tr_core::AssetClass::Equity | tr_core::AssetClass::Etf));
         let mut pills = Vec::new();
         if tradable {
@@ -736,33 +738,33 @@ fn position_row(
         let pill = widgets::row_pills(ui, r, ("pos-pills", &p.account_id, &p.symbol), &pills, &tips);
         match pill {
             Some(0) => out.push(PortAction::Trade {
-                key: k.clone(),
+                key: k.to_string(),
                 buy: true,
                 account: Some(p.account_id.clone()),
                 units: None,
             }),
             Some(1) => out.push(PortAction::Trade {
-                key: k.clone(),
+                key: k.to_string(),
                 buy: false,
                 account: Some(p.account_id.clone()),
                 units: None,
             }),
-            Some(_) => out.push(PortAction::ClosePosition { account: p.account_id.clone(), key: k.clone() }),
-            None if resp.clicked() => out.push(PortAction::Core(Action::OpenChart(k.clone()))),
+            Some(_) => out.push(PortAction::ClosePosition { account: p.account_id.clone(), key: k.to_string() }),
+            None if resp.clicked() => out.push(PortAction::Core(Action::OpenChart(k.to_string()))),
             None => {}
         }
         resp.context_menu(|ui| {
             if perp {
                 if ui.button(format!("Close Position ({} {})…", qty(p.units), p.short_label())).clicked() {
-                    out.push(PortAction::ClosePosition { account: p.account_id.clone(), key: k.clone() });
+                    out.push(PortAction::ClosePosition { account: p.account_id.clone(), key: k.to_string() });
                     ui.close();
                 }
                 ui.separator();
-            } else if p.kind != tr_broker::InstrumentKind::Option {
+            } else if p.kind != InstrumentKind::Option {
                 trade_items(ui, k, Some(&p.account_id), Some(p.units), out);
                 if tradable && p.units > 0.0 {
                     if ui.button(format!("Close Position ({} {})…", qty(p.units), p.short_label())).clicked() {
-                        out.push(PortAction::ClosePosition { account: p.account_id.clone(), key: k.clone() });
+                        out.push(PortAction::ClosePosition { account: p.account_id.clone(), key: k.to_string() });
                         ui.close();
                     }
                     ui.separator();
@@ -965,7 +967,7 @@ fn orders(ui: &mut Ui, pane: &mut PortfolioPane, pf: &Portfolio, out: &mut Vec<P
             };
             note(ui, orders_note);
         } else {
-            note(ui, format!("Last {} days · hover or right-click an open order to cancel it", tr_broker::ORDER_DAYS));
+            note(ui, format!("Last {} days · hover or right-click an open order to cancel it", ORDER_DAYS));
         }
     });
     let sel = selected(pane);
@@ -1068,7 +1070,7 @@ fn orders(ui: &mut Ui, pane: &mut PortfolioPane, pf: &Portfolio, out: &mut Vec<P
 }
 
 fn activity(ui: &mut Ui, pane: &mut PortfolioPane, pf: &Portfolio, out: &mut Vec<PortAction>) {
-    note(ui, format!("Last {} days: trades, dividends, interest, transfers and fees", tr_broker::ACTIVITY_DAYS));
+    note(ui, format!("Last {} days: trades, dividends, interest, transfers and fees", ACTIVITY_DAYS));
     let sel = selected(pane);
     let list: Vec<_> =
         pf.activities.iter().filter(|a| sel(&a.account_id) && matches_symbol(pane, a.market_key())).collect();
@@ -1185,9 +1187,9 @@ mod tests {
         let ctx = egui::Context::default();
         // A store that holds nothing, so the test never reads (or moves) the user's Keychain item.
         let none = std::env::temp_dir().join(format!("tr-portfolio-test-{}/broker.json", std::process::id()));
-        let mut b = BrokerState::with_store(tr_broker::SecretStore::file(none), true);
-        b.creds = tr_broker::Credentials::default();
-        b.portfolio = Some(Box::new(tr_broker::sample::portfolio()));
+        let mut b = BrokerState::with_store(SecretStore::file(none), true);
+        b.creds = Credentials::default();
+        b.portfolio = Some(Box::new(Portfolio::default()));
         let quotes = HashMap::new();
         for view in PortView::ALL {
             let mut pane = PortfolioPane::new(view);
@@ -1203,7 +1205,7 @@ mod tests {
             out.textures_delta.clear();
         }
         // The demo account.
-        let demo = tr_broker::demo::DemoBook::new(chrono::Utc::now()).portfolio();
+        let demo = demo::DemoBook::new(chrono::Utc::now()).portfolio();
         for view in PortView::ALL {
             let mut pane = PortfolioPane::new(view);
             let mut out = ctx.run_ui(Default::default(), |ui| {
