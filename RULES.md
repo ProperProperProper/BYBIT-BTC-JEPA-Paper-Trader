@@ -89,7 +89,7 @@
 ## 14. Workspace Isolation
 - All development, builds, tests, and config changes for this bot live strictly inside `BYBIT-BTC-Alpha-Momentum-Trader`.
 - Never modify `US-QFEX-Alpha-Momentum-Trader` or its `/Applications/US-QFEX Alpha Momentum Trader.app` bundle from this project.
-- Runtime state, SQLite bar cache, and logs must use the project-local `.runtime` directory so they never collide with another project.
+- Runtime state, SQLite bar cache, and logs must use `BYBIT_BTC_DATA_DIR` when set, otherwise the platform application-data directory (`~/Library/Application Support/Bybit BTC Alpha Momentum Trader` on macOS) so they never collide with another project.
 
 ## 15. Exchange, Market & Fees
 - **Exchange:** Bybit v5 Unified Trading Account (`api.bybit.com` / `stream.bybit.com`).

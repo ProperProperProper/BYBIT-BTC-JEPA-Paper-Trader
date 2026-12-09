@@ -3,7 +3,7 @@ use crate::backtest::{
 };
 use crate::exits::{
     AdaptiveExitAction, AdaptiveExitInput, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
-    rounded_partial_qty,
+    long_trigger_fill_price, rounded_partial_qty,
 };
 use crate::grid::{evaluate_signals, get_market_session_phase, utc_to_us_eastern};
 use crate::model::TradeDirection;
@@ -247,12 +247,17 @@ pub fn load_paper_account_snapshot(root: &std::path::Path) -> Result<PaperAccoun
 pub struct PaperChartState {
     pub positions: HashMap<String, PaperPosition>,
     pub alerts: Vec<SignalAlert>,
+    pub trade_history: Vec<Trade>,
 }
 
 /// Reads the durable autonomous-paper fills used by standard watchlist charts.
 pub fn load_paper_chart_state(root: &std::path::Path) -> Result<PaperChartState> {
     let Some(state) = load_persisted_state(root)? else { return Ok(PaperChartState::default()) };
-    Ok(PaperChartState { positions: sanitize_btc_positions(state.positions), alerts: state.recent_alerts })
+    Ok(PaperChartState {
+        positions: sanitize_btc_positions(state.positions),
+        alerts: state.recent_alerts,
+        trade_history: state.trade_history,
+    })
 }
 
 fn sanitize_btc_positions(positions: HashMap<String, PaperPosition>) -> HashMap<String, PaperPosition> {
@@ -267,7 +272,7 @@ fn sanitize_btc_positions(positions: HashMap<String, PaperPosition>) -> HashMap<
                 || position
                     .strategy_snapshot
                     .as_ref()
-                    .is_some_and(|snapshot| snapshot.params.direction == crate::model::TradeDirection::Short)
+                    .is_some_and(|snapshot| snapshot.params.direction != crate::model::TradeDirection::Long)
             {
                 return None;
             }
@@ -507,6 +512,8 @@ impl PaperTradingBot {
                             symbol: tr_data::BYBIT_SYMBOL.to_string(),
                             interval: self.active_interval,
                             params,
+                            target_cap_pct: self.active_params.take_profit_pct,
+                            stop_cap_pct: self.active_params.stop_loss_pct,
                             entry_grid: GridLevels {
                                 bottom: entry_price,
                                 lower_mid: entry_price,
@@ -701,6 +708,7 @@ impl PaperTradingBot {
         self.active_symbol = tr_data::BYBIT_SYMBOL.to_string();
         self.active_interval = normalize_strategy_interval(state.active_interval);
         self.active_params = state.active_params;
+        self.active_params.direction = crate::model::TradeDirection::Long;
         // Migrate older persisted BTC paper states that predate mandatory
         // trailing protection. Existing state must not silently disable the
         // new risk layer after a restart.
@@ -739,7 +747,11 @@ impl PaperTradingBot {
         }
         self.last_traded_bar_time = state.last_traded_bar_time;
         self.last_alerted_bar_time = state.last_alerted_bar_time;
-        self.pending_entries = state.pending_entries;
+        self.pending_entries = state
+            .pending_entries
+            .into_iter()
+            .filter(|(_, pending)| pending.params.direction == crate::model::TradeDirection::Long)
+            .collect();
         self.last_backtest_completed_ts = state.last_backtest_completed_ts;
         self.last_session_open = state.last_session_open;
         self.strategy_lock_until_ts = state.strategy_lock_until_ts;
@@ -866,10 +878,12 @@ impl PaperTradingBot {
         {
             self.active_interval = normalize_strategy_interval(interval);
             self.active_params = long_params;
+            self.active_params.direction = crate::model::TradeDirection::Long;
         } else {
             let strat = load_symbol_strategy(&self.config_root, &self.active_symbol)?;
             self.active_interval = normalize_strategy_interval(strat.interval);
             self.active_params = strat.params;
+            self.active_params.direction = crate::model::TradeDirection::Long;
         }
         self.sync_active_projections();
         let pos_str = if self.position_qty > 0.0 {
@@ -912,6 +926,7 @@ impl PaperTradingBot {
         });
         self.active_interval = normalize_strategy_interval(strat.interval);
         self.active_params = strat.params;
+        self.active_params.direction = crate::model::TradeDirection::Long;
 
         self.sync_active_projections();
         let pos_str = if self.position_qty > 0.0 {
@@ -942,6 +957,8 @@ impl PaperTradingBot {
         }
 
         let norm_iv = normalize_strategy_interval(interval);
+        let mut params = params;
+        params.direction = crate::model::TradeDirection::Long;
         let config = SymbolPaperConfig {
             symbol: qfex_sym.clone(),
             interval: norm_iv,
@@ -2443,6 +2460,25 @@ impl PaperTradingBot {
                 let position_params =
                     pos.strategy_snapshot.as_ref().map(|s| s.params.clone()).unwrap_or_else(|| strat_params.clone());
                 let mut position_params = position_params;
+                position_params.direction = crate::model::TradeDirection::Long;
+                let snapshot_target_cap = pos
+                    .strategy_snapshot
+                    .as_ref()
+                    .map(|snapshot| {
+                        if snapshot.target_cap_pct > 0.0 {
+                            snapshot.target_cap_pct
+                        } else {
+                            snapshot.params.take_profit_pct
+                        }
+                    })
+                    .unwrap_or(position_params.take_profit_pct);
+                let snapshot_stop_cap = pos
+                    .strategy_snapshot
+                    .as_ref()
+                    .map(|snapshot| {
+                        if snapshot.stop_cap_pct > 0.0 { snapshot.stop_cap_pct } else { snapshot.params.stop_loss_pct }
+                    })
+                    .unwrap_or(position_params.stop_loss_pct);
                 // Strategy updates apply to open positions as well. Preserve
                 // the original side and entry price, but recalculate the
                 // protective TP/grid from the newest completed 4m market
@@ -2450,7 +2486,7 @@ impl PaperTradingBot {
                 let (managed_target, managed_intervals) = crate::grid::market_adaptive_target(
                     position_params.direction,
                     &rolling_signal_bars,
-                    position_params.take_profit_pct,
+                    snapshot_target_cap,
                     position_params.grid_intervals,
                 );
                 position_params.take_profit_pct = managed_target;
@@ -2458,10 +2494,16 @@ impl PaperTradingBot {
                 position_params.stop_loss_pct = crate::grid::market_adaptive_stop(
                     position_params.direction,
                     &rolling_signal_bars,
-                    position_params.stop_loss_pct,
+                    snapshot_stop_cap,
                 );
                 if let Some(snapshot) = pos.strategy_snapshot.as_mut() {
                     snapshot.params = position_params.clone();
+                    if snapshot.target_cap_pct <= 0.0 {
+                        snapshot.target_cap_pct = snapshot_target_cap;
+                    }
+                    if snapshot.stop_cap_pct <= 0.0 {
+                        snapshot.stop_cap_pct = snapshot_stop_cap;
+                    }
                     let target = pos.entry_price * (1.0 + managed_target);
                     snapshot.exit_grid = Some(crate::grid::target_grid(pos.entry_price, target, managed_intervals));
                 }
@@ -2538,12 +2580,19 @@ impl PaperTradingBot {
                 };
 
                 if exit_qty > 0.0 {
-                    let exit_price = executable_exit_price.unwrap_or_else(|| {
-                        live_bbo.map(|(bid, _ask)| bid).unwrap_or_else(|| {
-                            let slip = tr_data::PAPER_SLIPPAGE_BPS / 10_000.0;
-                            current_price * (1.0 - slip)
+                    let exit_price = executable_exit_price
+                        .map(|trigger| {
+                            // Backtest and paper use the same marketable long-exit
+                            // impact for an intrabar trigger. Previously paper used
+                            // the raw trigger, overstating TP/profit-lock fills.
+                            long_trigger_fill_price(trigger, tr_data::PAPER_SLIPPAGE_BPS)
                         })
-                    });
+                        .unwrap_or_else(|| {
+                            live_bbo.map(|(bid, _ask)| bid).unwrap_or_else(|| {
+                                let slip = tr_data::PAPER_SLIPPAGE_BPS / 10_000.0;
+                                current_price * (1.0 - slip)
+                            })
+                        });
                     // Risk and JEPA exits are protective decisions and must not
                     // remain stranded behind a PostOnly order. Reversals and
                     // grid exits retain the maker path.
@@ -2588,10 +2637,7 @@ impl PaperTradingBot {
                         net_pnl: net,
                         return_pct,
                         reason: reason.to_string(),
-                        strategy_snapshot: pos.strategy_snapshot.clone().map(|mut snapshot| {
-                            snapshot.exit_grid = position_latest_signal.map(|signal| signal.grid.clone());
-                            snapshot
-                        }),
+                        strategy_snapshot: pos.strategy_snapshot.clone(),
                     };
 
                     let remaining_qty = (pos.qty - exit_qty).max(0.0);
@@ -2834,6 +2880,8 @@ impl PaperTradingBot {
                                     symbol: sym.clone(),
                                     interval: strat_interval,
                                     params: position_params.clone(),
+                                    target_cap_pct: entry_params.take_profit_pct,
+                                    stop_cap_pct: entry_params.stop_loss_pct,
                                     entry_grid: sig.grid.clone(),
                                     exit_grid: Some(entry_to_target_grid),
                                 }),

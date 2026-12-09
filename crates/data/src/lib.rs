@@ -2,8 +2,9 @@
 //! market keys (`AAPL US Equity`, `BTCUSD Curncy`, `US10Y Govt`, `CL1 Comdty`, `SPX Index`).
 //!
 //! Provider selection ([`from_env`]):
-//! - `TR_PROVIDER=sample` forces deterministic sample data (fully offline, with simulated
-//!   live ticks).
+//! - Desktop BTCUSDT runtime always uses the Bybit provider; synthetic sample
+//!   data is available only to explicit test/demo providers and never as a
+//!   production fallback.
 //! - Otherwise [`markets::Markets`] routes each asset class to a free source: Binance public
 //!   REST/websocket (Coinbase as fallback) for crypto, Treasury.gov (FRED fallback) for US
 //!   Treasury data and legacy providers are not part of the BTCUSDT runtime.
@@ -364,7 +365,9 @@ pub trait MarketData: Send + Sync {
 
 pub type Provider = Arc<dyn MarketData>;
 
-/// Serves from `primary`, falling back to sample data on error.
+/// Serves from `primary`, falling back to sample data only for non-BTC terminal
+/// demo surfaces. The production Bybit BTCUSDT path fails closed on any data
+/// error; it must never turn a network outage into synthetic trading input.
 pub struct Fallback<P> {
     primary: P,
     sample: sample::SampleProvider,
@@ -408,12 +411,15 @@ impl<P: MarketData> MarketData for Fallback<P> {
             Ok(mut q) => {
                 let missing: Vec<String> =
                     symbols.iter().filter(|s| !is_perp(s) && !q.iter().any(|x| &x.symbol == *s)).cloned().collect();
-                if !missing.is_empty() && q.is_empty() {
+                if !missing.is_empty() && q.is_empty() && !self.name.contains("Bybit") {
                     q.extend(self.sample.quotes(&missing).await.unwrap_or_default());
                 }
                 Ok(q)
             }
             Err(e) => {
+                if self.name.contains("Bybit") {
+                    return Err(e);
+                }
                 tracing::warn!("{} quotes failed, using sample data: {e:#}", self.name);
                 let listed: Vec<String> = symbols.iter().filter(|s| !is_perp(s)).cloned().collect();
                 self.sample.quotes(&listed).await
@@ -436,7 +442,7 @@ impl<P: MarketData> MarketData for Fallback<P> {
     async fn options(&self, symbol: &str, expiration: Option<i64>) -> Result<OptionChain> {
         match self.primary.options(symbol, expiration).await {
             Ok(c) => Ok(c),
-            Err(e) if is_perp(symbol) => Err(e),
+            Err(e) if is_perp(symbol) || self.name.contains("Bybit") => Err(e),
             Err(e) => {
                 tracing::warn!("{} options {symbol}: {e:#}; simulating", self.name);
                 self.sample.options(symbol, expiration).await
@@ -448,7 +454,7 @@ impl<P: MarketData> MarketData for Fallback<P> {
     async fn order_book(&self, symbol: &str, depth: usize) -> Result<OrderBook> {
         match self.primary.order_book(symbol, depth).await {
             Ok(b) => Ok(b),
-            Err(e) if is_perp(symbol) => Err(e),
+            Err(e) if is_perp(symbol) || self.name.contains("Bybit") => Err(e),
             Err(e) => {
                 tracing::debug!("{} order book {symbol}: {e:#}; simulating", self.name);
                 self.sample.order_book(symbol, depth).await
@@ -501,13 +507,15 @@ pub fn perp_needs_server(symbol: &str) -> anyhow::Error {
     anyhow::anyhow!("{symbol} is a HIP-3 perp, which only the Terminal server provides")
 }
 
-/// Build the provider described in the crate docs from environment variables.
+/// Build the production desktop provider. The BTC application must not accept
+/// an environment override that silently changes its market input to synthetic
+/// data, so `TR_PROVIDER=sample` is intentionally ignored here.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn from_env() -> Provider {
     // reqwest and the websocket client both use rustls; pin one crypto provider.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     if std::env::var("TR_PROVIDER").is_ok_and(|v| v.eq_ignore_ascii_case("sample")) {
-        return Arc::new(sample::SampleProvider::default());
+        tracing::warn!("TR_PROVIDER=sample is ignored by the BTCUSDT production runtime; using Bybit real data");
     }
     (match markets::Markets::new() {
         Ok(m) => Arc::new(Fallback::new(m)),
@@ -596,6 +604,27 @@ mod tests {
         }
     }
 
+    struct BrokenBybit;
+
+    #[async_trait]
+    impl MarketData for BrokenBybit {
+        fn name(&self) -> &str {
+            "Bybit BTCUSDT Perpetual (paper-signal mirror)"
+        }
+        async fn history(&self, _: &str, _: Timeframe, _: Option<i64>, _: usize) -> Result<Vec<Bar>> {
+            anyhow::bail!("Bybit unavailable")
+        }
+        async fn quotes(&self, _: &[String]) -> Result<Vec<Quote>> {
+            anyhow::bail!("Bybit unavailable")
+        }
+        async fn order_book(&self, _: &str, _: usize) -> Result<OrderBook> {
+            anyhow::bail!("Bybit unavailable")
+        }
+        async fn options(&self, _: &str, _: Option<i64>) -> Result<OptionChain> {
+            anyhow::bail!("Bybit unavailable")
+        }
+    }
+
     #[tokio::test]
     async fn fallback_serves_sample_data() {
         let p = Fallback::new(Broken);
@@ -606,6 +635,14 @@ mod tests {
         // Paging must surface the error instead of mixing in synthetic bars.
         assert!(p.history("AAPL", Timeframe::M1, Some(bars[0].ts), 100).await.is_err());
         assert_eq!(p.name(), "broken");
+    }
+
+    #[tokio::test]
+    async fn bybit_fallback_fails_closed_without_synthetic_market_input() {
+        let p = Fallback::new(BrokenBybit);
+        assert!(p.quotes(&["BTCUSDT".into()]).await.is_err());
+        assert!(p.order_book("BTCUSDT", 10).await.is_err());
+        assert!(p.options("BTCUSDT", None).await.is_err());
     }
 
     /// A HIP-3 perp has no source but the Terminal server, so nothing stands in for it: no

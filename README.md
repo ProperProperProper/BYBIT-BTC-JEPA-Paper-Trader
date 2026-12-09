@@ -39,9 +39,10 @@ The canonical market series is persisted Bybit 1m BTCUSDT data. Bybit-native fee
 
 Live WebSocket events are persisted before they can drive decisions. REST is used for initial history, reconnect recovery, and read-only account snapshots. Sample and synthetic providers remain available only for generic UI/unit-test/demo paths; they are forbidden in the BTCUSDT production paper, backtest, optimization, JEPA-training, and promotion paths. Production BTC execution fails closed when real Bybit data is unavailable.
 
-Runtime data is stored under:
+Runtime data is stored under `BYBIT_BTC_DATA_DIR` when set. On macOS the
+default is:
 
-    ./.runtime/
+    ~/Library/Application Support/Bybit BTC Alpha Momentum Trader/
 
 Important stores:
 
@@ -51,7 +52,7 @@ Important stores:
 | state.sqlite3 | Paper balance, positions, trades, alerts, active strategy, scheduler state |
 | learning.sqlite3 | Persistent incremental JEPA weights and local trading state |
 | strategies/US-BTCUSDT/ | Bundled default paper-strategy template; active state is generated in the runtime directory |
-| reference/pybit/ | Local clone of Bybit's official `bybit-exchange/pybit` v5 reference SDK |
+| reference/pybit/ | Local reference copy of Bybit's official `bybit-exchange/pybit` v5 SDK |
 
 ## Backtesting and optimization
 
@@ -129,4 +130,4 @@ Reset the local paper account using Settings, Trading, Reset Bybit BTCUSDT Paper
 
 ## Safety
 
-Backtests and paper results are research outputs, not financial advice or a performance guarantee. Live mirroring is hard-disabled (`PAPER_ONLY = true`, `LIVE_MIRROR_ENABLED = false`); the current application places paper orders only. Runtime state, bars, learning data, strategies, and logs use `BYBIT_BTC_DATA_DIR` when set, otherwise macOS Application Support (`~/Library/Application Support/Bybit BTC Alpha Momentum Trader`), with an executable-adjacent fallback. This removes compile-time source-checkout paths and makes the app portable.
+Backtests and paper results are research outputs, not financial advice or a performance guarantee. Live mirroring is hard-disabled (`PAPER_ONLY = true`, `LIVE_MIRROR_ENABLED = false`); the current application places paper orders only. Runtime state, bars, learning data, strategies, and logs use `BYBIT_BTC_DATA_DIR` when set, otherwise macOS Application Support (`~/Library/Application Support/Bybit BTC Alpha Momentum Trader`). The desktop production provider fails closed on Bybit outages and does not substitute synthetic BTC data.

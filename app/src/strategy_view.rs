@@ -127,8 +127,22 @@ fn seed_strategy_config(root: &std::path::Path) {
         system.active_symbols = vec![tr_data::BYBIT_SYMBOL.to_string()];
         system.market = "BYBIT_LINEAR".to_string();
         system.minute_intervals = vec![ACTIVE_INTERVAL];
+        system.mode = "PAPER".to_string();
         let _ = tr_strategy::save_trading_system(root, &system);
     }
+
+    // Migrate an existing install as well as a fresh install.  Merely seeding
+    // missing files left stale 7m/unified configs active after upgrades.
+    let strategy =
+        tr_strategy::load_symbol_strategy(root, tr_data::BYBIT_SYMBOL).unwrap_or_else(|_| SymbolPaperConfig {
+            symbol: tr_data::BYBIT_SYMBOL.to_string(),
+            interval: ACTIVE_INTERVAL,
+            mode: "PAPER".to_string(),
+            params: StrategyParams::default(),
+            run_id: "DEFAULT".to_string(),
+            updated_at: String::new(),
+        });
+    let _ = tr_strategy::save_symbol_strategy(root, &strategy);
 }
 
 /// The Strategy Lab must replay the same promoted long strategy as paper.

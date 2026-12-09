@@ -1,8 +1,8 @@
 {
-  "interval": 7,
+  "interval": 4,
   "mode": "PAPER",
   "params": {
-    "direction": "unified",
+    "direction": "long",
     "entry_mode": "any_grid_cross",
     "exit_mode": "any_grid_cross_down",
     "fast_sma_period": 7,

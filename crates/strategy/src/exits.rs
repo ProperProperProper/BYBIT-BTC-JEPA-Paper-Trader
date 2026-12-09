@@ -146,6 +146,16 @@ pub fn rounded_partial_qty(qty: f64, fraction: f64) -> f64 {
     if rounded >= MIN { rounded.min(max_partial) } else { 0.0 }
 }
 
+/// Applies the same adverse market-impact model used by the long backtester to
+/// an intrabar protective trigger. Paper exits must not book the raw trigger as
+/// if a market sell were filled at the trigger's midpoint.
+pub fn long_trigger_fill_price(trigger_price: f64, slippage_bps: f64) -> f64 {
+    if !trigger_price.is_finite() || trigger_price <= 0.0 {
+        return trigger_price;
+    }
+    trigger_price * (1.0 - slippage_bps.max(0.0) / 10_000.0)
+}
+
 /// Allocates the original entry fee across a partial fill and returns the
 /// fee-inclusive accounting values used by paper and backtest execution.
 #[allow(clippy::too_many_arguments)]
@@ -300,7 +310,7 @@ impl RiskTracker {
 mod tests {
     use super::{
         AdaptiveExitAction, AdaptiveExitInput, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
-        rounded_partial_qty,
+        long_trigger_fill_price, rounded_partial_qty,
     };
     use crate::model::{StrategyParams, TradeDirection};
 
@@ -319,6 +329,12 @@ mod tests {
         assert_eq!(rounded_partial_qty(0.001, 0.5), 0.0);
         assert_eq!(rounded_partial_qty(0.002, 0.5), 0.001);
         assert!(rounded_partial_qty(1.0, 0.5) <= 0.999);
+    }
+
+    #[test]
+    fn long_trigger_fill_applies_adverse_sell_impact() {
+        assert!((long_trigger_fill_price(100.0, 2.0) - 99.98).abs() < 1e-12);
+        assert_eq!(long_trigger_fill_price(0.0, 2.0), 0.0);
     }
 
     #[test]

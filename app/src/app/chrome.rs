@@ -677,7 +677,7 @@ impl TerminalApp {
                     } else {
                         active_strategy.as_ref().map(|cfg| cfg.interval).unwrap_or(1)
                     });
-                    let direction = if active_strategy.is_some() { "UNIFIED + AUDIT" } else { "UNKNOWN" };
+                    let direction = if active_strategy.is_some() { "LONG-ONLY" } else { "UNKNOWN" };
 
                     let tf = tr_strategy::strategy_timeframe(interval);
 

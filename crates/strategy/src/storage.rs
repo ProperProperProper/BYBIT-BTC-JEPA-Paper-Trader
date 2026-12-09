@@ -673,11 +673,17 @@ pub fn load_trading_system(root: &Path) -> Result<TradingSystemConfig> {
         let content = std::fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
         let mut config: TradingSystemConfig =
             serde_json::from_str(&content).with_context(|| format!("failed to parse {}", path.display()))?;
+        let original = config.clone();
         config.active_symbol = tr_data::BYBIT_SYMBOL.to_string();
         config.active_symbols = vec![tr_data::BYBIT_SYMBOL.to_string()];
         config.market = "BYBIT_LINEAR".to_string();
-        // Rewrite stale installs immediately so the on-disk config is authoritative too.
-        let _ = save_trading_system(root, &config);
+        config.minute_intervals = STRATEGY_INTERVALS.to_vec();
+        config.mode = "PAPER".to_string();
+        // Rewrite stale installs immediately, but do not rewrite this file on
+        // every chart frame when it is already canonical.
+        if config != original {
+            let _ = save_trading_system(root, &config);
+        }
         Ok(config)
     } else {
         Ok(TradingSystemConfig::default())
@@ -687,7 +693,9 @@ pub fn load_trading_system(root: &Path) -> Result<TradingSystemConfig> {
 pub fn save_trading_system(root: &Path, config: &TradingSystemConfig) -> Result<()> {
     let path = root.join("trading_system.json");
     let content = serde_json::to_string_pretty(config)?;
-    std::fs::write(&path, content)?;
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(content.as_str()) {
+        std::fs::write(&path, content)?;
+    }
     Ok(())
 }
 
@@ -702,12 +710,21 @@ pub fn load_symbol_strategy(root: &Path, symbol: &str) -> Result<SymbolPaperConf
         let content = std::fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
         let mut config: SymbolPaperConfig =
             serde_json::from_str(&content).with_context(|| format!("failed to parse {}", path.display()))?;
+        let original = config.clone();
         config.symbol = tr_data::BYBIT_SYMBOL.to_string();
         config.mode = "PAPER".to_string();
-        config.interval = crate::optimizer::normalize_strategy_interval(config.interval);
+        config.interval = STRATEGY_INTERVALS[0];
+        config.params.direction = crate::model::TradeDirection::Long;
         // Long-only storage rule: discard any legacy short parameters and
-        // rewrite the canonical file without them.
-        let _ = save_symbol_strategy(root, &config);
+        // rewrite only when the canonical content actually changed.
+        if config != original
+            || serde_json::from_str::<serde_json::Value>(&content)
+                .ok()
+                .and_then(|value| value.get("short_params").cloned())
+                .is_some()
+        {
+            let _ = save_symbol_strategy(root, &config);
+        }
         Ok(config)
     } else {
         let long_params = StrategyParams { direction: crate::model::TradeDirection::Long, ..StrategyParams::default() };
@@ -726,6 +743,8 @@ pub fn save_symbol_strategy(root: &Path, config: &SymbolPaperConfig) -> Result<(
     let mut canonical = config.clone();
     canonical.symbol = tr_data::BYBIT_SYMBOL.to_string();
     canonical.mode = "PAPER".to_string();
+    canonical.interval = STRATEGY_INTERVALS[0];
+    canonical.params.direction = crate::model::TradeDirection::Long;
     let path = strategy_path(root, tr_data::BYBIT_SYMBOL);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -735,7 +754,9 @@ pub fn save_symbol_strategy(root: &Path, config: &SymbolPaperConfig) -> Result<(
         object.remove("short_params");
     }
     let content = serde_json::to_string_pretty(&value)?;
-    std::fs::write(&path, content)?;
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(content.as_str()) {
+        std::fs::write(&path, content)?;
+    }
     Ok(())
 }
 
@@ -801,6 +822,8 @@ mod profitable_seed_tests {
         let loaded = load_symbol_strategy(&root, tr_data::BYBIT_SYMBOL).unwrap();
         let raw = std::fs::read_to_string(strategy_path(&root, tr_data::BYBIT_SYMBOL)).unwrap();
         assert!(!raw.contains("short_params"));
+        assert_eq!(loaded.interval, STRATEGY_INTERVALS[0]);
+        assert_eq!(loaded.params.direction, crate::model::TradeDirection::Long);
         assert_eq!(loaded.params.fast_sma_period, StrategyParams::default().fast_sma_period);
         assert_eq!(loaded.params.slow_sma_period, StrategyParams::default().slow_sma_period);
         let _ = std::fs::remove_dir_all(root);

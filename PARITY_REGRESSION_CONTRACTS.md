@@ -8,9 +8,9 @@ behavior.
 - The still-forming aggregate bucket is excluded from research and paper signal
   decisions.
 - The current production configuration is explicitly long-only (`LONG_ONLY=true`).
-  Optimizer candidate generation may still produce both long and short candidates,
-  but paper promotion/execution must not be described as short-enabled while this
-  constant remains true.
+  Candidate generation, promotion, paper execution, and chart rendering must all
+  remain long-only. Legacy short rows are ignored and must not re-enter the active
+  strategy path.
 - The canonical strategy interval is 4 minutes, derived from persisted 1-minute
   Bybit candles.
 

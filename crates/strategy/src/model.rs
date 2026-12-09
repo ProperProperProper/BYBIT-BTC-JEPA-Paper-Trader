@@ -234,7 +234,7 @@ mod tests {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TradingSystemConfig {
     #[serde(default = "default_active_symbol")]
     pub active_symbol: String,
@@ -269,7 +269,7 @@ impl Default for TradingSystemConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SymbolPaperConfig {
     pub symbol: String,
     #[serde(default = "default_interval")]
@@ -384,6 +384,14 @@ pub struct TradeStrategySnapshot {
     pub symbol: String,
     pub interval: usize,
     pub params: StrategyParams,
+    /// Optimized TP ceiling captured at entry. Adaptive management can move
+    /// the active target with market evidence, but cannot ratchet its own
+    /// previous target into a permanently lower ceiling.
+    #[serde(default)]
+    pub target_cap_pct: f64,
+    /// Optimized SL ceiling captured at entry for the same reason as TP.
+    #[serde(default)]
+    pub stop_cap_pct: f64,
     pub entry_grid: GridLevels,
     #[serde(default)]
     pub exit_grid: Option<GridLevels>,

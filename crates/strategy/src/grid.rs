@@ -30,7 +30,11 @@ pub fn market_adaptive_target(
         return (base_target, base_intervals.clamp(2, 20));
     }
     let average_move = favorable_moves.iter().sum::<f64>() / favorable_moves.len() as f64;
-    let target = base_target.min((average_move * 0.70).max(0.002));
+    // `base_target` is the optimized ceiling captured for the position. The
+    // evidence-derived target is allowed to move both down and up inside that
+    // ceiling; feeding the prior adaptive result back here would permanently
+    // ratchet TP downward after one quiet sample.
+    let target = (average_move * 0.70).clamp(0.002, base_target.max(0.002));
     let intervals = ((target / average_move.max(0.0001)) * base_intervals as f64).round() as usize;
     (target, intervals.clamp(2, 20))
 }
@@ -60,6 +64,8 @@ pub fn market_adaptive_stop(_direction: TradeDirection, bars: &[Bar], base_stop:
     // One-and-a-half average adverse moves gives normal noise room. The result
     // is underlying-price risk, before leverage, and never exceeds the
     // configured stop ceiling.
+    // `base_stop` is the optimized ceiling. Recompute from the current causal
+    // sample rather than passing a previously reduced stop back as the cap.
     (average_adverse * 1.5).clamp(0.004, base_stop.max(0.004))
 }
 
@@ -409,5 +415,24 @@ mod tests {
         let stop = market_adaptive_stop(TradeDirection::Long, &bars, 0.05);
         assert!((stop - 0.015).abs() < 1e-9);
         assert!(market_adaptive_stop(TradeDirection::Long, &bars, 0.01) <= 0.01);
+    }
+
+    #[test]
+    fn adaptive_target_uses_entry_cap_without_self_ratchet() {
+        let strong_bars: Vec<Bar> = (0..12)
+            .map(|i| Bar { ts: i, open: 100.0, high: 102.0, low: 99.5, close: 101.0, volume: 1_000.0 })
+            .collect();
+        let (target, intervals) = market_adaptive_target(TradeDirection::Long, &strong_bars, 0.03, 4);
+        assert!((target - 0.014).abs() < 1e-9);
+        assert_eq!(intervals, 3);
+
+        // A later call with the original optimized cap can move the target up;
+        // passing the prior adaptive result as the cap would incorrectly make
+        // this permanently non-increasing.
+        let stronger_bars: Vec<Bar> = (0..12)
+            .map(|i| Bar { ts: i, open: 100.0, high: 103.0, low: 99.5, close: 102.0, volume: 1_000.0 })
+            .collect();
+        let (stronger_target, _) = market_adaptive_target(TradeDirection::Long, &stronger_bars, 0.03, 4);
+        assert!(stronger_target > target);
     }
 }

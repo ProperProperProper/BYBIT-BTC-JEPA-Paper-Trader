@@ -179,7 +179,7 @@ pub fn interval_to_timeframe(interval: usize) -> Timeframe {
 pub fn active_strategy_timeframe(symbol: &str) -> Option<Timeframe> {
     let sec = tr_data::security(symbol);
     let root = crate::worker::data_dir();
-    // SQLite's unified promotion is authoritative. The legacy paper config
+    // SQLite's promoted long-only result is authoritative. The legacy paper config
     // can lag one optimization cycle behind it, which previously left the
     // watchlist/backtest charts on (for example) 12m while paper was running
     // the newly promoted 13m pair.
@@ -769,7 +769,7 @@ impl ChartState {
     }
 
     pub fn show(&mut self, ui: &mut Ui, rect: Rect, focused: bool, w: &Worker) -> bool {
-        // Keep every strategy chart tied to the currently promoted unified
+        // Keep every strategy chart tied to the currently promoted long-only
         // Long-side SMA periods rather than stale 5/9 defaults.
         self.sync_strategy_sma_indicators(w);
         let painter = ui.painter_at(rect);
@@ -2048,13 +2048,76 @@ impl ChartState {
 
     fn append_autonomous_paper_fills(&mut self, root: &std::path::Path, matches_sym: &impl Fn(&str) -> bool) {
         let Ok(state) = tr_strategy::load_paper_chart_state(root) else { return };
+        let open_entry_times: std::collections::HashSet<String> =
+            state.positions.values().map(|position| position.entry_time.clone()).collect();
+
+        // Rebuild closed risk boxes from the durable paper ledger, not only
+        // from the previous in-memory chart frame. This keeps historical TP /
+        // SL boxes after an app restart and folds partial exits from one entry
+        // into one box ending at the final fill.
+        for trade in &state.trade_history {
+            if !matches_sym(
+                trade.strategy_snapshot.as_ref().map(|snapshot| snapshot.symbol.as_str()).unwrap_or_default(),
+            ) || open_entry_times.contains(&trade.entry_time)
+            {
+                continue;
+            }
+            let Some(snapshot) = trade.strategy_snapshot.as_ref() else { continue };
+            let entry_ts = chrono::DateTime::parse_from_rfc3339(&trade.entry_time)
+                .map(|time| time.timestamp())
+                .unwrap_or_else(|_| trade.entry_time.parse().unwrap_or(0));
+            let exit_ts = chrono::DateTime::parse_from_rfc3339(&trade.exit_time)
+                .map(|time| time.timestamp())
+                .unwrap_or_else(|_| trade.exit_time.parse().unwrap_or(0));
+            if entry_ts <= 0 || exit_ts <= entry_ts || trade.entry_price <= 0.0 {
+                continue;
+            }
+            let exit_grid = snapshot.exit_grid.as_ref().unwrap_or(&snapshot.entry_grid);
+            let target = if exit_grid.top > trade.entry_price {
+                exit_grid.top
+            } else {
+                trade.entry_price * (1.0 + snapshot.params.take_profit_pct)
+            };
+            let stop = trade.entry_price * (1.0 - snapshot.params.stop_loss_pct);
+            let risk = PositionRiskOverlay {
+                entry_ts,
+                entry: trade.entry_price,
+                stop,
+                target,
+                grid_bottom: exit_grid.bottom,
+                grid_top: exit_grid.top,
+                exit_ts: Some(exit_ts),
+            };
+            if let Some(existing) = self.closed_position_risks.iter_mut().find(|old| old.entry_ts == entry_ts) {
+                if existing.exit_ts.is_none_or(|old_exit| old_exit < exit_ts) {
+                    *existing = risk;
+                }
+            } else {
+                self.closed_position_risks.push(risk);
+            }
+        }
+        self.closed_position_risks.sort_by_key(|risk| risk.entry_ts);
+        if self.closed_position_risks.len() > 100 {
+            let excess = self.closed_position_risks.len() - 100;
+            self.closed_position_risks.drain(..excess);
+        }
+
         for position in state.positions.values() {
             if matches_sym(&position.symbol) {
                 self.open_position_qty += position.qty;
                 let Some(snapshot) = position.strategy_snapshot.as_ref() else { continue };
                 let entry = position.entry_price;
                 let stop = entry * (1.0 - snapshot.params.stop_loss_pct);
-                let target = entry * (1.0 + snapshot.params.take_profit_pct);
+                // The paper engine ratchets the adaptive target and exit grid
+                // on each completed 4-minute candle. Prefer that persisted
+                // exit grid over the original entry grid so the chart follows
+                // the actual active TP rather than a stale entry boundary.
+                let exit_grid = snapshot.exit_grid.as_ref().unwrap_or(&snapshot.entry_grid);
+                let target = snapshot
+                    .exit_grid
+                    .as_ref()
+                    .map(|grid| grid.top)
+                    .unwrap_or(entry * (1.0 + snapshot.params.take_profit_pct));
                 self.position_risk = Some(PositionRiskOverlay {
                     entry_ts: chrono::DateTime::parse_from_rfc3339(&position.entry_time)
                         .map(|t| t.timestamp())
@@ -2062,8 +2125,8 @@ impl ChartState {
                     entry,
                     stop,
                     target,
-                    grid_bottom: snapshot.entry_grid.bottom,
-                    grid_top: snapshot.entry_grid.top,
+                    grid_bottom: exit_grid.bottom,
+                    grid_top: exit_grid.top,
                     exit_ts: None,
                 });
             }

@@ -91,7 +91,7 @@ impl BacktestPaneState {
                 ui.label(RichText::new("·").color(muted()));
                 let sec = tr_data::security(&self.symbol);
                 ui.label(RichText::new(&sec.ticker).font(mono(11.5)).strong().color(text()));
-                // The promoted object is one unified pair. The paper config's
+                // The promoted object is the current long-only strategy. The paper config's
                 let direction = "LONG-ONLY";
                 ui.label(RichText::new(direction).font(mono(11.0)).strong().color(amber()));
                 let intv_str = tr_strategy::format_interval_label(self.interval);
