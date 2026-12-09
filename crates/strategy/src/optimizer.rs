@@ -324,11 +324,11 @@ pub struct QualificationResult {
 /// Results with fewer than four completed trades are rejected as insufficient
 /// evidence; the optimizer must not promote a three-trade outlier.
 pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> QualificationResult {
-    if res.total_trades < crate::model::MIN_BACKTEST_TRADES {
+    if res.entry_campaign_count() < crate::model::MIN_BACKTEST_TRADES {
         return QualificationResult {
             symbol: res.symbol.clone(),
             qualified: false,
-            reason: format!("Culled: only {} trades; minimum is {}", res.total_trades, crate::model::MIN_BACKTEST_TRADES),
+            reason: format!("Culled: only {} completed campaigns; minimum is {}", res.entry_campaign_count(), crate::model::MIN_BACKTEST_TRADES),
             win_rate: res.win_rate,
             total_trades: res.total_trades,
             total_return_pct: res.total_return_pct,
@@ -391,10 +391,10 @@ pub fn evaluate_promotion_gate(
     baseline: &BacktestResult,
     completed_sessions: usize,
 ) -> PromotionGate {
-    if candidate.total_trades < crate::model::MIN_BACKTEST_TRADES {
+    if candidate.entry_campaign_count() < crate::model::MIN_BACKTEST_TRADES {
         return PromotionGate {
             allowed: false,
-            reason: format!("only {} trades; minimum is {}", candidate.total_trades, crate::model::MIN_BACKTEST_TRADES),
+            reason: format!("only {} completed campaigns; minimum is {}", candidate.entry_campaign_count(), crate::model::MIN_BACKTEST_TRADES),
             beats_baseline: false,
         };
     }

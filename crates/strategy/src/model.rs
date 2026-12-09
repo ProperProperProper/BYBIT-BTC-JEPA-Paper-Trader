@@ -362,6 +362,12 @@ impl BacktestResult {
     /// Number of distinct entry campaigns. Partial exits are fills belonging
     /// to the same campaign and must not be reported as separate trades.
     pub fn entry_campaign_count(&self) -> usize {
+        // Older persisted summaries may not contain the trade ledger. Preserve
+        // their recorded count for compatibility; new backtests always carry
+        // the ledger and therefore use distinct entry campaigns below.
+        if self.trades.is_empty() {
+            return self.total_trades;
+        }
         let mut campaigns: Vec<(&str, u64)> = Vec::new();
         for trade in &self.trades {
             let key = (trade.entry_time.as_str(), trade.entry_price.to_bits());

@@ -14,6 +14,7 @@ use crate::model::{
 use crate::optimizer::{
     STRATEGY_INTERVALS, aggregate_bars, format_interval_label, generate_jepa_informed_candidates,
     is_promotion_eligible, merge_bar_series, normalize_strategy_interval, resolve_interval_bars, strategy_timeframe,
+    MAX_PROMOTION_DRAWDOWN_PCT,
 };
 use crate::storage::{
     load_latest_unified_directional_results, load_latest_unified_promoted, load_symbol_strategy, load_trading_system,
@@ -2336,11 +2337,16 @@ impl PaperTradingBot {
             // direction is available. Existing positions remain fully managed
             // by their normal exit/risk logic.
             let entry_gate = load_latest_unified_directional_results(&self.config_root, &sym).map_or(Some(None), |(long, short)| {
-                let long_positive = long.total_return_pct > 0.0;
-                let short_positive = short.total_return_pct > 0.0;
+                const MIN_PIVOT_EDGE_PCT: f64 = 0.25;
+                let long_positive = long.total_return_pct > 0.0
+                    && long.profit_factor > 1.05
+                    && long.max_drawdown < MAX_PROMOTION_DRAWDOWN_PCT;
+                let short_positive = short.total_return_pct > 0.0
+                    && short.profit_factor > 1.05
+                    && short.max_drawdown < MAX_PROMOTION_DRAWDOWN_PCT;
                 match (long_positive, short_positive) {
-                    (true, false) if short.total_return_pct < 0.0 => Some(Some(crate::model::TradeDirection::Long)),
-                    (false, true) if long.total_return_pct < 0.0 => Some(Some(crate::model::TradeDirection::Short)),
+                    (true, false) if short.total_return_pct < 0.0 && long.total_return_pct - short.total_return_pct >= MIN_PIVOT_EDGE_PCT => Some(Some(crate::model::TradeDirection::Long)),
+                    (false, true) if long.total_return_pct < 0.0 && short.total_return_pct - long.total_return_pct >= MIN_PIVOT_EDGE_PCT => Some(Some(crate::model::TradeDirection::Short)),
                     (false, false) => Some(None),
                     _ => Some(Some(crate::model::TradeDirection::Unified)),
                 }
@@ -2415,8 +2421,12 @@ impl PaperTradingBot {
                     entry_gate,
                     Some(Some(allowed))
                         if allowed != crate::model::TradeDirection::Unified
-                            && ((short && allowed == crate::model::TradeDirection::Long)
-                                || (!short && allowed == crate::model::TradeDirection::Short))
+                            && ((short
+                                && allowed == crate::model::TradeDirection::Long
+                                && entry_long_signal.is_some())
+                                || (!short
+                                    && allowed == crate::model::TradeDirection::Short
+                                    && entry_short_signal.is_some()))
                 );
                 // JEPA is predictive/vetting input and protective-exit input. It must not
                 // veto a causal core-strategy reversal by itself; the unified signal and

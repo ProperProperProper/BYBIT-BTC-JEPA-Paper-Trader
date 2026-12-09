@@ -934,7 +934,8 @@ pub fn run_combined_backtest_range_with_pivot(
         if let Some(open) = position.as_ref() {
             let open_short = matches!(open.direction, TradeDirection::Short);
             let pivot_opposite = pivot.is_some_and(|allowed| {
-                (open_short && allowed == TradeDirection::Long) || (!open_short && allowed == TradeDirection::Short)
+                (open_short && allowed == TradeDirection::Long && long_allowed)
+                    || (!open_short && allowed == TradeDirection::Short && short_allowed)
             });
             let opposite = pivot_opposite || if open_short { long_allowed } else { short_allowed };
             if opposite {

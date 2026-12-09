@@ -209,8 +209,8 @@ pub fn save_unified_strategy_pair(
     let _ = combined;
     if long_result.params.direction != crate::model::TradeDirection::Long
         || short_result.params.direction != crate::model::TradeDirection::Short
-        || long_result.total_trades < crate::model::MIN_BACKTEST_TRADES
-        || short_result.total_trades < crate::model::MIN_BACKTEST_TRADES
+        || long_result.entry_campaign_count() < crate::model::MIN_BACKTEST_TRADES
+        || short_result.entry_campaign_count() < crate::model::MIN_BACKTEST_TRADES
     {
         return Ok(());
     }
@@ -379,7 +379,7 @@ pub fn load_latest_unified_promoted(
                 interval = None;
                 break;
             };
-            if direction != "Combined" && result.total_trades < crate::model::MIN_BACKTEST_TRADES {
+            if direction != "Combined" && result.entry_campaign_count() < crate::model::MIN_BACKTEST_TRADES {
                 interval = None;
                 break;
             }
@@ -444,7 +444,7 @@ pub fn load_latest_unified_directional_results(root: &Path, symbol: &str) -> Opt
             break;
         }
         let result = serde_json::from_str::<BacktestResult>(&raw).ok()?;
-        if result.total_trades < crate::model::MIN_BACKTEST_TRADES {
+        if result.entry_campaign_count() < crate::model::MIN_BACKTEST_TRADES {
             return None;
         }
         match direction.as_str() {
@@ -520,7 +520,7 @@ pub fn save_profitable_params(
     params_value: &StrategyParams,
     res: &BacktestResult,
 ) -> Result<()> {
-    if res.total_trades < crate::model::MIN_BACKTEST_TRADES
+    if res.entry_campaign_count() < crate::model::MIN_BACKTEST_TRADES
         || !res.total_return_pct.is_finite()
         || res.total_return_pct <= 0.0
     {
