@@ -589,10 +589,52 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
     commission: f64,
     long_jepa_mask: &[bool],
     short_jepa_mask: &[bool],
+    long_unused_mask: &[bool],
+    short_unused_mask: &[bool],
+    oos_start_ts: Option<i64>,
+    oos_end_ts: Option<i64>,
+) -> BacktestResult {
+    run_combined_backtest_range_with_pivot(
+        symbol,
+        interval,
+        candles,
+        long_params,
+        short_params,
+        capital,
+        allocation,
+        slippage_bps,
+        commission,
+        long_jepa_mask,
+        short_jepa_mask,
+        long_unused_mask,
+        short_unused_mask,
+        oos_start_ts,
+        oos_end_ts,
+        None,
+    )
+}
+
+/// Replays the unified engine with the independently validated profitability
+/// pivot applied as an execution rule. `pivot` is deliberately supplied by the
+/// caller from results scored on the same research window; this function never
+/// derives it from future candles.
+pub fn run_combined_backtest_range_with_pivot(
+    symbol: &str,
+    interval: usize,
+    candles: &[Bar],
+    long_params: &StrategyParams,
+    short_params: &StrategyParams,
+    capital: f64,
+    allocation: f64,
+    slippage_bps: f64,
+    commission: f64,
+    long_jepa_mask: &[bool],
+    short_jepa_mask: &[bool],
     _long_unused_mask: &[bool],
     _short_unused_mask: &[bool],
     oos_start_ts: Option<i64>,
     oos_end_ts: Option<i64>,
+    pivot: Option<TradeDirection>,
 ) -> BacktestResult {
     #[derive(Clone)]
     struct OpenPosition {
@@ -671,7 +713,7 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
                 TradeDirection::Short => execution_open * (1.0 + slip),
                 TradeDirection::Unified => execution_open * (1.0 - slip),
             };
-            let reversal = reason.starts_with("DIRECTION_REVERSAL");
+            let reversal = reason.starts_with("DIRECTION_REVERSAL") || reason.starts_with("PIVOT_REVERSAL");
             let action = adaptive_exit_decision(AdaptiveExitInput {
                 direction: open.direction,
                 entry_price: open.entry_price,
@@ -885,14 +927,26 @@ pub fn run_combined_backtest_range_with_jepa_and_ai_masks(
         }
 
         let _ = (_long_unused_mask, _short_unused_mask);
-        let long_allowed = long_sig.is_some_and(|sig| sig.long_signal && mask_allows(long_jepa_mask, source_idx));
-        let short_allowed = short_sig.is_some_and(|sig| sig.long_signal && mask_allows(short_jepa_mask, source_idx));
+        let long_allowed = pivot != Some(TradeDirection::Short)
+            && long_sig.is_some_and(|sig| sig.long_signal && mask_allows(long_jepa_mask, source_idx));
+        let short_allowed = pivot != Some(TradeDirection::Long)
+            && short_sig.is_some_and(|sig| sig.long_signal && mask_allows(short_jepa_mask, source_idx));
         if let Some(open) = position.as_ref() {
             let open_short = matches!(open.direction, TradeDirection::Short);
-            let opposite = if open_short { long_allowed } else { short_allowed };
+            let pivot_opposite = pivot.is_some_and(|allowed| {
+                (open_short && allowed == TradeDirection::Long) || (!open_short && allowed == TradeDirection::Short)
+            });
+            let opposite = pivot_opposite || if open_short { long_allowed } else { short_allowed };
             if opposite {
                 pending_exit = Some(
-                    if open_short { "DIRECTION_REVERSAL_TO_LONG" } else { "DIRECTION_REVERSAL_TO_SHORT" }.to_string(),
+                    if pivot_opposite {
+                        if open_short { "PIVOT_REVERSAL_TO_LONG" } else { "PIVOT_REVERSAL_TO_SHORT" }
+                    } else if open_short {
+                        "DIRECTION_REVERSAL_TO_LONG"
+                    } else {
+                        "DIRECTION_REVERSAL_TO_SHORT"
+                    }
+                    .to_string(),
                 );
                 pending_entry = Some(if open_short {
                     (
