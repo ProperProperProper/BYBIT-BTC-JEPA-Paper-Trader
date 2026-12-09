@@ -78,7 +78,7 @@ fn default_allocation() -> f64 {
     tr_data::EXECUTION_ALLOCATION
 }
 fn default_workers() -> usize {
-    2
+    crate::governor::preferred_research_workers()
 }
 fn default_max_cpu() -> f64 {
     78.0
@@ -197,7 +197,7 @@ impl Default for TradingSystemConfig {
             minute_intervals: STRATEGY_INTERVALS.to_vec(),
             mode: "PAPER".to_string(),
             portfolio_allocation: tr_data::EXECUTION_ALLOCATION,
-            research_workers: 2,
+            research_workers: crate::governor::preferred_research_workers(),
             max_cpu_percent: 78.0,
         }
     }

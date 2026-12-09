@@ -63,6 +63,9 @@ fn best_in_sample_candidate_serial(
     capital: f64,
     candidates: Vec<StrategyParams>,
 ) -> Option<(StrategyParams, bool, f64, BacktestResult)> {
+    // Every optimizer worker is background QoS work and is sized to the
+    // machine's E-core pool. This also covers the serial fallback.
+    crate::governor::apply_cooling_qos();
     let total_candidates = candidates.len();
     let started = std::time::Instant::now();
     let mut best: Option<(StrategyParams, bool, f64, BacktestResult)> = None;
@@ -1196,7 +1199,7 @@ impl PaperTradingBot {
                         &eval_long_ai_mask[..train_count],
                         capital,
                         long_candidates,
-                        0,
+                        crate::governor::preferred_research_workers(),
                     );
                     let short_best = None;
                     let _ = crate::storage::record_optimizer_direction_run(
@@ -2088,6 +2091,7 @@ impl PaperTradingBot {
         }
         self.pending_full_universe_test = false;
         let _ = std::thread::Builder::new().name("bybit-btc-research".into()).spawn(move || {
+            crate::governor::apply_cooling_qos();
             let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 Ok(rt) => rt,
                 Err(e) => {

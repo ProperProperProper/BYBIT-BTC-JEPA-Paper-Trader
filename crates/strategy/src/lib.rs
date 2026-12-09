@@ -27,7 +27,7 @@ pub use exits::{
 };
 pub use governor::{
     CpuTopology, GovernorState, ThermalStatus, apply_cooling_qos, check_thermal_status, detect_cpu_topology,
-    get_governor_state, pace_for_cooling,
+    get_governor_state, pace_for_cooling, preferred_research_workers,
 };
 pub use model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, MIN_BACKTEST_TRADES, MarketSessionPhase, PaperPosition, PromotionGate,

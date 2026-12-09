@@ -1,6 +1,5 @@
 use crate::backtest::{run_backtest_range, stitch_walk_forward_results};
 use crate::model::{BacktestResult, DEFAULT_TESTING_BALANCE, PromotionGate, StrategyParams, TradeDirection};
-use rand::Rng;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tr_core::{Bar, Timeframe};
@@ -232,10 +231,10 @@ pub fn run_interval_sweep_with_hourly(
 
 /// Generates randomized candidate parameter sets spanning full strategy bounds.
 pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyParams> {
-    let mut rng = rand::rng();
     let mut candidates = Vec::with_capacity(count);
     let mut seen = HashSet::with_capacity(count);
 
+    let mut attempt = 0u64;
     while candidates.len() < count {
         // Exit geometry is fixed by the production ATR14 blueprint and is not
         // an optimizer dimension. The percentages are replaced with the
@@ -244,8 +243,11 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
         let trailing_stop = 0.015;
         let take_profit = 0.015;
         let stop_loss = 0.015;
-        let vol_thresholds = [0.15, 0.25, 0.40, 0.60, 0.80, 1.00, 1.25, 1.50, 2.00];
-        let min_rel_volume = vol_thresholds[rng.random_range(0..vol_thresholds.len())];
+        // Keep the search unique for large randomized budgets. The old
+        // nine-value table could never produce 200,000 distinct candidates
+        // and therefore spun forever before evaluation began.
+        let min_rel_volume = 0.15 + (((attempt.wrapping_mul(7_919)) % 1_850_001) as f64 / 1_000_000.0);
+        attempt = attempt.wrapping_add(1);
         // Retained only for deserializing old configs; SMA is not an entry or
         // exit dimension in the canonical ATR/order-engine strategy.
         let candidate = StrategyParams {
@@ -408,7 +410,6 @@ pub fn generate_technical_informed_candidates(
     _technical: Option<&()>,
     local_seeds: &[StrategyParams],
 ) -> Vec<StrategyParams> {
-    let mut rng = rand::rng();
     let mut out = Vec::with_capacity(count);
     let mut seen = HashSet::with_capacity(count);
     for seed in local_seeds.iter().filter(|seed| seed.direction == TradeDirection::Long).take(count) {
@@ -417,6 +418,7 @@ pub fn generate_technical_informed_candidates(
             out.push(seed.clone());
         }
     }
+    let mut attempt = out.len() as u64;
     while out.len() < count {
         // Exit geometry is a hard production contract, not an optimizer
         // dimension. ATR14 determines the actual percentages at entry.
@@ -425,8 +427,11 @@ pub fn generate_technical_informed_candidates(
         let trailing_activation_pct = 0.015;
         let trailing_stop_pct = 0.015;
 
-        let vol_thresholds = [0.15, 0.25, 0.40, 0.60, 0.80, 1.00, 1.25, 1.50, 2.00];
-        let min_rel_volume = vol_thresholds[rng.random_range(0..vol_thresholds.len())];
+        // A continuous deterministic sequence gives every requested
+        // candidate a distinct volume threshold without an unbounded retry
+        // loop once the pool exceeds the old nine-value table.
+        let min_rel_volume = 0.15 + (((attempt.wrapping_mul(7_919)) % 1_850_001) as f64 / 1_000_000.0);
+        attempt = attempt.wrapping_add(1);
         let candidate = StrategyParams {
             direction: base.direction,
             stop_loss_pct,
