@@ -617,7 +617,7 @@ impl TerminalApp {
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Sweep Engine:").font(ui_font(10.0)).color(theme::muted()));
-                ui.label(RichText::new("1m-derived Bybit BTCUSDT intervals (24x7 paper mode)").font(mono(9.5)).color(theme::text()));
+                ui.label(RichText::new("1m-derived Bybit BTCUSDT 4m engine · paper + live mirror").font(mono(9.5)).color(theme::text()));
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Safety:").font(ui_font(10.0)).color(theme::muted()));
@@ -627,6 +627,20 @@ impl TerminalApp {
             ui.horizontal(|ui| {
                 if ui.button(RichText::new("⚡ Open Bot / JEPA Lab").font(ui_font(11.0)).color(theme::amber())).clicked() {
                     out.push(SidebarCmd::Function(Function::Strategy));
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(RichText::new("BT · Backtest").font(ui_font(10.0))).clicked() {
+                    out.push(SidebarCmd::Action(Action::ShowStratChart(
+                        tr_data::BYBIT_SYMBOL.to_string(),
+                        tr_core::Timeframe::M4,
+                    )));
+                }
+                if ui.button(RichText::new("PAPER · Fills").font(ui_font(10.0)).color(theme::up())).clicked() {
+                    out.push(SidebarCmd::Action(Action::OpenChart(tr_data::BYBIT_SYMBOL.to_string())));
+                }
+                if ui.button(RichText::new("LIVE · Fills").font(ui_font(10.0)).color(theme::amber())).clicked() {
+                    out.push(SidebarCmd::Function(Function::LiveFills));
                 }
             });
 

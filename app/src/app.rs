@@ -782,6 +782,7 @@ impl TerminalApp {
                     self.open_security(&s);
                     self.with_chart(|c, _| {
                         c.show_strategy_markers = false;
+                        c.set_execution_chart_mode(crate::chart_view::ExecutionChartMode::Paper);
                     });
                 }
                 Action::OpenTicker(s) => self.open_panel(PaneKind::Ticker { symbol: s, loading: true }),
