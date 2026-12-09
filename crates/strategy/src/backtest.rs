@@ -430,6 +430,11 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
                     // and execute at the next candle's available open, matching paper.
                     causal_bbo_fill(&bbo_snapshots, candle.ts, is_short, execution_open, slip)
                 } else {
+                    // A protective exit is triggered intrabar. Do not replace
+                    // its trigger with the candle-start BBO: doing so can turn
+                    // a genuine TP into a fee-only loss. Historical BBO is
+                    // keyed to candle timestamps, while the trigger has a
+                    // finer intrabar timestamp that is not available here.
                     hard_exit_price.unwrap_or(candle.close)
                 };
                 let exit_p = if execute_exit_signal {
@@ -1107,13 +1112,15 @@ pub fn run_combined_backtest_range_with_intrabar_and_bbo(
         if let Some((risk_reason, trigger_price)) = hard_exit
             && let Some(open) = position.clone()
         {
-            let exit_price = causal_bbo_fill(
-                &bbo_snapshots,
-                candle.ts,
-                matches!(open.direction, TradeDirection::Short),
-                trigger_price,
-                slip,
-            );
+            // Protective exits fill at the causal intrabar trigger with the
+            // marketable-side impact. The candle-start BBO must not overwrite
+            // the trigger price and manufacture a loss at a later/earlier
+            // unrelated quote.
+            let exit_price = if matches!(open.direction, TradeDirection::Short) {
+                trigger_price * (1.0 + slip)
+            } else {
+                trigger_price * (1.0 - slip)
+            };
             let action = adaptive_exit_decision(AdaptiveExitInput {
                 direction: open.direction,
                 entry_price: open.entry_price,
