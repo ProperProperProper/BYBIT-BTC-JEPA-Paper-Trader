@@ -2644,38 +2644,16 @@ impl PaperTradingBot {
                     }
 
                     if qty >= 0.001 {
-                        // Freeze a causal, position-specific target at entry.
-                        // Use the largest favorable one-candle excursion in the
-                        // completed 12h window, retain 70% of it, and never
-                        // exceed the optimized target. The target cannot move
-                        // after entry and therefore remains backtest-replayable.
+                        // Freeze a causal, position-specific market-adaptive
+                        // target and grid at entry using completed 4m candles.
                         let mut position_params = entry_params.clone();
-                        let favorable_moves: Vec<f64> = rolling_signal_bars
-                            .iter()
-                            .map(|bar| {
-                                if short {
-                                    ((bar.open - bar.low) / bar.open).max(0.0)
-                                } else {
-                                    ((bar.high - bar.open) / bar.open).max(0.0)
-                                }
-                            })
-                            .filter(|move_pct| move_pct.is_finite() && *move_pct > 0.0)
-                            .collect();
-                        let average_favorable_move = if favorable_moves.is_empty() { 0.0 } else { favorable_moves.iter().sum::<f64>() / favorable_moves.len() as f64 };
-                        if average_favorable_move.is_finite() && average_favorable_move > 0.0 {
-                            // JEPA is evaluated only from the newest completed
-                            // candle. It adjusts the target cap at entry, never
-                            // after the position has been opened.
-                            let jepa_factor = self.last_jepa_forecast.get(&sym).map_or(0.70, |forecast| {
-                                let aligned = (short && forecast.direction == "BEARISH")
-                                    || (!short && forecast.direction == "BULLISH");
-                                let base = if aligned { 1.0 } else { 0.55 };
-                                (base * (1.0 - forecast.regime_surprise.clamp(0.0, 0.5) * 0.35)).clamp(0.35, 1.0)
-                            });
-                            position_params.take_profit_pct =
-                                position_params.take_profit_pct.min((average_favorable_move * 0.70 * jepa_factor).max(0.002));
-                        }
-                        let grid_intervals = position_params.grid_intervals.clamp(2, 20);
+                        let (target_pct, grid_intervals) = crate::grid::market_adaptive_target(
+                            position_params.direction,
+                            &rolling_signal_bars,
+                            position_params.take_profit_pct,
+                            position_params.grid_intervals,
+                        );
+                        position_params.take_profit_pct = target_pct;
                         let target_price = if short {
                             entry_price * (1.0 - position_params.take_profit_pct)
                         } else {

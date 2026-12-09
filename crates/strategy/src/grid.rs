@@ -4,6 +4,25 @@ use crate::model::{
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, Utc};
 use tr_core::Bar;
 
+/// Derives a causal profit target and grid density from completed market bars.
+/// This deliberately mirrors the measured profit-taking analysis: average the
+/// recent favorable 4-minute moves, use 70% of that move, and never read a
+/// forming candle or future price.
+pub fn market_adaptive_target(direction: TradeDirection, bars: &[Bar], base_target: f64, base_intervals: usize) -> (f64, usize) {
+    if bars.len() < 8 { return (base_target, base_intervals.clamp(2, 20)); }
+    let sample = &bars[bars.len().saturating_sub(72)..];
+    let short = matches!(direction, TradeDirection::Short);
+    let favorable_moves: Vec<f64> = sample.iter().filter_map(|bar| {
+        let favorable = if short { (bar.open - bar.low) / bar.open } else { (bar.high - bar.open) / bar.open };
+        favorable.is_finite().then_some(favorable.max(0.0))
+    }).filter(|m| *m > 0.0).collect();
+    if favorable_moves.is_empty() { return (base_target, base_intervals.clamp(2, 20)); }
+    let average_move = favorable_moves.iter().sum::<f64>() / favorable_moves.len() as f64;
+    let target = base_target.min((average_move * 0.70).max(0.002));
+    let intervals = ((target / average_move.max(0.0001)) * base_intervals as f64).round() as usize;
+    (target, intervals.clamp(2, 20))
+}
+
 /// Calculates rolling causal price grid levels from prior completed high and low bars.
 pub fn calculate_grid_levels(lookback: usize, intervals: usize, highs: &[f64], lows: &[f64]) -> Option<GridLevels> {
     let lookback = lookback.max(2);
