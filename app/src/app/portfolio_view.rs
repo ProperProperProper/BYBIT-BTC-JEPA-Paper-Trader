@@ -377,11 +377,7 @@ fn toolbar(
                 {
                     out.push(PortAction::TradingSettings);
                 }
-                let subtitle = if tr_data::LIVE_MIRROR_ENABLED {
-                    "Paper only · Bybit UTA"
-                } else {
-                    "Paper trading · virtual cash"
-                };
+                let subtitle = "Paper only · live placement disabled";
                 ui.label(RichText::new(subtitle).font(ui_font(11.0)).color(muted()));
                 super::trading::mode_badge(ui, false)
                     .on_hover_text("The demo account is selected. Switch to live accounts from the toolbar badge.");

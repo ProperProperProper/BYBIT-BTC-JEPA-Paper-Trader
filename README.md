@@ -2,12 +2,12 @@
 
 Rust/macOS desktop terminal and research engine for BTCUSDT USDT-margined linear perpetuals on Bybit.
 
-The local paper engine is the sole strategy authority. Approved paper signals may mirror to Bybit live orders; manual UI order placement remains disabled.
+The local paper engine is the sole strategy authority. The application is currently paper-only: live order placement and paper-to-live mirroring are disabled until 12 hours of solid, validated paper data are collected.
 
 ## Operating rules
 
 - BTCUSDT perpetual only; no equities, spot pairs, or legacy QFEX symbols.
-- Paper-signal authority with maximum one open position. Approved signals may mirror to Bybit live orders.
+- Paper-signal authority with maximum one open position. Live order placement is hard-disabled during the validation window.
 - Isolated 11x leverage with Bybit fee/slippage modeling.
 - Real Bybit data only, WebSocket-first; REST is recovery/backfill.
 - SQLite is authoritative for market data, paper state, strategy evidence, learning memory, and restart recovery; model artifacts are persisted alongside it.
@@ -16,7 +16,7 @@ The local paper engine is the sole strategy authority. Approved paper signals ma
 - A single `StrategyParams` is directional for low-level backtest APIs; the production paper configuration is always created and loaded as an independent Long/Short pair (`default_pair()`), never as a Long-only strategy.
 - The latest completed research cycle is the authoritative direction/interval selection; a newly promoted strategy is applied automatically when the paper account is flat.
 - Signals use completed candles only; unfinished candles cannot create or repaint signals.
-- A completed-candle signal is executed on the next available 4m candle, matching the live-order execution model; approved signals may mirror to Bybit.
+- A completed-candle signal is executed on the next available 4m candle, matching the future live-order execution model; no live order is placed during paper validation.
 - Optimizer candidates and paper strategies include trailing-stop parameters.
 - Short protective exits use a completed-candle bullish/opposing JEPA forecast; bearish logic is reserved for short continuation. Long protective exits use the corresponding bearish/opposing forecast.
 - All development, testing, deployment, and Git operations are restricted to this repository.

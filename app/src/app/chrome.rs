@@ -111,7 +111,7 @@ impl TerminalApp {
         ui.interact(chip, Id::new("source-chip"), Sense::hover()).on_hover_text(provider_label(&self.provider));
         x = chip.right() + 8.0;
 
-        // Which account trades: DEMO (paper) or LIVE (real money, in red). Click to switch.
+        // Which account is selected. Order placement remains hard-disabled while paper validation is active.
         let live_mode = !self.demo_mode();
         let (label, fill) = if live_mode { ("LIVE", theme::down()) } else { ("PAPER", theme::accent()) };
         let badge_text = p.layout_no_wrap(label.into(), mono(11.0), Color32::WHITE);
@@ -121,9 +121,9 @@ impl TerminalApp {
         p.rect_filled(badge, 10.0, fill);
         p.galley(badge.center() - badge_text.size() / 2.0, badge_text, Color32::WHITE);
         let tip = if live_mode {
-            "PAPER authority: manual UI orders are disabled; approved paper signals may mirror to Bybit live orders."
+            "Paper-only validation: live order placement is disabled until 12 hours of solid paper data."
         } else {
-            "PAPER SIGNAL MIRROR: Bybit BTCUSDT perpetual (approved paper signals may be mirrored live)."
+            "PAPER ONLY: Bybit BTCUSDT perpetual; live order placement is disabled."
         };
         if resp.on_hover_text(tip).clicked() {
             let next = if live_mode { crate::prefs::AccountMode::Demo } else { crate::prefs::AccountMode::Live };

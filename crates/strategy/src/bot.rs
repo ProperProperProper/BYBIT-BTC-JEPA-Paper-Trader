@@ -16,7 +16,8 @@ use crate::optimizer::{
     is_promotion_eligible, merge_bar_series, normalize_strategy_interval, resolve_interval_bars, strategy_timeframe,
 };
 use crate::storage::{
-    load_latest_unified_promoted, load_symbol_strategy, load_trading_system, save_symbol_strategy, save_trading_system,
+    load_latest_unified_directional_results, load_latest_unified_promoted, load_symbol_strategy, load_trading_system,
+    save_symbol_strategy, save_trading_system,
 };
 use anyhow::{Result, bail};
 use chrono::Timelike;
@@ -2328,6 +2329,29 @@ impl PaperTradingBot {
             let latest_long_signal = long_signals.iter().rev().find(|signal| signal.bar_time == decision_bar_time);
             let latest_short_signal = short_signals.iter().rev().find(|signal| signal.bar_time == decision_bar_time);
             let latest_signal = if active_short { latest_short_signal } else { latest_long_signal };
+            // Direction profitability gate: when one independently tested
+            // direction is positive and the other is negative, only the
+            // profitable direction may create new entries or reversals. If
+            // both are non-profitable, pause new entries until a profitable
+            // direction is available. Existing positions remain fully managed
+            // by their normal exit/risk logic.
+            let entry_gate = load_latest_unified_directional_results(&self.config_root, &sym).map_or(Some(None), |(long, short)| {
+                let long_positive = long.total_return_pct > 0.0;
+                let short_positive = short.total_return_pct > 0.0;
+                match (long_positive, short_positive) {
+                    (true, false) if short.total_return_pct < 0.0 => Some(Some(crate::model::TradeDirection::Long)),
+                    (false, true) if long.total_return_pct < 0.0 => Some(Some(crate::model::TradeDirection::Short)),
+                    (false, false) => Some(None),
+                    _ => Some(Some(crate::model::TradeDirection::Unified)),
+                }
+            });
+            let direction_allowed = |direction: crate::model::TradeDirection| match entry_gate {
+                Some(Some(crate::model::TradeDirection::Unified)) => true,
+                Some(Some(allowed)) => direction == allowed,
+                None | Some(None) => false,
+            };
+            let entry_long_signal = direction_allowed(crate::model::TradeDirection::Long).then_some(latest_long_signal).flatten();
+            let entry_short_signal = direction_allowed(crate::model::TradeDirection::Short).then_some(latest_short_signal).flatten();
 
             // A. Check exit if this symbol currently holds an open position
             if let Some(mut pos) = self.positions.get(&sym).cloned() {
@@ -2380,7 +2404,7 @@ impl PaperTradingBot {
                 // is allowed to run only after this position has been removed;
                 // when live mirroring is enabled, mirror_live_order returns
                 // only after Bybit confirms the full reduce-only fill.
-                let raw_reversal_decision = select_signal_decision(!short, latest_long_signal, latest_short_signal);
+                let raw_reversal_decision = select_signal_decision(!short, entry_long_signal, entry_short_signal);
                 // JEPA is predictive/vetting input and protective-exit input. It must not
                 // veto a causal core-strategy reversal by itself; the unified signal and
                 // risk engine remain authoritative.
@@ -2560,8 +2584,8 @@ impl PaperTradingBot {
                 // JEPA direction mask for the same completed candle so a
                 // long cannot fire into a bearish forecast (or vice versa).
                 let (entry_params, entry_signal) = match decision {
-                    SignalDecision::Long => (&long_params, latest_long_signal),
-                    SignalDecision::Short => (&short_params, latest_short_signal),
+                    SignalDecision::Long => (&long_params, entry_long_signal),
+                    SignalDecision::Short => (&short_params, entry_short_signal),
                     SignalDecision::None => (&long_params, None),
                 };
                 let bar_time = entry_signal.map(|s| s.bar_time).unwrap_or(0);
