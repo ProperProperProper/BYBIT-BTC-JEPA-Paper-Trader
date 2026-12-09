@@ -692,6 +692,7 @@ pub fn load_trading_system(root: &Path) -> Result<TradingSystemConfig> {
         config.market = "BYBIT_LINEAR".to_string();
         config.minute_intervals = STRATEGY_INTERVALS.to_vec();
         config.mode = "PAPER".to_string();
+        config.research_workers = crate::governor::preferred_research_workers();
         // Rewrite stale installs immediately, but do not rewrite this file on
         // every chart frame when it is already canonical.
         if config != original {

@@ -109,7 +109,7 @@ impl BacktestPaneState {
                 );
                 ui.label(RichText::new("·").color(muted()));
                 ui.label(
-                    RichText::new("Simulated PnL · LONG-ONLY entry campaigns, partial exit fills")
+                    RichText::new("Simulated PnL · LONG-ONLY entry campaigns, full exits")
                         .font(mono(10.0))
                         .color(down()),
                 )

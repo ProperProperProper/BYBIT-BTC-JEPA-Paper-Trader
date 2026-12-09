@@ -344,7 +344,7 @@ pub struct Trade {
     pub strategy_snapshot: Option<TradeStrategySnapshot>,
 }
 
-/// Immutable strategy configuration and causal grid inputs used for one trade.
+/// Immutable strategy configuration and causal exit inputs used for one trade.
 /// This is stored with the trade so chart markers and paper results remain auditable
 /// after the active strategy is later changed by optimization.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
