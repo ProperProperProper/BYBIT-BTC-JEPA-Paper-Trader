@@ -2511,7 +2511,7 @@ impl PaperTradingBot {
                     if snapshot.stop_cap_pct <= 0.0 {
                         snapshot.stop_cap_pct = snapshot_stop_cap;
                     }
-                    let target = pos.entry_price * (1.0 + crate::grid::profitable_active_tp_pct(managed_target));
+                    let target = pos.entry_price * (1.0 + position_params.take_profit_pct);
                     snapshot.exit_grid = Some(crate::grid::target_grid(pos.entry_price, target, managed_intervals));
                 }
                 // An open position owns the immutable strategy snapshot from
@@ -2843,7 +2843,7 @@ impl PaperTradingBot {
                             &rolling_signal_bars,
                             position_params.stop_loss_pct,
                         );
-                        let target_price = entry_price * (1.0 + crate::grid::profitable_active_tp_pct(target_pct));
+                        let target_price = entry_price * (1.0 + position_params.take_profit_pct);
                         let entry_to_target_grid = crate::grid::target_grid(entry_price, target_price, grid_intervals);
                         let notional = qty * entry_price;
                         let fee = tr_data::calculate_bybit_execution_fee(notional, false);
