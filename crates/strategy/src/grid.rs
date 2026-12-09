@@ -23,6 +23,38 @@ pub fn market_adaptive_target(direction: TradeDirection, bars: &[Bar], base_targ
     (target, intervals.clamp(2, 20))
 }
 
+/// Derives a causal hard-stop distance from the recent adverse 4-minute move.
+/// The stop is widened when the current completed-candle volatility demands it,
+/// but never below the configured strategy stop. Profit protection is handled
+/// separately by RiskTracker's ratcheting profit-lock/trailing stop.
+pub fn market_adaptive_stop(direction: TradeDirection, bars: &[Bar], base_stop: f64) -> f64 {
+    if bars.len() < 8 || base_stop <= 0.0 {
+        return base_stop;
+    }
+    let sample = &bars[bars.len().saturating_sub(72)..];
+    let short = matches!(direction, TradeDirection::Short);
+    let adverse_moves: Vec<f64> = sample
+        .iter()
+        .filter_map(|bar| {
+            let move_pct = if short {
+                (bar.high - bar.open) / bar.open
+            } else {
+                (bar.open - bar.low) / bar.open
+            };
+            move_pct.is_finite().then_some(move_pct.max(0.0))
+        })
+        .filter(|move_pct| *move_pct > 0.0)
+        .collect();
+    if adverse_moves.is_empty() {
+        return base_stop;
+    }
+    let average_adverse = adverse_moves.iter().sum::<f64>() / adverse_moves.len() as f64;
+    // One-and-a-half average adverse moves gives normal noise room while the
+    // configured stop remains the lower bound for compatibility with tuned
+    // strategies. This is underlying-price risk, before leverage.
+    base_stop.max((average_adverse * 1.5).clamp(0.004, 0.20))
+}
+
 pub fn target_grid(entry: f64, target: f64, intervals: usize) -> GridLevels {
     let count = intervals.clamp(2, 20);
     let levels: Vec<f64> = (0..count).map(|i| entry + (target - entry) * i as f64 / (count - 1) as f64).collect();

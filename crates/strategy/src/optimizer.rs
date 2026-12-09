@@ -297,8 +297,7 @@ pub const TAKE_PROFIT_EXECUTION_FACTOR: f64 = 0.70;
 
 /// Shared winner gate used by optimization, promotion, ranking, and storage.
 pub fn is_promotion_eligible(res: &BacktestResult) -> bool {
-    res.entry_campaign_count() >= crate::model::MIN_BACKTEST_TRADES
-        && res.total_return_pct > 0.0
+    res.total_return_pct > 0.0
         && res.max_drawdown.is_finite()
         && res.max_drawdown < MAX_PROMOTION_DRAWDOWN_PCT
 }
@@ -320,21 +319,9 @@ pub struct QualificationResult {
 /// 1. Positive Net Return (> 0.0%)
 /// 2. Maximum drawdown < 15.0%
 ///
-/// Results with fewer than four completed trades are rejected as insufficient
-/// evidence; the optimizer must not promote a three-trade outlier.
+/// Trade count is descriptive only for the rolling crypto window. It must not
+/// delete or hide a profitable causal replay.
 pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> QualificationResult {
-    if res.entry_campaign_count() < crate::model::MIN_BACKTEST_TRADES {
-        return QualificationResult {
-            symbol: res.symbol.clone(),
-            qualified: false,
-            reason: format!("Culled: only {} completed campaigns; minimum is {}", res.entry_campaign_count(), crate::model::MIN_BACKTEST_TRADES),
-            win_rate: res.win_rate,
-            total_trades: res.total_trades,
-            total_return_pct: res.total_return_pct,
-            profit_factor: res.profit_factor,
-            max_drawdown_pct: res.max_drawdown,
-        };
-    }
     if res.total_return_pct <= 0.0 {
         return QualificationResult {
             symbol: res.symbol.clone(),
@@ -390,13 +377,6 @@ pub fn evaluate_promotion_gate(
     baseline: &BacktestResult,
     completed_sessions: usize,
 ) -> PromotionGate {
-    if candidate.entry_campaign_count() < crate::model::MIN_BACKTEST_TRADES {
-        return PromotionGate {
-            allowed: false,
-            reason: format!("only {} completed campaigns; minimum is {}", candidate.entry_campaign_count(), crate::model::MIN_BACKTEST_TRADES),
-            beats_baseline: false,
-        };
-    }
     if candidate.total_return_pct <= 0.0 {
         return PromotionGate {
             allowed: false,

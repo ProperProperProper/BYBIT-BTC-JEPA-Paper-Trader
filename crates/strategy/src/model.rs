@@ -341,7 +341,9 @@ pub struct TradeStrategySnapshot {
 
 /// Minimum completed trade sample required before a backtest can be promoted
 /// or persisted as a profitable seed.
-pub const MIN_BACKTEST_TRADES: usize = 4;
+/// Retained for API compatibility only. Rolling crypto backtests never gate,
+/// erase, or hide a result based on campaign count.
+pub const MIN_BACKTEST_TRADES: usize = 0;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BacktestResult {

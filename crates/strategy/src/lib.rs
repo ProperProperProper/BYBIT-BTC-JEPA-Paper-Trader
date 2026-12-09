@@ -257,22 +257,23 @@ mod tests {
         let mut candidate = base.clone();
         candidate.total_return_pct = 3.2;
 
-        // Session count is informational; the four-trade floor is satisfied.
+        // Session and trade counts are informational for the rolling crypto run.
         let gate = evaluate_promotion_gate(&candidate, &base, 1);
         assert!(gate.allowed);
 
-        // Fewer than four trades cannot be promoted.
+        // A profitable result is not deleted merely because this short window
+        // currently contains no completed fill rows.
         let mut low_trades = candidate.clone();
         low_trades.total_trades = 0;
         let gate_low_trades = evaluate_promotion_gate(&low_trades, &base, 5);
-        assert!(!gate_low_trades.allowed);
+        assert!(gate_low_trades.allowed);
 
-        // A one-trade result is also rejected as weak evidence.
+        // A one-trade result remains eligible when return/drawdown qualify.
         let mut one_trade = candidate.clone();
         one_trade.total_trades = 1;
         let gate_one = evaluate_promotion_gate(&one_trade, &base, 1);
-        assert!(!gate_one.allowed);
-        assert!(!gate_one.beats_baseline);
+        assert!(gate_one.allowed);
+        assert!(gate_one.beats_baseline);
     }
 
     #[test]

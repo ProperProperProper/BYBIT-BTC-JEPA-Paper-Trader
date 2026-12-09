@@ -1185,7 +1185,7 @@ impl PaperTradingBot {
                                 &eval_long_ai_mask[..train_count],
                                 capital,
                                 long_candidates,
-                                crate::model::MIN_BACKTEST_TRADES,
+                                0,
                             )
                         });
                         let short = scope.spawn(|| {
@@ -1197,7 +1197,7 @@ impl PaperTradingBot {
                                 &eval_short_ai_mask[..train_count],
                                 capital,
                                 short_candidates,
-                                crate::model::MIN_BACKTEST_TRADES,
+                                0,
                             )
                         });
                         (long.join().ok().flatten(), short.join().ok().flatten())
@@ -1425,12 +1425,9 @@ impl PaperTradingBot {
                 Some(score_start_ts),
                 None,
             );
-            // Only a genuinely replayed, campaign-qualified unified pair can
-            // become active. Never activate a long side merely because it had
-            // a positive standalone result.
+            // Only a genuinely replayed, directionally complete unified pair
+            // can become active. Never activate a long side by itself.
             let pair_valid = is_promotion_eligible(&combined)
-                && long_result.entry_campaign_count() >= crate::model::MIN_BACKTEST_TRADES
-                && short_result.entry_campaign_count() >= crate::model::MIN_BACKTEST_TRADES
                 && long_result.params.direction == crate::model::TradeDirection::Long
                 && short_result.params.direction == crate::model::TradeDirection::Short;
             if pair_valid {
@@ -1447,13 +1444,20 @@ impl PaperTradingBot {
                     "unified_long_short_winner",
                 );
             } else {
-                // Do not return or display a positive combined result when a
-                // directional side failed its own replay gate.
-                best_result.total_trades = 0;
-                best_result.total_return_pct = 0.0;
-                best_result.ending_equity = capital;
-                best_result.max_drawdown = f64::INFINITY;
-                best_result.trades.clear();
+                // Keep the actual causal replay visible for audit/charting.
+                // It is deliberately stored under an audit-only source and
+                // cannot activate paper/live parameters.
+                let _ = crate::storage::save_unified_strategy_audit(
+                    &self.config_root,
+                    symbol,
+                    pair_interval,
+                    &long_params,
+                    &short_params,
+                    &combined,
+                    &long_result,
+                    &short_result,
+                );
+                best_result = combined.clone();
             }
             // Only a persisted, complete pair can become the next active
             // paper strategy.  Never activate the interval-only research
@@ -2350,6 +2354,11 @@ impl PaperTradingBot {
                 );
                 position_params.take_profit_pct = managed_target;
                 position_params.grid_intervals = managed_intervals;
+                position_params.stop_loss_pct = crate::grid::market_adaptive_stop(
+                    position_params.direction,
+                    &rolling_signal_bars,
+                    position_params.stop_loss_pct,
+                );
                 if let Some(snapshot) = pos.strategy_snapshot.as_mut() {
                     snapshot.params = position_params.clone();
                     let target = if matches!(position_params.direction, crate::model::TradeDirection::Short) {
@@ -2676,6 +2685,11 @@ impl PaperTradingBot {
                             position_params.grid_intervals,
                         );
                         position_params.take_profit_pct = target_pct;
+                        position_params.stop_loss_pct = crate::grid::market_adaptive_stop(
+                            position_params.direction,
+                            &rolling_signal_bars,
+                            position_params.stop_loss_pct,
+                        );
                         let target_price = if short {
                             entry_price * (1.0 - position_params.take_profit_pct)
                         } else {

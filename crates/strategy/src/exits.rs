@@ -306,18 +306,27 @@ impl RiskTracker {
     /// keeps old persisted strategies safe while allowing the optimizer to
     /// tighten the threshold further when evidence supports it.
     pub fn adaptive_trailing_activation_pct(&self) -> f64 {
-        self.params.trailing_activation_pct.min(self.params.take_profit_pct.max(0.016) * 0.25).max(0.004)
+        // Adaptive targets can be much smaller than the legacy 3% default.
+        // Arm the rebound ratchet at half of the current target so a move that
+        // nearly reaches TP cannot give back its available profit unchecked.
+        self.params
+            .trailing_activation_pct
+            .min(self.params.take_profit_pct.max(0.002) * 0.50)
+            .max(0.001)
     }
 
     /// A tighter trail is used after the adaptive activation point. The raw
     /// configured trail remains an upper bound, never a reason to leave a
     /// profitable BTC move unprotected.
     pub fn adaptive_trailing_stop_pct(&self) -> f64 {
-        self.params.trailing_stop_pct.min(self.adaptive_trailing_activation_pct() * 0.5).max(0.002)
+        self.params
+            .trailing_stop_pct
+            .min(self.adaptive_trailing_activation_pct() * 0.5)
+            .max(0.0008)
     }
 
     pub fn profit_lock_armed(&self) -> bool {
-        let activation = 0.004_f64.min(self.adaptive_trailing_activation_pct());
+        let activation = (self.params.take_profit_pct * 0.50).clamp(0.001, 0.004).min(self.adaptive_trailing_activation_pct());
         if matches!(self.params.direction, crate::model::TradeDirection::Short) {
             self.peak_price <= self.entry_price * (1.0 - activation)
         } else {
@@ -397,7 +406,9 @@ mod tests {
         assert_eq!(tracker.evaluate_intrabar_exit(96.0), None);
         assert!(tracker.is_trailing_armed());
         assert_eq!(tracker.peak_price, 96.0);
-        assert!((tracker.trailing_stop_price().unwrap() - 96.6).abs() < 1e-9);
+        // The ratchet is now derived from half of the active 5% TP (2.5%
+        // activation, 1.25% trail), not a fixed legacy distance.
+        assert!((tracker.trailing_stop_price().unwrap() - 97.2).abs() < 1e-9);
         assert_eq!(tracker.evaluate_intrabar_exit(98.0), Some("TRAILING_STOP"));
     }
 

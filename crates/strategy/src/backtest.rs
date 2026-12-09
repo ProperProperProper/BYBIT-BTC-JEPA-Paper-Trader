@@ -12,6 +12,7 @@ fn dynamic_entry_params(params: &crate::model::StrategyParams, completed: &[Bar]
     let (target, intervals) = crate::grid::market_adaptive_target(params.direction, completed, adjusted.take_profit_pct, adjusted.grid_intervals);
     adjusted.take_profit_pct = target;
     adjusted.grid_intervals = intervals;
+    adjusted.stop_loss_pct = crate::grid::market_adaptive_stop(params.direction, completed, adjusted.stop_loss_pct);
     adjusted
 }
 

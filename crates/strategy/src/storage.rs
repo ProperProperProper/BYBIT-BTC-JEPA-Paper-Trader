@@ -204,13 +204,11 @@ pub fn save_unified_strategy_pair(
     rank: usize,
     source: &str,
 ) -> Result<()> {
-    // Long and short are optimized independently and paired directly, but
-    // neither side may be promoted from fewer than four completed trades.
+    // Long and short are optimized independently and paired directly. A
+    // rolling crypto window is never discarded solely because it has few trades.
     let _ = combined;
     if long_result.params.direction != crate::model::TradeDirection::Long
         || short_result.params.direction != crate::model::TradeDirection::Short
-        || long_result.entry_campaign_count() < crate::model::MIN_BACKTEST_TRADES
-        || short_result.entry_campaign_count() < crate::model::MIN_BACKTEST_TRADES
     {
         return Ok(());
     }
@@ -243,6 +241,50 @@ pub fn save_unified_strategy_pair(
             interval as i64,
             rank as i64,
             source,
+            serde_json::to_string(long_params)?,
+            serde_json::to_string(combined)?,
+            created_at,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Persist the latest independently replayed long/short results for charting
+/// and audit even when the pair is not promotion-qualified.  These rows are
+/// never read by paper/live parameter loaders.
+#[allow(clippy::too_many_arguments)]
+pub fn save_unified_strategy_audit(
+    root: &Path,
+    symbol: &str,
+    interval: usize,
+    long_params: &StrategyParams,
+    short_params: &StrategyParams,
+    combined: &BacktestResult,
+    long_result: &BacktestResult,
+    short_result: &BacktestResult,
+) -> Result<()> {
+    let conn = open_param_db(root)?;
+    let created_at = chrono::Utc::now().timestamp();
+    for (params, result) in [(long_params, long_result), (short_params, short_result)] {
+        conn.execute(
+            "INSERT INTO winning_strategies(symbol,interval,direction,rank,source,params_json,result_json,created_at)
+             VALUES (?1,?2,?3,0,'unified_long_short_audit',?4,?5,?6)",
+            params![
+                symbol,
+                interval as i64,
+                format!("{:?}", params.direction),
+                serde_json::to_string(params)?,
+                serde_json::to_string(result)?,
+                created_at,
+            ],
+        )?;
+    }
+    conn.execute(
+        "INSERT INTO winning_strategies(symbol,interval,direction,rank,source,params_json,result_json,created_at)
+         VALUES (?1,?2,'Combined',0,'unified_long_short_audit',?3,?4,?5)",
+        params![
+            symbol,
+            interval as i64,
             serde_json::to_string(long_params)?,
             serde_json::to_string(combined)?,
             created_at,
@@ -379,10 +421,6 @@ pub fn load_latest_unified_promoted(
                 interval = None;
                 break;
             };
-            if direction != "Combined" && result.entry_campaign_count() < crate::model::MIN_BACKTEST_TRADES {
-                interval = None;
-                break;
-            }
             let Ok(params) = serde_json::from_str::<StrategyParams>(&params_json) else {
                 interval = None;
                 break;
@@ -423,7 +461,7 @@ pub fn load_latest_unified_directional_results(root: &Path, symbol: &str) -> Opt
     let mut stmt = conn
         .prepare(
             "SELECT created_at,direction,result_json FROM winning_strategies
-             WHERE symbol=?1 AND source='unified_long_short_winner' AND direction IN ('Long','Short') AND created_at>=?2
+             WHERE symbol=?1 AND source IN ('unified_long_short_winner','unified_long_short_audit') AND direction IN ('Long','Short') AND created_at>=?2
              ORDER BY created_at DESC,id DESC",
         )
         .ok()?;
@@ -444,9 +482,6 @@ pub fn load_latest_unified_directional_results(root: &Path, symbol: &str) -> Opt
             break;
         }
         let result = serde_json::from_str::<BacktestResult>(&raw).ok()?;
-        if result.entry_campaign_count() < crate::model::MIN_BACKTEST_TRADES {
-            return None;
-        }
         match direction.as_str() {
             "Long" => long = Some(result),
             "Short" => short = Some(result),
@@ -520,8 +555,7 @@ pub fn save_profitable_params(
     params_value: &StrategyParams,
     res: &BacktestResult,
 ) -> Result<()> {
-    if res.entry_campaign_count() < crate::model::MIN_BACKTEST_TRADES
-        || !res.total_return_pct.is_finite()
+    if !res.total_return_pct.is_finite()
         || res.total_return_pct <= 0.0
     {
         return Ok(());
