@@ -280,7 +280,7 @@ impl Spec {
         find(&self.code)
     }
 
-    /// The code and parameters as typed: `SMA 50`, `BB 20 2`.
+    /// The code and parameters as typed: `BB 20 2`.
     pub fn label(&self) -> String {
         let mut s = self.code.clone();
         for p in &self.params {
@@ -442,7 +442,6 @@ fn catalog() -> Vec<Def> {
     let lvl = Category::Levels;
     vec![
         // Moving averages.
-        overlay("SMA", "Simple Moving Average", ma, |i, p| one("SMA", sma(i.c(), n(p, 0)))).n("Length", 20.0).multi(),
         overlay("EMA", "Exponential Moving Average", ma, |i, p| one("EMA", ema(i.c(), n(p, 0))))
             .n("Length", 20.0)
             .multi(),
@@ -1161,23 +1160,6 @@ fn catalog() -> Vec<Def> {
         overlay("PIVOTWOODIE", "Pivot Points (Woodie)", lvl, |i, _| pivot_levels(i, PivotKind::Woodie))
             .alias(&["WOODIE"]),
         overlay("PIVOTDM", "Pivot Points (DeMark)", lvl, |i, _| pivot_levels(i, PivotKind::Demark)).alias(&["DEMARK"]),
-        overlay("PGRID", "Price Grid (Candle-Open Cross)", lvl, |i, p| {
-            levels::price_grid(&i.d, n(p, 0))
-                .into_iter()
-                .enumerate()
-                .map(|(idx, (name, v))| {
-                    let tone = match idx {
-                        0 => Tone::Down,
-                        1 => Tone::Signal,
-                        2 => Tone::Main,
-                        _ => Tone::Up,
-                    };
-                    out(name, v, Plot::Line, tone)
-                })
-                .collect()
-        })
-        .alias(&["GRIDXC", "PRICEGRID", "ANTGRID"])
-        .n("Lookback", 45.0),
     ]
 }
 
@@ -1336,10 +1318,6 @@ mod tests {
     fn parse_fills_and_clamps_parameters() {
         assert_eq!(Spec::parse("rsi", &[]), Some(Spec { code: "RSI".into(), params: vec![14.0] }));
         assert_eq!(Spec::parse("Bollinger", &["10"]).unwrap().params, vec![10.0, 2.0]);
-        assert_eq!(Spec::parse("SMA", &["0"]).unwrap().params, vec![1.0]);
-        assert_eq!(Spec::parse("SMA", &["20.4"]).unwrap().params, vec![20.0]);
-        assert_eq!(Spec::parse("SMA", &["20", "30"]), None);
-        assert_eq!(Spec::parse("SMA", &["abc"]), None);
         assert_eq!(Spec::parse("NOPE", &[]), None);
         assert_eq!(Spec::parse("BB", &["20", "2.5"]).unwrap().label(), "BB 20 2.5");
         assert_eq!(Spec::parse("VWAP", &[]).unwrap().label(), "VWAP");
@@ -1348,13 +1326,13 @@ mod tests {
 
     #[test]
     fn same_kind_keeps_multiple_moving_averages() {
-        let sma = |n: f64| Spec::new("SMA", &[n]).unwrap();
+        let ema = |n: f64| Spec::new("EMA", &[n]).unwrap();
         let rsi = |n: f64| Spec::new("RSI", &[n]).unwrap();
-        assert!(!sma(20.0).same_kind(&sma(50.0)));
-        assert!(sma(20.0).same_kind(&sma(20.0)));
+        assert!(!ema(20.0).same_kind(&ema(50.0)));
+        assert!(ema(20.0).same_kind(&ema(20.0)));
         assert!(rsi(14.0).same_kind(&rsi(21.0)));
-        assert!(!rsi(14.0).same_kind(&sma(14.0)));
-        assert!(rsi(14.0).is_pane() && !sma(20.0).is_pane());
+        assert!(!rsi(14.0).same_kind(&ema(14.0)));
+        assert!(rsi(14.0).is_pane() && !ema(20.0).is_pane());
     }
 
     #[test]

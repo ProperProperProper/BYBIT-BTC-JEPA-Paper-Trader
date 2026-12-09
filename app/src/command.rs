@@ -569,7 +569,6 @@ mod tests {
             Some(Command::Function(Function::Indicator(IndicatorSpec::new(code, params).unwrap())))
         };
         assert_eq!(parse("rsi"), ind("RSI", &[14.0]));
-        assert_eq!(parse("SMA 50"), ind("SMA", &[50.0]));
         assert_eq!(parse("bb 20 2.5"), ind("BB", &[20.0, 2.5]));
         assert_eq!(parse("MACD"), ind("MACD", &[12.0, 26.0, 9.0]));
         assert_eq!(parse("ichimoku"), ind("ICHIMOKU", &[]));
@@ -740,7 +739,6 @@ mod tests {
     fn indicator_identity() {
         let spec = |code: &str, params: &[f64]| IndicatorSpec::new(code, params).unwrap();
         assert!(spec("RSI", &[14.0]).same_kind(&spec("RSI", &[21.0])));
-        assert!(!spec("SMA", &[20.0]).same_kind(&spec("SMA", &[50.0])));
         assert!(spec("MACD", &[]).is_pane());
     }
 

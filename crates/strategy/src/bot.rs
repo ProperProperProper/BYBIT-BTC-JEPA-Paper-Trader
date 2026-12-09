@@ -3,17 +3,16 @@ use crate::exits::{
     AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
     long_trigger_fill_price, rounded_partial_qty,
 };
-use crate::grid::{evaluate_signals, get_market_session_phase, utc_to_us_eastern};
 use crate::model::{
-    BacktestResult, DEFAULT_TESTING_BALANCE, GridLevels, MarketSessionPhase, PaperOrder, PaperOrderEvent,
-    PaperPosition, PendingPaperEntry, SignalAlert, SignalAlertType, StrategyParams, SymbolPaperConfig, Trade,
-    TradeStrategySnapshot,
+    BacktestResult, DEFAULT_TESTING_BALANCE, MarketSessionPhase, PaperOrder, PaperOrderEvent, PaperPosition,
+    PendingPaperEntry, SignalAlert, SignalAlertType, StrategyParams, SymbolPaperConfig, Trade, TradeStrategySnapshot,
 };
 use crate::optimizer::{
     STRATEGY_INTERVALS, aggregate_bars, format_interval_label, generate_technical_informed_candidates,
     is_active_promotion_eligible, is_promotion_eligible, merge_bar_series, normalize_strategy_interval,
     resolve_interval_bars, strategy_timeframe,
 };
+use crate::signals::{evaluate_signals, get_market_session_phase, utc_to_us_eastern};
 use crate::storage::{
     load_latest_unified_promoted, load_symbol_strategy, load_trading_system, save_symbol_strategy, save_trading_system,
 };
@@ -492,14 +491,6 @@ impl PaperTradingBot {
                             params,
                             target_cap_pct: self.active_params.take_profit_pct,
                             stop_cap_pct: self.active_params.stop_loss_pct,
-                            entry_grid: GridLevels {
-                                bottom: entry_price,
-                                lower_mid: entry_price,
-                                upper_mid: entry_price,
-                                top: entry_price,
-                                levels: vec![entry_price],
-                            },
-                            exit_grid: None,
                         }),
                         exit_stage: 0,
                         last_exit_bar_time: None,
@@ -2709,17 +2700,14 @@ impl PaperTradingBot {
                         // completed 4m candles. It never drifts afterwards.
                         let mut position_params = entry_params.clone();
                         let Some((stop_pct, target_pct)) =
-                            crate::grid::atr_exit_distances(entry_price, &rolling_signal_bars)
+                            crate::signals::atr_exit_distances(entry_price, &rolling_signal_bars)
                         else {
                             continue;
                         };
                         position_params.stop_loss_pct = stop_pct;
-                        position_params.take_profit_pct = target_pct.max(crate::grid::minimum_profitable_tp_pct());
+                        position_params.take_profit_pct = target_pct.max(crate::signals::minimum_profitable_tp_pct());
                         position_params.trailing_activation_pct = position_params.take_profit_pct;
                         position_params.trailing_stop_pct = stop_pct;
-                        let grid_intervals = 2;
-                        let target_price = entry_price * (1.0 + position_params.take_profit_pct);
-                        let entry_to_target_grid = crate::grid::target_grid(entry_price, target_price, grid_intervals);
                         let notional = qty * entry_price;
                         let fee = tr_data::calculate_bybit_execution_fee(notional, false);
                         if sym == tr_data::BYBIT_SYMBOL {
@@ -2767,12 +2755,6 @@ impl PaperTradingBot {
                                     params: position_params.clone(),
                                     target_cap_pct: entry_params.take_profit_pct,
                                     stop_cap_pct: entry_params.stop_loss_pct,
-                                    // Grids are exit/risk structures, not
-                                    // signal-entry ranges. Keep paper's
-                                    // snapshot identical to the backtest
-                                    // position snapshot.
-                                    entry_grid: entry_to_target_grid.clone(),
-                                    exit_grid: Some(entry_to_target_grid),
                                 }),
                                 exit_stage: 0,
                                 last_exit_bar_time: None,

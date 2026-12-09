@@ -157,7 +157,7 @@ pub fn score(item: &Item, query: &str) -> Option<i32> {
         .max()?;
         total += best;
     }
-    // A whole-query hit on the title (multi-word commands like `SMA 50`).
+    // A whole-query hit on the title.
     if query.split_whitespace().nth(1).is_some()
         && let Some(s) = fuzzy(query.trim(), &item.title)
     {
@@ -320,7 +320,6 @@ mod tests {
             cmd("POS", "Brokerage positions"),
             cmd("ORD", "Brokerage orders"),
             cmd("OMON", "Option chain").keywords("options chain"),
-            cmd("SMA 50", "Toggle SMA 50"),
             Item::new(Kind::Theme, "Nord", "Dark theme", Target::Run("THEME Nord".into())),
             Item::new(
                 Kind::Settings,
@@ -362,7 +361,6 @@ mod tests {
         assert_eq!(titles(&rank(&items, &[], "options"))[0], "OMON", "keywords match");
         assert_eq!(titles(&rank(&items, &[], "apple"))[0], "AAPL US Equity");
         assert_eq!(titles(&rank(&items, &[], "brokerage set"))[0], "Settings › Brokerage", "all words must match");
-        assert_eq!(titles(&rank(&items, &[], "sma 50"))[0], "SMA 50");
         assert!(rank(&items, &[], "qqqzzz").is_empty());
     }
 

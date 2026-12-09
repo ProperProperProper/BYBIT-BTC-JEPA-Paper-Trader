@@ -8,10 +8,10 @@ pub mod backtest;
 pub mod bot;
 pub mod exits;
 pub mod governor;
-pub mod grid;
 pub mod model;
 pub mod optimizer;
 pub mod runner;
+pub mod signals;
 pub mod storage;
 
 pub use backtest::{
@@ -29,14 +29,10 @@ pub use governor::{
     CpuTopology, GovernorState, ThermalStatus, apply_cooling_qos, check_thermal_status, detect_cpu_topology,
     get_governor_state, pace_for_cooling,
 };
-pub use grid::{
-    calculate_grid_levels, evaluate_signals, get_market_session_phase, market_adaptive_target, strategy_signal_latest,
-    target_grid, utc_to_us_eastern,
-};
 pub use model::{
-    BacktestResult, DEFAULT_TESTING_BALANCE, GridLevels, MIN_BACKTEST_TRADES, MarketSessionPhase, PaperPosition,
-    PromotionGate, SignalAlert, SignalAlertType, StrategyMarker, StrategyParams, StrategySignal, SymbolPaperConfig,
-    Trade, TradeDirection, TradingSystemConfig, symbol_promoted_stats,
+    BacktestResult, DEFAULT_TESTING_BALANCE, MIN_BACKTEST_TRADES, MarketSessionPhase, PaperPosition, PromotionGate,
+    SignalAlert, SignalAlertType, StrategyMarker, StrategyParams, StrategySignal, SymbolPaperConfig, Trade,
+    TradeDirection, TradingSystemConfig, symbol_promoted_stats,
 };
 pub use optimizer::optimizer_progress;
 pub use optimizer::{
@@ -48,6 +44,9 @@ pub use optimizer::{
     strategy_timeframe,
 };
 pub use runner::{BotCommand, BotSnapshot, PaperTradingRunner};
+pub use signals::{
+    evaluate_signals, get_market_session_phase, market_adaptive_target, strategy_signal_latest, utc_to_us_eastern,
+};
 pub use storage::{
     LiveExecutionFill, LivePositionRisk, load_latest_unified_directional_results, load_latest_unified_promoted,
     load_live_execution_fills, load_live_position_risk, load_profitable_params, load_promoted_params,
@@ -90,24 +89,11 @@ mod tests {
     }
 
     #[test]
-    fn test_grid_calculation() {
-        let highs = vec![100.0, 105.0, 110.0, 108.0, 112.0];
-        let lows = vec![95.0, 96.0, 98.0, 97.0, 99.0];
-        let grid = calculate_grid_levels(5, 4, &highs, &lows).expect("grid calculated");
-        assert_eq!(grid.bottom, 95.0);
-        assert_eq!(grid.top, 112.0);
-        assert_eq!(grid.lower_mid, 95.0 + 17.0 * 0.25);
-        assert_eq!(grid.upper_mid, 95.0 + 17.0 * 0.50);
-        assert_eq!(grid.levels.len(), 4);
-    }
-
-    #[test]
     fn test_signals_generation() {
         let bars = make_test_bars(60);
         let params = StrategyParams::default();
         let signals = evaluate_signals(&bars, &params);
         assert!(!signals.is_empty());
-        assert!(signals[0].grid.top > signals[0].grid.bottom);
     }
 
     #[test]

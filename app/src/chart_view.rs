@@ -93,8 +93,8 @@ pub struct PositionRiskOverlay {
     pub entry: f64,
     pub stop: f64,
     pub target: f64,
-    pub grid_bottom: f64,
-    pub grid_top: f64,
+    pub stop_loss: f64,
+    pub take_profit: f64,
     pub exit_ts: Option<i64>,
 }
 
@@ -1085,8 +1085,8 @@ impl ChartState {
             let entry_y = y(risk.entry);
             let stop_y = y(risk.stop);
             let target_y = y(risk.target);
-            let grid_lo_y = y(risk.grid_bottom);
-            let grid_hi_y = y(risk.grid_top);
+            let grid_lo_y = y(risk.stop_loss);
+            let grid_hi_y = y(risk.take_profit);
             let entry_col = theme::amber();
             let stop_col = theme::down();
             let target_col = theme::up();
@@ -1884,8 +1884,8 @@ impl ChartState {
                     entry: risk.entry_price,
                     stop: risk.stop_loss,
                     target: risk.take_profit,
-                    grid_bottom: risk.stop_loss,
-                    grid_top: risk.take_profit,
+                    stop_loss: risk.stop_loss,
+                    take_profit: risk.take_profit,
                     exit_ts: None,
                 });
             }
@@ -2065,20 +2065,15 @@ impl ChartState {
             if entry_ts <= 0 || exit_ts <= entry_ts || trade.entry_price <= 0.0 {
                 continue;
             }
-            let exit_grid = snapshot.exit_grid.as_ref().unwrap_or(&snapshot.entry_grid);
-            let target = if exit_grid.top > trade.entry_price {
-                exit_grid.top
-            } else {
-                trade.entry_price * (1.0 + snapshot.params.take_profit_pct)
-            };
             let stop = trade.entry_price * (1.0 - snapshot.params.stop_loss_pct);
+            let target = trade.entry_price * (1.0 + snapshot.params.take_profit_pct);
             let risk = PositionRiskOverlay {
                 entry_ts,
                 entry: trade.entry_price,
                 stop,
                 target,
-                grid_bottom: exit_grid.bottom,
-                grid_top: exit_grid.top,
+                stop_loss: stop,
+                take_profit: target,
                 exit_ts: Some(exit_ts),
             };
             if let Some(existing) = self.closed_position_risks.iter_mut().find(|old| old.entry_ts == entry_ts) {
@@ -2101,11 +2096,6 @@ impl ChartState {
                 let Some(snapshot) = position.strategy_snapshot.as_ref() else { continue };
                 let entry = position.entry_price;
                 let stop = entry * (1.0 - snapshot.params.stop_loss_pct);
-                // The paper engine ratchets the adaptive target and exit grid
-                // on each completed 4-minute candle. Prefer that persisted
-                // exit grid over the original entry grid so the chart follows
-                // the actual active TP rather than a stale entry boundary.
-                let exit_grid = snapshot.exit_grid.as_ref().unwrap_or(&snapshot.entry_grid);
                 let target = entry * (1.0 + snapshot.params.take_profit_pct);
                 self.position_risk = Some(PositionRiskOverlay {
                     entry_ts: chrono::DateTime::parse_from_rfc3339(&position.entry_time)
@@ -2114,8 +2104,8 @@ impl ChartState {
                     entry,
                     stop,
                     target,
-                    grid_bottom: exit_grid.bottom,
-                    grid_top: exit_grid.top,
+                    stop_loss: stop,
+                    take_profit: target,
                     exit_ts: None,
                 });
             }

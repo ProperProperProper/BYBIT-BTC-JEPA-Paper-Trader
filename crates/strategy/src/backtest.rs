@@ -2,8 +2,8 @@ use crate::exits::{
     AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
     rounded_partial_qty,
 };
-use crate::grid::evaluate_signals;
 use crate::model::{BacktestResult, StrategyMarker, StrategyParams, Trade};
+use crate::signals::evaluate_signals;
 use chrono::DateTime;
 use serde::Deserialize;
 use tr_core::Bar;
@@ -78,14 +78,14 @@ fn dynamic_entry_params(
     stop_cap_pct: Option<f64>,
 ) -> crate::model::StrategyParams {
     let mut adjusted = params.clone();
-    if let Some((stop, target)) = crate::grid::atr_exit_distances(entry_price, completed) {
+    if let Some((stop, target)) = crate::signals::atr_exit_distances(entry_price, completed) {
         adjusted.stop_loss_pct = stop;
-        adjusted.take_profit_pct = target.max(crate::grid::minimum_profitable_tp_pct());
+        adjusted.take_profit_pct = target.max(crate::signals::minimum_profitable_tp_pct());
         adjusted.trailing_activation_pct = adjusted.take_profit_pct;
         adjusted.trailing_stop_pct = stop;
     } else {
         adjusted.take_profit_pct =
-            target_cap_pct.unwrap_or(adjusted.take_profit_pct).max(crate::grid::minimum_profitable_tp_pct());
+            target_cap_pct.unwrap_or(adjusted.take_profit_pct).max(crate::signals::minimum_profitable_tp_pct());
         adjusted.stop_loss_pct = stop_cap_pct.unwrap_or(adjusted.stop_loss_pct);
     }
     adjusted
@@ -199,8 +199,6 @@ pub fn run_backtest_range(
     let mut exit_stage = 0_u8;
     let mut last_exit_bar_time = None;
     let mut entry_time = String::new();
-    let mut entry_grid = None;
-    let mut exit_grid = None;
     let mut risk_tracker: Option<RiskTracker> = None;
     let mut paper_orders = PaperOrderEngine::default();
     let mut trades = Vec::new();
@@ -267,8 +265,6 @@ pub fn run_backtest_range(
             {
                 paper_orders.amend_trailing(candle.close, tracker.entry_atr, candle.ts);
             }
-            exit_grid =
-                Some(crate::grid::target_grid(entry_price, entry_price * (1.0 + position_params.take_profit_pct), 2));
             let mut risk_reason = None;
             let mut hard_exit_price = None;
 
@@ -359,16 +355,12 @@ pub fn run_backtest_range(
                     net_pnl: net,
                     return_pct: ret_pct,
                     reason: reason.to_string(),
-                    strategy_snapshot: entry_grid.clone().map(|grid| crate::model::TradeStrategySnapshot {
+                    strategy_snapshot: Some(crate::model::TradeStrategySnapshot {
                         symbol: symbol.to_string(),
                         interval,
                         params: position_params.clone(),
                         target_cap_pct,
                         stop_cap_pct,
-                        entry_grid: grid,
-                        // The raw signal grid is not the TP grid. Preserve the
-                        // causal target grid frozen when the position opened.
-                        exit_grid: exit_grid.clone(),
                     }),
                 });
 
@@ -383,8 +375,6 @@ pub fn run_backtest_range(
                     position_params = params.clone();
                     exit_stage = 0;
                     last_exit_bar_time = None;
-                    entry_grid = None;
-                    exit_grid = None;
                     risk_tracker = None;
                 }
                 exit_occurred = true;
@@ -424,9 +414,6 @@ pub fn run_backtest_range(
                 exit_stage = 0;
                 last_exit_bar_time = None;
                 entry_time = candle.ts.to_string();
-                let target = fill_p * (1.0 + effective_params.take_profit_pct);
-                entry_grid = Some(crate::grid::target_grid(fill_p, target, 2));
-                exit_grid = entry_grid.clone();
                 risk_tracker = Some(RiskTracker::new(symbol.to_string(), fill_p, qty, effective_params));
                 paper_orders.place_long(symbol, fill_p, qty, fill_p * position_params.stop_loss_pct / 1.5, candle.ts);
             }
@@ -491,17 +478,12 @@ pub fn run_backtest_range(
             net_pnl: net,
             return_pct: ret_pct,
             reason: "END_OF_DATA".to_string(),
-            strategy_snapshot: entry_grid.map(|grid| {
-                let fallback_grid = grid.clone();
-                crate::model::TradeStrategySnapshot {
-                    symbol: symbol.to_string(),
-                    interval,
-                    params: position_params.clone(),
-                    target_cap_pct,
-                    stop_cap_pct,
-                    entry_grid: grid,
-                    exit_grid: exit_grid.clone().or(Some(fallback_grid)),
-                }
+            strategy_snapshot: Some(crate::model::TradeStrategySnapshot {
+                symbol: symbol.to_string(),
+                interval,
+                params: position_params.clone(),
+                target_cap_pct,
+                stop_cap_pct,
             }),
         });
     }
