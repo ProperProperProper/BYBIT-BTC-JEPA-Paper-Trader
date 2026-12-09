@@ -24,9 +24,10 @@ pub fn market_adaptive_target(direction: TradeDirection, bars: &[Bar], base_targ
 }
 
 /// Derives a causal hard-stop distance from the recent adverse 4-minute move.
-/// The stop is widened when the current completed-candle volatility demands it,
-/// but never below the configured strategy stop. Profit protection is handled
-/// separately by RiskTracker's ratcheting profit-lock/trailing stop.
+/// The stop is measured from current completed-candle volatility and capped by
+/// the configured strategy stop. This prevents an oversized optimized stop
+/// from keeping a losing position open through a regime change. Profit
+/// protection is handled separately by RiskTracker's ratcheting trail.
 pub fn market_adaptive_stop(direction: TradeDirection, bars: &[Bar], base_stop: f64) -> f64 {
     if bars.len() < 8 || base_stop <= 0.0 {
         return base_stop;
@@ -49,10 +50,10 @@ pub fn market_adaptive_stop(direction: TradeDirection, bars: &[Bar], base_stop: 
         return base_stop;
     }
     let average_adverse = adverse_moves.iter().sum::<f64>() / adverse_moves.len() as f64;
-    // One-and-a-half average adverse moves gives normal noise room while the
-    // configured stop remains the lower bound for compatibility with tuned
-    // strategies. This is underlying-price risk, before leverage.
-    base_stop.max((average_adverse * 1.5).clamp(0.004, 0.20))
+    // One-and-a-half average adverse moves gives normal noise room. The result
+    // is underlying-price risk, before leverage, and never exceeds the
+    // configured stop ceiling.
+    (average_adverse * 1.5).clamp(0.004, base_stop.max(0.004))
 }
 
 pub fn target_grid(entry: f64, target: f64, intervals: usize) -> GridLevels {
@@ -438,5 +439,15 @@ mod tests {
 
         let rising = sma_test_bars(&[100.0, 100.0, 100.0, 100.0, 90.0, 120.0]);
         assert!(sma_cross_up(&rising, short.fast_sma_period, short.slow_sma_period));
+    }
+
+    #[test]
+    fn adaptive_stop_uses_recent_adverse_move_and_respects_ceiling() {
+        let bars: Vec<Bar> = (0..12)
+            .map(|i| Bar { ts: i, open: 100.0, high: 101.0, low: 99.0, close: 100.0, volume: 1_000.0 })
+            .collect();
+        let stop = market_adaptive_stop(TradeDirection::Long, &bars, 0.05);
+        assert!((stop - 0.015).abs() < 1e-9);
+        assert!(market_adaptive_stop(TradeDirection::Long, &bars, 0.01) <= 0.01);
     }
 }
