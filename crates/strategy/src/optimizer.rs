@@ -201,8 +201,9 @@ pub fn run_interval_sweep_with_hourly(
                     if eval_bars.len() < 120 {
                         continue;
                     }
-                    let mask = crate::jepa::evaluate_jepa_causal_mask_for_direction(&eval_bars, false);
-                    let disabled = vec![false; eval_bars.len()];
+                    // JEPA can bias candidate generation, but it is not an
+                    // entry veto. Replay must use the core paper signal.
+                    let entry_mask = vec![true; eval_bars.len()];
                     let res = run_combined_backtest_range_with_intrabar(
                         symbol,
                         interval,
@@ -214,10 +215,10 @@ pub fn run_interval_sweep_with_hourly(
                         0.95,
                         tr_data::BACKTEST_SLIPPAGE_BPS,
                         0.0,
-                        &mask,
-                        &disabled,
-                        &vec![true; eval_bars.len()],
-                        &vec![true; eval_bars.len()],
+                        &entry_mask,
+                        &entry_mask,
+                        &entry_mask,
+                        &entry_mask,
                         None,
                         None,
                         Some(params.direction),
@@ -611,18 +612,16 @@ pub fn generate_ranked_proposals_with_history(
     let mut scored: Vec<(bool, f64, StrategyParams)> = pool
         .into_iter()
         .map(|cand| {
-            let jepa_mask = crate::jepa::evaluate_jepa_causal_mask_for_direction(
-                &eval_bars,
-                matches!(cand.direction, TradeDirection::Short),
-            );
-            let ai_mask = vec![true; eval_bars.len()];
+            // JEPA remains a research feature for candidate generation only;
+            // every candidate is replayed with the same ungated entry path as
+            // paper trading.
+            let entry_mask = vec![true; eval_bars.len()];
             let res = if !fold_bounds.is_empty() {
                 let mut running_cap = DEFAULT_TESTING_BALANCE;
                 let mut folds = Vec::with_capacity(fold_bounds.len());
                 for &(start_idx, end_idx_opt) in &fold_bounds {
                     let start_ts = eval_bars[start_idx].ts;
                     let end_ts = end_idx_opt.map(|ei| eval_bars[ei].ts);
-                    let disabled_mask = vec![false; eval_bars.len()];
                     let f = run_combined_backtest_range_with_intrabar(
                         symbol,
                         iv,
@@ -634,10 +633,10 @@ pub fn generate_ranked_proposals_with_history(
                         0.95,
                         tr_data::BACKTEST_SLIPPAGE_BPS,
                         0.0,
-                        if matches!(cand.direction, TradeDirection::Long) { &jepa_mask } else { &disabled_mask },
-                        if matches!(cand.direction, TradeDirection::Short) { &jepa_mask } else { &disabled_mask },
-                        &ai_mask,
-                        &ai_mask,
+                        &entry_mask,
+                        &entry_mask,
+                        &entry_mask,
+                        &entry_mask,
                         Some(start_ts),
                         end_ts,
                         Some(cand.direction),
@@ -647,7 +646,6 @@ pub fn generate_ranked_proposals_with_history(
                 }
                 stitch_walk_forward_results(symbol, iv, &cand, DEFAULT_TESTING_BALANCE, &folds)
             } else {
-                let disabled_mask = vec![false; eval_bars.len()];
                 run_combined_backtest_range_with_intrabar(
                     symbol,
                     iv,
@@ -659,10 +657,10 @@ pub fn generate_ranked_proposals_with_history(
                     0.95,
                     tr_data::BACKTEST_SLIPPAGE_BPS,
                     0.0,
-                    if matches!(cand.direction, TradeDirection::Long) { &jepa_mask } else { &disabled_mask },
-                    if matches!(cand.direction, TradeDirection::Short) { &jepa_mask } else { &disabled_mask },
-                    &ai_mask,
-                    &ai_mask,
+                    &entry_mask,
+                    &entry_mask,
+                    &entry_mask,
+                    &entry_mask,
                     None,
                     None,
                     Some(cand.direction),
