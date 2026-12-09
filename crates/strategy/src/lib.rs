@@ -23,7 +23,6 @@ pub use bot::{
 };
 pub use exits::{
     AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
-    rounded_partial_qty,
 };
 pub use governor::{
     CpuTopology, GovernorState, ThermalStatus, apply_cooling_qos, check_thermal_status, detect_cpu_topology,

@@ -1809,7 +1809,7 @@ impl ChartState {
                 let pnl = m.pnl_pct.expect("exit markers carry realized PnL");
                 let pnl_col = theme::cyan();
                 let exit_kind = if m.label.contains("PARTIAL") || m.label.contains("TAKE_PROFIT") {
-                    "LONG TP1"
+                    "LONG TP"
                 } else if m.label.contains("STOP_LOSS") {
                     "LONG STOP"
                 } else if m.label.contains("TRAILING_STOP") {

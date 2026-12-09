@@ -1,7 +1,4 @@
 use crate::model::{PaperOrder, PaperOrderEvent, PaperOrderKind, PaperOrderStatus, StrategyParams};
-const MIN_PARTIAL_NOTIONAL: f64 = 10.0;
-const MIN_QTY: f64 = 0.001;
-const QTY_STEP: f64 = 0.001;
 const TICK_SIZE: f64 = 0.10;
 
 /// Pure local exchange-order emulator. It is deliberately independent of
@@ -19,8 +16,9 @@ impl PaperOrderEngine {
         let id = |kind: &str| format!("PAPER-{kind}-{symbol}-{ts}");
         let stop_id = id("STOP");
         let tp_id = id("TP1");
-        let split = qty >= MIN_QTY * 2.0;
-        let tp_qty = if split { (qty * 0.5 / QTY_STEP).floor() * QTY_STEP } else { qty };
+        // Long execution is all-in/all-out: the TP closes the entire
+        // position. No runner or partial tranche is created.
+        let tp_qty = qty;
         self.orders = vec![
             PaperOrder {
                 order_id: stop_id.clone(),
@@ -53,7 +51,7 @@ impl PaperOrderEngine {
         self.event(&tp_id, "PLACED_TP1_LIMIT", tp_qty, tick(entry + 1.5 * atr), ts);
     }
 
-    pub fn fill_tp1(&mut self, qty: f64, price: f64, entry: f64, ts: i64) {
+    pub fn fill_tp1(&mut self, qty: f64, price: f64, _entry: f64, ts: i64) {
         let mut filled_id = None;
         for order in &mut self.orders {
             if matches!(order.kind, PaperOrderKind::Tp1Limit) && matches!(order.status, PaperOrderStatus::Open) {
@@ -66,19 +64,17 @@ impl PaperOrderEngine {
         if let Some(id) = filled_id {
             self.event(&id, "FILLED_TP1", qty, price, ts);
         }
-        let be = round_tick(entry * (1.0 + 2.0 * tr_data::TAKER_FEE_RATE + 0.0005));
-        let mut amend = None;
+        let mut cancelled_stop = None;
         for order in &mut self.orders {
             if matches!(order.kind, PaperOrderKind::StopMarket) && matches!(order.status, PaperOrderStatus::Open) {
-                order.trigger_or_limit_price = order.trigger_or_limit_price.max(be);
-                order.remaining_qty = (order.remaining_qty - qty).max(MIN_QTY);
-                order.status = PaperOrderStatus::Amended;
+                order.remaining_qty = 0.0;
+                order.status = PaperOrderStatus::Cancelled;
                 order.updated_at = ts;
-                amend = Some((order.order_id.clone(), order.remaining_qty, order.trigger_or_limit_price));
+                cancelled_stop = Some(order.order_id.clone());
             }
         }
-        if let Some((id, q, p)) = amend {
-            self.event(&id, "AMENDED_BREAKEVEN", q, p, ts);
+        if let Some(id) = cancelled_stop {
+            self.event(&id, "CANCELLED_STOP_MARKET", qty, price, ts);
         }
     }
 
@@ -168,7 +164,6 @@ fn round_tick(price: f64) -> f64 {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AdaptiveExitAction {
     Hold,
-    Partial { fraction: f64, reason: &'static str },
     Full { reason: &'static str },
 }
 
@@ -195,11 +190,6 @@ fn stable_reason(reason: Option<&str>) -> &'static str {
     }
 }
 
-fn partial_allowed(input: &AdaptiveExitInput<'_>) -> bool {
-    input.initial_qty * input.entry_price * 0.5 >= MIN_PARTIAL_NOTIONAL * 2.0
-        && rounded_partial_qty(input.initial_qty, 0.5) >= MIN_QTY
-}
-
 /// Shared paper/backtest/optimizer exit policy. It is intentionally pure: all
 /// inputs are from the entry snapshot, the current quote, a completed-candle
 /// grid, and the latest completed-candle TECHNICAL forecast.
@@ -216,29 +206,11 @@ pub fn adaptive_exit_decision(input: AdaptiveExitInput<'_>) -> AdaptiveExitActio
         return AdaptiveExitAction::Hold;
     }
     // Signal-driven exits are intentionally disabled. The canonical long bot
-    // exits only through the persistent STOP_MARKET/TP1 state machine.
+    // exits only through the persistent full-position STOP_MARKET/TP order.
     if risk_profit {
-        if input.exit_stage >= 1 {
-            return AdaptiveExitAction::Full { reason: stable_reason(input.risk_reason) };
-        }
-        if !partial_allowed(&input) {
-            return AdaptiveExitAction::Full { reason: stable_reason(input.risk_reason) };
-        }
-        return AdaptiveExitAction::Partial { fraction: 0.50, reason: stable_reason(input.risk_reason) };
+        return AdaptiveExitAction::Full { reason: stable_reason(input.risk_reason) };
     }
     AdaptiveExitAction::Hold
-}
-
-/// Rounds an adaptive tranche to the Bybit BTCUSDT quantity step. A tranche
-/// never consumes the final minimum lot; that remainder is reserved for the
-/// full-exit path.
-pub fn rounded_partial_qty(qty: f64, fraction: f64) -> f64 {
-    if qty < MIN_QTY * 2.0 {
-        return 0.0;
-    }
-    let max_partial = (qty - MIN_QTY).max(0.0);
-    let rounded = ((qty * fraction).min(max_partial) / QTY_STEP).floor() * QTY_STEP;
-    if rounded >= MIN_QTY { rounded.min(max_partial) } else { 0.0 }
 }
 
 /// Applies the same adverse market-impact model used by the long backtester to
@@ -358,7 +330,7 @@ impl RiskTracker {
 mod tests {
     use super::{
         AdaptiveExitAction, AdaptiveExitInput, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
-        long_trigger_fill_price, rounded_partial_qty,
+        long_trigger_fill_price,
     };
     use crate::model::StrategyParams;
 
@@ -371,13 +343,9 @@ mod tests {
             e.events.iter().map(|x| x.event.as_str()).collect::<Vec<_>>(),
             vec!["PLACED_STOP_MARKET", "PLACED_TP1_LIMIT"]
         );
-        e.fill_tp1(0.005, 103.0, 100.0, 2);
+        e.fill_tp1(0.010, 103.0, 100.0, 2);
         assert!(e.events.iter().any(|x| x.event == "FILLED_TP1"));
-        assert!(e.events.iter().any(|x| x.event == "AMENDED_BREAKEVEN"));
-        e.amend_trailing(105.0, 2.0, 3);
-        assert!(e.events.iter().any(|x| x.event == "AMENDED_TRAILING_STOP"));
-        e.fill_stop(0.005, 104.0, 4);
-        assert!(e.events.iter().any(|x| x.event == "FILLED_STOP_MARKET"));
+        assert!(e.events.iter().any(|x| x.event == "CANCELLED_STOP_MARKET"));
         e.reconcile_orphans(false, 5);
         let mut stop_first = super::PaperOrderEngine::default();
         stop_first.place_long("BTCUSDT", 100.0, 0.010, 2.0, 6);
@@ -403,9 +371,7 @@ mod tests {
         fn run() -> Vec<crate::model::PaperOrderEvent> {
             let mut e = super::PaperOrderEngine::default();
             e.place_long("BTCUSDT", 100.0, 0.010, 2.0, 1);
-            e.fill_tp1(0.005, 103.0, 100.0, 2);
-            e.amend_trailing(105.0, 2.0, 3);
-            e.fill_stop(0.005, 104.0, 4);
+            e.fill_tp1(0.010, 103.0, 100.0, 2);
             e.events
         }
         assert_eq!(run(), run());
@@ -416,13 +382,6 @@ mod tests {
         let long_params = StrategyParams { stop_loss_pct: 0.01, take_profit_pct: 0.01, ..Default::default() };
         let mut long = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, long_params.clone());
         assert_eq!(long.evaluate_intrabar_exit(99.0), Some("STOP_LOSS"));
-    }
-
-    #[test]
-    fn partial_exit_rounding_preserves_minimum_lot() {
-        assert_eq!(rounded_partial_qty(0.001, 0.5), 0.0);
-        assert_eq!(rounded_partial_qty(0.002, 0.5), 0.001);
-        assert!(rounded_partial_qty(1.0, 0.5) <= 0.999);
     }
 
     #[test]
@@ -459,7 +418,7 @@ mod tests {
     }
 
     #[test]
-    fn adaptive_profit_exit_scales_out_and_preserves_a_runner() {
+    fn adaptive_profit_exit_closes_the_full_long_position() {
         let action = adaptive_exit_decision(AdaptiveExitInput {
             entry_price: 100.0,
             current_price: 103.0,
@@ -472,12 +431,8 @@ mod tests {
             strategy_exit: false,
             reversal: false,
         });
-        let AdaptiveExitAction::Partial { fraction, reason } = action else { panic!("expected adaptive partial") };
-        assert!(fraction > 0.0 && fraction < 1.0);
+        let AdaptiveExitAction::Full { reason } = action else { panic!("expected full exit") };
         assert_eq!(reason, "TAKE_PROFIT");
-        let tranche = rounded_partial_qty(1.0, fraction);
-        assert!((0.2..1.0).contains(&tranche));
-        assert_eq!(rounded_partial_qty(0.001, fraction), 0.0);
     }
 
     #[test]

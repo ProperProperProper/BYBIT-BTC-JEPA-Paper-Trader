@@ -1,7 +1,7 @@
 use crate::backtest::{run_backtest_range, stitch_walk_forward_results};
 use crate::exits::{
     AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
-    long_trigger_fill_price, rounded_partial_qty,
+    long_trigger_fill_price,
 };
 use crate::model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, MarketSessionPhase, PaperOrder, PaperOrderEvent, PaperPosition,
@@ -773,6 +773,14 @@ impl PaperTradingBot {
         self.last_traded_bar_time = state.last_traded_bar_time;
         self.last_alerted_bar_time = state.last_alerted_bar_time;
         self.pending_entries = state.pending_entries.into_iter().collect();
+        // A queued entry is valid only when it contains an actual long signal
+        // and points exactly to the immediately following 4-minute bucket.
+        // Older builds could persist a false/stale signal here.
+        self.pending_entries.retain(|_, pending| {
+            pending.signal.long_signal
+                && pending.execution_bucket
+                    == pending.signal.bar_time + (normalize_strategy_interval(self.active_interval) as i64 * 60)
+        });
         // A restored open position owns the account. Never let a stale queued
         // entry survive alongside it and re-enter immediately after a later
         // exit tick.
@@ -2414,10 +2422,6 @@ impl PaperTradingBot {
                 });
                 let (exit_qty, reason, full_exit) = match action {
                     AdaptiveExitAction::Hold => (0.0, "", false),
-                    AdaptiveExitAction::Partial { fraction, reason } => {
-                        let qty = rounded_partial_qty(pos.qty, fraction);
-                        if qty > 0.0 { (qty, reason, false) } else { (pos.qty, "FULL_MINIMUM_LOT_EXIT", true) }
-                    }
                     AdaptiveExitAction::Full { reason } => (pos.qty, reason, true),
                 };
 

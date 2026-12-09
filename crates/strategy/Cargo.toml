@@ -18,6 +18,5 @@ chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
 anyhow = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "blocking"] }
-rand = "0.9"
 rusqlite.workspace = true
 libc = "0.2"
