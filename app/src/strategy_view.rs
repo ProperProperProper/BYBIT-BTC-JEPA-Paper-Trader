@@ -1,4 +1,4 @@
-//! Quantitative trading bot, 7m research from canonical 1m data, and local JEPA-assisted exit management.
+//! Quantitative trading bot, 4m research from canonical 1m data, and local JEPA-assisted exit management.
 
 use chrono::Timelike;
 use egui::{Color32, RichText, Stroke, Ui};
@@ -11,8 +11,8 @@ use tr_strategy::{
 use crate::action::Action;
 use crate::theme::{amber, down, dp, mono, muted, text, ui_font, up};
 
-const INTERVALS_LABEL: &str = "7m Bybit BTCUSDT aggregates";
-const ACTIVE_INTERVAL: usize = 7;
+const INTERVALS_LABEL: &str = "4m Bybit BTCUSDT aggregates";
+const ACTIVE_INTERVAL: usize = 4;
 
 #[derive(Debug, Clone)]
 pub struct StrategyPaneState {
@@ -181,7 +181,7 @@ fn run_unified_ui_backtest(symbol: &str, bars_1m: &[tr_core::Bar]) -> BacktestRe
 
 /// Build the exact history shape used by paper/optimizer replay:
 /// real one-minute warmup immediately preceding the latest completed 12-hour
-/// scored window, with the still-forming 7m bucket excluded.  The warmup is
+/// scored window, with the still-forming 4m bucket excluded.  The warmup is
 /// passed to the strategy so indicators/JEPA have context, but `score_start`
 /// prevents any older signal from becoming a reported trade.
 fn ui_rolling_backtest_window(bars_1m: &[tr_core::Bar]) -> (Vec<tr_core::Bar>, i64) {
@@ -466,7 +466,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
 
         // --- 3. Active Strategy Parameters & Controls ---
         ui.label(RichText::new("STRATEGY PARAMETERS & RISK EXITS").font(ui_font(12.0)).strong());
-        ui.label(RichText::new("ACTIVE ENGINE: LONG + SHORT · independent parameter sets · 7m").font(mono(10.5)).color(up()));
+        ui.label(RichText::new("ACTIVE ENGINE: LONG + SHORT · independent parameter sets · 4m").font(mono(10.5)).color(up()));
         ui.add_space(dp(4.0));
 
         ui.horizontal(|ui| {
@@ -568,7 +568,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
 
         // --- 4. Backtesting and configured aggregate walk-forward evaluation ---
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("RESEARCH ENGINE · 7m WALK-FORWARD EVALUATION").font(ui_font(12.0)).strong());
+            ui.label(RichText::new("RESEARCH ENGINE · 4m WALK-FORWARD EVALUATION").font(ui_font(12.0)).strong());
             ui.add_space(dp(12.0));
 
             if ui.button(RichText::new("🤖 RUN BOT BACKTEST & OPTIMIZATION").color(up()).strong()).on_hover_text(format!("Autonomous Bot: tests {INTERVALS_LABEL} from 1m data and auto-promotes the highest-PnL result with <15% max drawdown")).clicked() {
@@ -805,8 +805,8 @@ mod tests {
 
     #[test]
     fn strategy_lab_is_hard_fixed_to_seven_minutes() {
-        assert_eq!(ACTIVE_INTERVAL, 7);
-        assert_eq!(INTERVALS_LABEL, "7m Bybit BTCUSDT aggregates");
+        assert_eq!(ACTIVE_INTERVAL, 4);
+        assert_eq!(INTERVALS_LABEL, "4m Bybit BTCUSDT aggregates");
     }
 
     #[test]

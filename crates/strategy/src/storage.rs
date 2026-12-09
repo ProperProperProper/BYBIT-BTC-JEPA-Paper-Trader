@@ -129,7 +129,7 @@ pub fn save_live_execution_fills(root: &Path, fills: &[LiveExecutionFill]) -> Re
     Ok(())
 }
 
-/// Returns only the latest completed-7m-candle anchor and preceding 24 hours.
+/// Returns only the latest completed-4m-candle anchor and preceding 24 hours.
 pub fn load_live_execution_fills(root: &Path, anchor_ms: i64) -> Result<Vec<LiveExecutionFill>> {
     let conn = open_param_db(root)?;
     let cutoff = anchor_ms - 24 * 60 * 60 * 1_000;

@@ -45,9 +45,9 @@
 - **12-Hour Rolling Window:** Backtesting and optimization must score only real `BTCUSDT` market data from the **past 12 hours** (`now_ts - 12 * 3_600` / trailing `720` `1m` bars), preceded only by real warmup candles required by indicators and JEPA.
 - **No Older History in Optimization:** Never score candles older than 12 hours in parameter sweeps, walk-forward folds, or promotion scoring; warmup candles may initialize state but cannot create trades or count toward results.
 
-## 8. Interval & Local Candle Storage Hard Rule (`7m` local aggregate)
-- **Single `7m` Interval:** Backtesting, optimization, and paper execution must use only 7-minute candles, aggregated locally from the persisted 1m feed.
-- **Local Bybit Candle Cache:** Fetch real `BTCUSDT` Perpetual `1m` candles from Bybit (`GET /v5/market/kline`) for the trailing 12 hours plus indicator warmup and **store them locally** in `bars.sqlite3` so all 7m strategy aggregation, backtesting, and optimization run against locally persisted Bybit data.
+## 8. Interval & Local Candle Storage Hard Rule (`4m` local aggregate)
+- **Single `4m` Interval:** Backtesting, optimization, and paper execution must use only 4-minute candles, aggregated locally from the persisted 1m feed.
+- **Local Bybit Candle Cache:** Fetch real `BTCUSDT` Perpetual `1m` candles from Bybit (`GET /v5/market/kline`) for the trailing 12 hours plus indicator warmup and **store them locally** in `bars.sqlite3` so all 4m strategy aggregation, backtesting, and optimization run against locally persisted Bybit data.
 
 ## 9. Local JEPA Hard Rule (Always On Across All Modes)
 - **JEPA Only / No AI Hard Rule:** This BTC project must use native local JEPA only. No external AI, LLM, NVIDIA NIM, provider, prompt, agent decision, AI mask, or AI-generated trading proposal may influence signals, entries, exits, optimization, promotion, or paper execution. Local JEPA may only adjust the TP cap after a core entry has already fired.
@@ -66,8 +66,8 @@
 
 ## 9.1 Continuous Operation & Adaptive Interval Rule
 - **24x7 Operation:** The paper-trading bot runs continuously across the crypto market, with reconnect and restart recovery.
-- **Fixed Interval:** The active interval is fixed at 7m and its evidence must be persisted in SQLite.
-- **Safe Promotion:** Re-evaluate 7m parameters on the rolling 12-hour scored window plus warmup, but do not replace an active strategy while a position is open. A failed or incomplete evaluation leaves the last persisted valid 7m strategy active.
+- **Fixed Interval:** The active interval is fixed at 4m and its evidence must be persisted in SQLite.
+- **Safe Promotion:** Re-evaluate 4m parameters on the rolling 12-hour scored window plus warmup, but do not replace an active strategy while a position is open. A failed or incomplete evaluation leaves the last persisted valid 4m strategy active.
 
 ## 10. Clean-Slate Hard Rule (BTCUSDT State Only)
 - **No legacy trading state:** The active project must not read legacy QFEX, equity, Yahoo, internet-research, Congress, or external-project strategy state.

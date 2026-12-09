@@ -1930,12 +1930,12 @@ impl ChartState {
         let previous_risk = self.position_risk.take();
 
         // Bybit live mode is backed by authenticated execution history, never
-        // by the broker demo book. Anchor at the latest completed 7m candle and
+        // by the broker demo book. Anchor at the latest completed 4m candle and
         // retain only the preceding 24 hours of actual executions.
         if self.execution_chart_mode == ExecutionChartMode::Live
             && tr_data::security(&self.symbol).ticker.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL)
         {
-            let anchor_ms = (chrono::Utc::now().timestamp_millis() / (7 * 60 * 1_000)) * (7 * 60 * 1_000) - 1;
+            let anchor_ms = (chrono::Utc::now().timestamp_millis() / (4 * 60 * 1_000)) * (4 * 60 * 1_000) - 1;
             if let Some(risk) = tr_strategy::load_live_position_risk(&crate::worker::data_dir()) {
                 self.open_position_qty = risk.size;
                 self.position_risk = Some(PositionRiskOverlay {
@@ -2515,12 +2515,12 @@ mod tests {
 
     #[test]
     fn interval_to_timeframe_maps_supported_aggregates() {
-        assert_eq!(interval_to_timeframe(1), Timeframe::M7);
-        assert_eq!(interval_to_timeframe(4), Timeframe::M7);
-        assert_eq!(interval_to_timeframe(6), Timeframe::M7);
-        assert_eq!(interval_to_timeframe(8), Timeframe::M7);
-        assert_eq!(interval_to_timeframe(9), Timeframe::M7);
-        assert_eq!(interval_to_timeframe(10), Timeframe::M7);
-        assert_eq!(interval_to_timeframe(60), Timeframe::M7);
+        assert_eq!(interval_to_timeframe(1), Timeframe::M4);
+        assert_eq!(interval_to_timeframe(4), Timeframe::M4);
+        assert_eq!(interval_to_timeframe(6), Timeframe::M4);
+        assert_eq!(interval_to_timeframe(8), Timeframe::M4);
+        assert_eq!(interval_to_timeframe(9), Timeframe::M4);
+        assert_eq!(interval_to_timeframe(10), Timeframe::M4);
+        assert_eq!(interval_to_timeframe(60), Timeframe::M4);
     }
 }

@@ -627,7 +627,7 @@ async fn handle(s: &Arc<Shared>, req: Request) {
         Request::LiveFills => {
             let result = async {
                 let client = tr_data::BybitClient::new();
-                let anchor_ms = (chrono::Utc::now().timestamp_millis() / (7 * 60 * 1_000)) * (7 * 60 * 1_000) - 1;
+                let anchor_ms = (chrono::Utc::now().timestamp_millis() / (4 * 60 * 1_000)) * (4 * 60 * 1_000) - 1;
                 let fills = client.fetch_execution_fills(anchor_ms - 24 * 60 * 60 * 1_000, anchor_ms).await?;
                 let fills: Vec<tr_strategy::LiveExecutionFill> = fills
                     .into_iter()

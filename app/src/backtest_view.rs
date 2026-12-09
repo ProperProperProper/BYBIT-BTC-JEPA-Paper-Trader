@@ -11,7 +11,7 @@ use crate::dock::PaneId;
 use crate::theme::{amber, down, dp, mono, muted, text, ui_font, up};
 use crate::worker::Worker;
 
-const BACKTEST_INTERVAL: usize = 7;
+const BACKTEST_INTERVAL: usize = 4;
 
 pub struct BacktestPaneState {
     pub symbol: String,
@@ -59,7 +59,7 @@ impl BacktestPaneState {
             self.promoted_signature = Some(signature);
             self.chart.invalidate_backtest_markers();
         }
-        // Research is hard-fixed to the paper trader's 7m aggregate.
+        // Research is hard-fixed to the paper trader's 4m aggregate.
         if self.interval != BACKTEST_INTERVAL {
             self.interval = BACKTEST_INTERVAL;
             self.tf = tr_strategy::strategy_timeframe(BACKTEST_INTERVAL);

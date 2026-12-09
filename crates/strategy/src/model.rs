@@ -60,7 +60,7 @@ impl MarketSessionPhase {
             Self::IdleOffSession => "Off-session idle state.",
             Self::WakingPreSession => "Pre-session warm-up: ingesting quotes & calculating grid levels.",
             Self::OpenSessionActive => {
-                "Bybit BTCUSDT linear perpetual session active (11x isolated paper mode; fixed 7m candles)."
+                "Bybit BTCUSDT linear perpetual session active (11x isolated paper mode; fixed 4m candles)."
             }
             Self::PostSessionWindDown => "Post-session wind-down state.",
         }

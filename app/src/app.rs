@@ -333,10 +333,10 @@ impl PaneKind {
             PaneSettings::Curve => PaneKind::Curve,
             PaneSettings::Strategy(s) => PaneKind::Strategy(Box::new(crate::strategy_view::StrategyPaneState::new(&s))),
             PaneSettings::Backtest { symbol, .. } => PaneKind::Backtest(Box::new(
-                // BTCUSDT is hard-locked to the unified seven-minute strategy
+                // BTCUSDT is hard-locked to the unified four-minute strategy
                 // timeframe. A stale M5 default made the backtest pane request
                 // an unsupported chart series and appear empty after reset.
-                crate::backtest_view::BacktestPaneState::new(0, &symbol, tr_core::Timeframe::M7),
+                crate::backtest_view::BacktestPaneState::new(0, &symbol, tr_core::Timeframe::M4),
             )),
             PaneSettings::Search(q) => PaneKind::Search { query: q },
             PaneSettings::News(s) => PaneKind::News(Box::new(NewsPane::new(s))),

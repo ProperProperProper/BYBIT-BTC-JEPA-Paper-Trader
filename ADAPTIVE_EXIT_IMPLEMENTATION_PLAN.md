@@ -15,7 +15,7 @@ Do not ship a partial implementation. If any phase below is incomplete, keep the
 - One total BTCUSDT position maximum. Partial exits reduce that position; they never create another position.
 - A reversal must fully close the existing position before opening the opposite direction.
 - Signals use completed candles only. No repainting, forming-candle entries, or after-the-fact exits.
-- Real Bybit data only: WebSocket-first, persisted 1m candles, and a local 1m-derived 7m aggregate.
+- Real Bybit data only: WebSocket-first, persisted 1m candles, and a local 1m-derived 4m aggregate.
 - Backtests and optimization score exactly the trailing 12 hours (720 1m bars) plus real indicator/JEPA warmup. Warmup cannot create trades or count in results.
 - Backtest chart is a frozen scored-window snapshot between promotions. Paper chart remains live.
 - Hard stop-loss can never loosen.
@@ -31,7 +31,7 @@ Existing engine already has:
 - Ratcheting peak-based trailing stop and profit lock.
 - JEPA protective full exits using completed-candle forecasts.
 - 12-hour scored window plus warmup.
-- Strategy interval fixed to 7m.
+- Strategy interval fixed to 4m.
 - Paper-only live safety lock.
 - Hourly research scheduling at local `:00` plus an immediate startup run.
 - Frozen backtest chart with promotion-refresh behavior; paper chart receives live updates.
@@ -124,7 +124,7 @@ Acceptance:
 - Run focused paper/backtest parity and persistence tests.
 - Audit the trailing 12-hour data timestamps, duplicates, interval set, and completed-candle boundary.
 - Stop the app before rebuilding; rebuild the release bundle; reopen it.
-- Verify one app process, paper-only constants, zero live-order path, the fixed 7m interval, and current research status.
+- Verify one app process, paper-only constants, zero live-order path, the fixed 4m interval, and current research status.
 - Do not clear the paper ledger or market cache again unless explicitly requested; preserve audit evidence.
 
 ## Required final report

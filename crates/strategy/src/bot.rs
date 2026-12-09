@@ -382,6 +382,8 @@ pub struct PaperTradingBot {
     pub backtest_cycle_status: String,
     pub top_six_candidates: Vec<BacktestResult>,
     pub status_message: String,
+    /// Fail-closed network backoff after live quote/candle outages.
+    pub network_retry_after_ts: Option<i64>,
     // Active symbol convenience projections for UI:
     pub position_qty: f64,
     pub entry_price: f64,
@@ -401,7 +403,7 @@ impl PaperTradingBot {
             bybit: tr_data::BybitClient::new(),
             config_root,
             active_symbol: tr_data::BYBIT_SYMBOL.to_string(),
-            active_interval: 7,
+            active_interval: 4,
             active_params: StrategyParams::default(),
             session_phase: MarketSessionPhase::OpenSessionActive,
             running: true,
@@ -438,6 +440,7 @@ impl PaperTradingBot {
             backtest_cycle_status: "Pending".to_string(),
             top_six_candidates: Vec::new(),
             status_message: "Initialized".to_string(),
+            network_retry_after_ts: None,
         };
         let _ = bot.reload_config();
         if let Err(e) = bot.restore_state() {
@@ -2124,6 +2127,14 @@ impl PaperTradingBot {
 
         let active_norm = tr_data::BYBIT_SYMBOL.to_string();
         let now_ts = chrono::Utc::now().timestamp();
+        if let Some(retry_at) = self.network_retry_after_ts {
+            if now_ts < retry_at {
+                self.status_message = format!("PAPER PAUSED: Bybit unavailable; retrying in {} minutes", (retry_at - now_ts + 59) / 60);
+                return Ok(None);
+            }
+            self.network_retry_after_ts = None;
+            self.status_message = "Retrying Bybit market data after network pause".to_string();
+        }
         let phase = get_market_session_phase(now_ts);
         self.session_phase = phase;
 
@@ -2146,6 +2157,8 @@ impl PaperTradingBot {
                 Err(e) => {
                     if sym == active_norm {
                         self.status_message = format!("Bybit BTCUSDT quote error for {}: {e}", sym);
+                        self.network_retry_after_ts = Some(now_ts + 60 * 60);
+                        tracing::warn!(symbol = %sym, retry_after = now_ts + 60 * 60, "paper trading paused for one hour after quote failure");
                     }
                     continue;
                 }
@@ -2205,6 +2218,12 @@ impl PaperTradingBot {
             // Bybit caps each kline response at 1,000 rows. The client
             // batches this request when the selected strategy needs more.
             let bars_1m = self.fetch_1m_qfex(&sym, required_1m_bars.min(10_000)).await;
+            if bars_1m.is_empty() && sym == active_norm {
+                self.network_retry_after_ts = Some(now_ts + 60 * 60);
+                self.status_message = "PAPER PAUSED: candle recovery failed; retrying in 60 minutes".to_string();
+                tracing::warn!(symbol = %sym, retry_after = now_ts + 60 * 60, "paper trading paused for one hour after candle recovery failure");
+                continue;
+            }
             if self.candle_history.get(&sym).is_none_or(|history| history.len() < required_1m_bars)
                 && let Ok(cache) = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
                 && let Ok(persisted) = cache.load(&sym, Timeframe::M1, 10_000)
@@ -3096,9 +3115,9 @@ mod tests {
         // 2. Bot runs the configured aggregate intervals through expanding multi-fold walk-forward optimization.
         let (_winning_params, opt_res) = bot.run_optimization("MRNA-USD", &bars, 16).unwrap();
         assert_eq!(opt_res.symbol, "MRNA-USD");
-        // Optimization is fixed to the canonical 7-minute BTC interval; the
+        // Optimization is fixed to the canonical 4-minute BTC interval; the
         // result must never fall back to the old legacy interval.
-        assert_eq!(bot.active_interval, 7);
+        assert_eq!(bot.active_interval, 4);
         let eval_bars = resolve_interval_bars(&bars, None, opt_res.interval);
         if eval_bars.len() >= 35 {
             let oos_cutoff = eval_bars[(eval_bars.len() * 30) / 100].ts;
