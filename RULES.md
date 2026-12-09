@@ -21,10 +21,10 @@
 - **Single Concurrent Position:** Maximum **`1`** open position at any time (`MAX_CONCURRENT_POSITIONS = 1`).
 - Never open a new position while any position is already open (or pending fill).
 
-## 5. Execution Hard Rule (Paper-Only Authority)
+## 5. Execution Hard Rule (Paper-Signal Authority)
 - **Paper Signal Is the Sole Decision Source:** The local paper engine is the only execution authority. Entries/exits must pass the core strategy, local JEPA, risk, one-position, sizing, and isolated-11x simulation rules.
-- **Current mode:** `PAPER_ONLY=true` and `LIVE_MIRROR_ENABLED=false` are hard-disabled in the current build. The application must place paper orders only.
-- **Fail Closed:** No UI action, environment variable, restart, or credential can enable a live order from this project. Any future live-mode work requires a separately reviewed code change.
+- **Current mode:** `PAPER_ONLY=false` and `LIVE_MIRROR_ENABLED=true`. Only approved paper signals may mirror to Bybit; manual UI orders remain disabled.
+- **Fail Closed:** Live orders require the exact BTCUSDT signal path, valid Keychain credentials, one-position reconciliation, and Bybit fill confirmation.
 - **No Duplicate Exposure:** The paper engine still enforces one position and reduce-only semantics for exits so its fills remain representative of the future live execution model.
 
 ## 6. Market Data Hard Rule (Real Data Only — No Synthetic or Fake Data)
@@ -95,7 +95,7 @@
 - **Exchange:** Bybit v5 Unified Trading Account (`api.bybit.com` / `stream.bybit.com`).
 - **Credentials:** Loaded from macOS Keychain (`BYBIT_API_KEY`, `BYBIT_API_SECRET`) or environment variables; never logged or committed.
 - **Fees (VIP 0 USDT Perpetual):** `0.0200%` Maker / `0.0550%` Taker, 8h funding rate only (no hourly margin borrow interest).
-- **Order Execution:** The current project is paper-only; paper and backtest use taker-fee parity (`0.0550%`). No live order adapter is enabled.
+- **Order Execution:** Approved paper signals may mirror to Bybit; paper and backtest use taker-fee parity (`0.0550%`). No independent live strategy decision is permitted.
 
 ## 16. Capital & Position Rules
 - **Minimum Order Cash Gate:** Cancel/skip any new `BUY` order if available wallet balance is `<= $5.00 USD` (`MIN_ORDER_CASH_USD = 5.0`).

@@ -251,8 +251,8 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
         }
     }
 
-    ui.label("Bybit BTCUSDT · linear perpetual · isolated 11x · PAPER ONLY");
-    ui.label("Live order placement is disabled; credentials are not used for execution");
+    ui.label("Bybit BTCUSDT · linear perpetual · isolated 11x · PAPER SIGNAL + LIVE MIRROR");
+    ui.label("Approved signals may mirror to Bybit; manual UI orders remain disabled");
 
     state.bot.last_alert = snap.last_alert;
     state.bot.recent_alerts = snap.recent_alerts;

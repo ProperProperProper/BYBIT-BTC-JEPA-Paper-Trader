@@ -384,6 +384,9 @@ pub struct PaperTradingBot {
     pub status_message: String,
     /// Fail-closed network backoff after live quote/candle outages.
     pub network_retry_after_ts: Option<i64>,
+    /// Last authenticated unified-wallet balance read, rate-limited to once
+    /// per minute so sizing stays current without REST polling every tick.
+    pub last_live_balance_sync_ts: Option<i64>,
     // Active symbol convenience projections for UI:
     pub position_qty: f64,
     pub entry_price: f64,
@@ -441,6 +444,7 @@ impl PaperTradingBot {
             top_six_candidates: Vec::new(),
             status_message: "Initialized".to_string(),
             network_retry_after_ts: None,
+            last_live_balance_sync_ts: None,
         };
         let _ = bot.reload_config();
         if let Err(e) = bot.restore_state() {
@@ -2137,6 +2141,24 @@ impl PaperTradingBot {
         }
         let phase = get_market_session_phase(now_ts);
         self.session_phase = phase;
+
+        // Use the actual Bybit Unified wallet as the paper/live sizing basis,
+        // but refresh it at most once per minute. This keeps the API path
+        // rate-limit safe and never delays the completed-4m signal cadence.
+        if !tr_data::PAPER_ONLY
+            && tr_data::LIVE_MIRROR_ENABLED
+            && self.bybit.has_read_credentials()
+            && self.last_live_balance_sync_ts.is_none_or(|last| now_ts - last >= 60)
+        {
+            self.last_live_balance_sync_ts = Some(now_ts);
+            match self.bybit.live_wallet_balance().await {
+                Ok(live_bal) => {
+                    self.paper_balance = live_bal;
+                    self.live_bybit_balance = Some(live_bal);
+                }
+                Err(error) => tracing::warn!(%error, symbol = %active_norm, "failed to sync Bybit Unified wallet balance"),
+            }
+        }
 
         let et_str =
             utc_to_us_eastern(now_ts).map(|et| et.format("%H:%M:%S ET").to_string()).unwrap_or_else(|| "ET".into());

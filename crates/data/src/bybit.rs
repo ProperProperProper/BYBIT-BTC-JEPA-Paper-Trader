@@ -22,11 +22,11 @@ pub const BYBIT_NATIVE_KLINE_INTERVALS_MINUTES: &[usize] = &[1, 3, 5, 15, 30, 60
 pub const BYBIT_CATEGORY: &str = "linear";
 pub const BYBIT_API_BASE: &str = "https://api.bybit.com";
 /// The paper engine remains the sole strategy authority; live orders are only
-/// submitted as exact mirrors of approved paper signals.
-pub const PAPER_ONLY: bool = true;
-// Hard safety lock: paper orders only until the project owner explicitly
-// authorizes live mirroring in a separate change.
-pub const LIVE_MIRROR_ENABLED: bool = false;
+/// submitted as exact mirrors of approved 4m BTCUSDT signals.
+pub const PAPER_ONLY: bool = false;
+/// Explicitly enabled by the project owner after confirmation. No independent
+/// live strategy decision is made outside the paper signal path.
+pub const LIVE_MIRROR_ENABLED: bool = true;
 pub const ISOLATED_LEVERAGE: u8 = 11;
 pub const MAX_CONCURRENT_POSITIONS: usize = 1;
 pub const MAKER_FEE_RATE: f64 = 0.0002;
@@ -921,8 +921,8 @@ mod tests {
     #[test]
     #[allow(clippy::assertions_on_constants)]
     fn hard_rules_are_fixed() {
-        assert!(PAPER_ONLY);
-        assert!(!LIVE_MIRROR_ENABLED);
+        assert!(!PAPER_ONLY);
+        assert!(LIVE_MIRROR_ENABLED);
         assert_eq!(BYBIT_SYMBOL, "BTCUSDT");
         assert_eq!(ISOLATED_LEVERAGE, 11);
         assert_eq!(MAX_CONCURRENT_POSITIONS, 1);

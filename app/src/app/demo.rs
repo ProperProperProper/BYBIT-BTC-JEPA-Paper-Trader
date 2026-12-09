@@ -351,7 +351,7 @@ impl TerminalApp {
     /// account is immediate. The choice is saved.
     pub(super) fn set_account_mode(&mut self, mode: AccountMode, confirmed: bool) {
         if mode == AccountMode::Live {
-            self.status = "Live order placement is disabled by the BTCUSDT paper-only rules".to_string();
+            self.status = "Manual live orders are disabled; only approved BTCUSDT signals may mirror".to_string();
             return;
         }
         if mode == self.prefs.trading.account_mode {
