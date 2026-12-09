@@ -9,7 +9,7 @@ use tr_core::Bar;
 
 fn dynamic_entry_params(params: &crate::model::StrategyParams, completed: &[Bar]) -> crate::model::StrategyParams {
     let mut adjusted = params.clone();
-    let max_favorable = completed
+    let favorable_moves: Vec<f64> = completed
         .iter()
         .map(|bar| {
             if matches!(params.direction, crate::model::TradeDirection::Short) {
@@ -18,15 +18,17 @@ fn dynamic_entry_params(params: &crate::model::StrategyParams, completed: &[Bar]
                 ((bar.high - bar.open) / bar.open).max(0.0)
             }
         })
-        .fold(0.0_f64, f64::max);
-    if max_favorable.is_finite() && max_favorable > 0.0 {
+        .filter(|move_pct| move_pct.is_finite() && *move_pct > 0.0)
+        .collect();
+    let average_favorable = if favorable_moves.is_empty() { 0.0 } else { favorable_moves.iter().sum::<f64>() / favorable_moves.len() as f64 };
+    if average_favorable.is_finite() && average_favorable > 0.0 {
         let short = matches!(params.direction, crate::model::TradeDirection::Short);
         let jepa_factor = crate::jepa::evaluate_jepa_with_dir(completed, None, "BTCUSDT").map_or(0.70, |forecast| {
             let aligned = (short && forecast.direction == "BEARISH") || (!short && forecast.direction == "BULLISH");
             let base = if aligned { 1.0 } else { 0.55 };
             (base * (1.0 - forecast.regime_surprise.clamp(0.0, 0.5) * 0.35)).clamp(0.35, 1.0)
         });
-        adjusted.take_profit_pct = adjusted.take_profit_pct.min((max_favorable * jepa_factor).max(0.002));
+        adjusted.take_profit_pct = adjusted.take_profit_pct.min((average_favorable * 0.70 * jepa_factor).max(0.002));
     }
     adjusted
 }

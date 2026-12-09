@@ -14,10 +14,9 @@ use crate::model::{
 use crate::optimizer::{
     STRATEGY_INTERVALS, aggregate_bars, format_interval_label, generate_jepa_informed_candidates,
     is_promotion_eligible, merge_bar_series, normalize_strategy_interval, resolve_interval_bars, strategy_timeframe,
-    MAX_PROMOTION_DRAWDOWN_PCT,
 };
 use crate::storage::{
-    load_latest_unified_directional_results, load_latest_unified_promoted, load_symbol_strategy, load_trading_system,
+    load_latest_unified_promoted, load_symbol_strategy, load_trading_system,
     save_symbol_strategy, save_trading_system,
 };
 use anyhow::{Result, bail};
@@ -1221,26 +1220,11 @@ impl PaperTradingBot {
                             .count(),
                     );
                     let fold_oos = match (long_best.as_ref(), short_best.as_ref()) {
-                        (Some((long_params, _, _, long_train)), Some((short_params, _, _, short_train))) => {
-                            let pivot = if long_train.entry_campaign_count() >= crate::model::MIN_BACKTEST_TRADES
-                                && short_train.entry_campaign_count() >= crate::model::MIN_BACKTEST_TRADES
-                                && long_train.total_return_pct > 0.0
-                                && short_train.total_return_pct < 0.0
-                                && long_train.profit_factor > 1.05
-                                && long_train.total_return_pct - short_train.total_return_pct >= 0.25
-                            {
-                                Some(crate::model::TradeDirection::Long)
-                            } else if short_train.entry_campaign_count() >= crate::model::MIN_BACKTEST_TRADES
-                                && long_train.entry_campaign_count() >= crate::model::MIN_BACKTEST_TRADES
-                                && short_train.total_return_pct > 0.0
-                                && long_train.total_return_pct < 0.0
-                                && short_train.profit_factor > 1.05
-                                && short_train.total_return_pct - long_train.total_return_pct >= 0.25
-                            {
-                                Some(crate::model::TradeDirection::Short)
-                            } else {
-                                None
-                            };
+                        (Some((long_params, _, _, _long_train)), Some((short_params, _, _, _short_train))) => {
+                            // The unified optimizer tests both long and short
+                            // core strategies directly. Directional pivoting
+                            // is intentionally removed from execution.
+                            let pivot = None;
                             run_combined_backtest_range_with_pivot(
                                 symbol, iv, &eval_bars, long_params, short_params,
                                 running_cap, 0.95, 2.0, 0.0,
@@ -2343,34 +2327,11 @@ impl PaperTradingBot {
             let latest_long_signal = long_signals.iter().rev().find(|signal| signal.bar_time == decision_bar_time);
             let latest_short_signal = short_signals.iter().rev().find(|signal| signal.bar_time == decision_bar_time);
             let latest_signal = if active_short { latest_short_signal } else { latest_long_signal };
-            // Direction profitability gate: when one independently tested
-            // direction is positive and the other is negative, only the
-            // profitable direction may create new entries or reversals. If
-            // both are non-profitable, pause new entries until a profitable
-            // direction is available. Existing positions remain fully managed
-            // by their normal exit/risk logic.
-            let entry_gate = load_latest_unified_directional_results(&self.config_root, &sym).map_or(Some(None), |(long, short)| {
-                const MIN_PIVOT_EDGE_PCT: f64 = 0.25;
-                let long_positive = long.total_return_pct > 0.0
-                    && long.profit_factor > 1.05
-                    && long.max_drawdown < MAX_PROMOTION_DRAWDOWN_PCT;
-                let short_positive = short.total_return_pct > 0.0
-                    && short.profit_factor > 1.05
-                    && short.max_drawdown < MAX_PROMOTION_DRAWDOWN_PCT;
-                match (long_positive, short_positive) {
-                    (true, false) if short.total_return_pct < 0.0 && long.total_return_pct - short.total_return_pct >= MIN_PIVOT_EDGE_PCT => Some(Some(crate::model::TradeDirection::Long)),
-                    (false, true) if long.total_return_pct < 0.0 && short.total_return_pct - long.total_return_pct >= MIN_PIVOT_EDGE_PCT => Some(Some(crate::model::TradeDirection::Short)),
-                    (false, false) => Some(None),
-                    _ => Some(Some(crate::model::TradeDirection::Unified)),
-                }
-            });
-            let direction_allowed = |direction: crate::model::TradeDirection| match entry_gate {
-                Some(Some(crate::model::TradeDirection::Unified)) => true,
-                Some(Some(allowed)) => direction == allowed,
-                None | Some(None) => false,
-            };
-            let entry_long_signal = direction_allowed(crate::model::TradeDirection::Long).then_some(latest_long_signal).flatten();
-            let entry_short_signal = direction_allowed(crate::model::TradeDirection::Short).then_some(latest_short_signal).flatten();
+            // No profitability pivot or directional veto is used in execution.
+            // Both independently optimized core strategies may signal; the
+            // one-position engine handles reversals and dynamic protection.
+            let entry_long_signal = latest_long_signal;
+            let entry_short_signal = latest_short_signal;
 
             // A. Check exit if this symbol currently holds an open position
             if let Some(mut pos) = self.positions.get(&sym).cloned() {
@@ -2430,17 +2391,6 @@ impl PaperTradingBot {
                 // latest independent results select the opposite side, close
                 // this position so the next eligible completed-candle signal
                 // can establish the winning direction.
-                let pivot_reversal = matches!(
-                    entry_gate,
-                    Some(Some(allowed))
-                        if allowed != crate::model::TradeDirection::Unified
-                            && ((short
-                                && allowed == crate::model::TradeDirection::Long
-                                && entry_long_signal.is_some())
-                                || (!short
-                                    && allowed == crate::model::TradeDirection::Short
-                                    && entry_short_signal.is_some()))
-                );
                 // JEPA is predictive/vetting input and protective-exit input. It must not
                 // veto a causal core-strategy reversal by itself; the unified signal and
                 // risk engine remain authoritative.
@@ -2453,8 +2403,7 @@ impl PaperTradingBot {
                 let reversal_already_acted =
                     reversal_bar_time > 0 && self.last_traded_bar_time.get(&sym) == Some(&reversal_bar_time);
                 let reversal = !reversal_already_acted
-                    && (pivot_reversal
-                        || (short && reversal_decision == SignalDecision::Long)
+                    && ((short && reversal_decision == SignalDecision::Long)
                         || (!short && reversal_decision == SignalDecision::Short));
                 let strategy_exit = position_latest_signal.is_some_and(|sig| sig.exit_signal) && !reversal;
                 let decision_bar_time = if decision_bar_time > 0 { decision_bar_time } else { now_ts };
@@ -2552,11 +2501,8 @@ impl PaperTradingBot {
                     }
                     // Keep the candle guard after exits as well as entries.
                     // Ordinary reversals and duplicate signals cannot act
-                    // twice on one candle.  A validated profitability pivot
-                    // is the explicit exception: it may close the losing
-                    // side and establish the winning side on this same
-                    // completed candle.
-                    if decision_bar_time > 0 && !pivot_reversal {
+                    // twice on one completed candle.
+                    if decision_bar_time > 0 {
                         self.last_traded_bar_time.insert(sym.clone(), decision_bar_time);
                     }
                     self.last_trade = Some(trade.clone());
@@ -2704,7 +2650,7 @@ impl PaperTradingBot {
                         // exceed the optimized target. The target cannot move
                         // after entry and therefore remains backtest-replayable.
                         let mut position_params = entry_params.clone();
-                        let max_favorable_move = rolling_signal_bars
+                        let favorable_moves: Vec<f64> = rolling_signal_bars
                             .iter()
                             .map(|bar| {
                                 if short {
@@ -2713,8 +2659,10 @@ impl PaperTradingBot {
                                     ((bar.high - bar.open) / bar.open).max(0.0)
                                 }
                             })
-                            .fold(0.0_f64, f64::max);
-                        if max_favorable_move.is_finite() && max_favorable_move > 0.0 {
+                            .filter(|move_pct| move_pct.is_finite() && *move_pct > 0.0)
+                            .collect();
+                        let average_favorable_move = if favorable_moves.is_empty() { 0.0 } else { favorable_moves.iter().sum::<f64>() / favorable_moves.len() as f64 };
+                        if average_favorable_move.is_finite() && average_favorable_move > 0.0 {
                             // JEPA is evaluated only from the newest completed
                             // candle. It adjusts the target cap at entry, never
                             // after the position has been opened.
@@ -2725,7 +2673,7 @@ impl PaperTradingBot {
                                 (base * (1.0 - forecast.regime_surprise.clamp(0.0, 0.5) * 0.35)).clamp(0.35, 1.0)
                             });
                             position_params.take_profit_pct =
-                                position_params.take_profit_pct.min((max_favorable_move * jepa_factor).max(0.002));
+                                position_params.take_profit_pct.min((average_favorable_move * 0.70 * jepa_factor).max(0.002));
                         }
                         let grid_intervals = position_params.grid_intervals.clamp(2, 20);
                         let target_price = if short {
