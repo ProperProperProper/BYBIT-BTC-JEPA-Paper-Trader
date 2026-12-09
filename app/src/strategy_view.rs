@@ -153,7 +153,7 @@ fn run_unified_ui_backtest(symbol: &str, bars_1m: &[tr_core::Bar]) -> BacktestRe
     let long_params = tr_strategy::load_latest_unified_promoted(&root, symbol)
         .map(|(_, long, _, _)| long.clone())
         .or_else(|| tr_strategy::load_symbol_strategy(&root, symbol).ok().map(|cfg| cfg.params))
-        .unwrap_or_else(StrategyParams::default);
+        .unwrap_or_default();
     let (candles, scored_start_ts) = ui_rolling_backtest_window(bars_1m);
     let long_jepa = tr_strategy::jepa::evaluate_jepa_causal_mask_for_direction(&candles, false);
     let allow = vec![true; candles.len()];

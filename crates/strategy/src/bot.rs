@@ -6,7 +6,6 @@ use crate::exits::{
     long_trigger_fill_price, rounded_partial_qty,
 };
 use crate::grid::{evaluate_signals, get_market_session_phase, utc_to_us_eastern};
-use crate::model::TradeDirection;
 use crate::model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, GridLevels, MarketSessionPhase, PaperPosition, PendingPaperEntry,
     SignalAlert, SignalAlertType, StrategyParams, SymbolPaperConfig, Trade, TradeStrategySnapshot,
@@ -69,6 +68,7 @@ fn can_act_on_completed_bar(last_traded_bar_time: Option<i64>, completed_bar_tim
     completed_bar_time > 0 && last_traded_bar_time != Some(completed_bar_time)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn best_in_sample_candidate_serial(
     symbol: &str,
     interval: usize,
@@ -90,14 +90,14 @@ fn best_in_sample_candidate_serial(
             interval,
             train_bars,
             intrabar_1m,
-            if matches!(cand.direction, TradeDirection::Long) { &cand } else { &cand },
-            if matches!(cand.direction, TradeDirection::Short) { &cand } else { &cand },
+            &cand,
+            &cand,
             capital,
             tr_data::EXECUTION_ALLOCATION,
             tr_data::BACKTEST_SLIPPAGE_BPS,
             tr_data::EXECUTION_COMMISSION,
-            if matches!(cand.direction, TradeDirection::Long) { train_mask } else { &disabled_mask },
-            if matches!(cand.direction, TradeDirection::Short) { train_mask } else { &disabled_mask },
+            train_mask,
+            &disabled_mask,
             train_ai_mask,
             train_ai_mask,
             None,
@@ -2489,7 +2489,7 @@ impl PaperTradingBot {
                     snapshot_target_cap,
                     position_params.grid_intervals,
                 );
-                position_params.take_profit_pct = managed_target;
+                position_params.take_profit_pct = managed_target * crate::grid::ACTIVE_TP_FRACTION;
                 position_params.grid_intervals = managed_intervals;
                 position_params.stop_loss_pct = crate::grid::market_adaptive_stop(
                     position_params.direction,
@@ -2720,19 +2720,17 @@ impl PaperTradingBot {
                 let pending = self.pending_entries.get(&sym).cloned();
                 if pending.is_none() {
                     if let Some(sig) = entry_long_signal {
-                        if tr_data::LONG_ONLY {
-                            self.pending_entries.insert(
-                                sym.clone(),
-                                PendingPaperEntry {
-                                    symbol: sym.clone(),
-                                    signal_bar_time: sig.bar_time,
-                                    execution_bucket: sig.bar_time + bucket_seconds,
-                                    params: long_params.clone(),
-                                    signal: sig.clone(),
-                                },
-                            );
-                            let _ = self.persist_state();
-                        }
+                        self.pending_entries.insert(
+                            sym.clone(),
+                            PendingPaperEntry {
+                                symbol: sym.clone(),
+                                signal_bar_time: sig.bar_time,
+                                execution_bucket: sig.bar_time + bucket_seconds,
+                                params: long_params.clone(),
+                                signal: sig.clone(),
+                            },
+                        );
+                        let _ = self.persist_state();
                     }
                     continue;
                 }
@@ -2827,13 +2825,13 @@ impl PaperTradingBot {
                             position_params.take_profit_pct,
                             position_params.grid_intervals,
                         );
-                        position_params.take_profit_pct = target_pct;
+                        position_params.take_profit_pct = target_pct * crate::grid::ACTIVE_TP_FRACTION;
                         position_params.stop_loss_pct = crate::grid::market_adaptive_stop(
                             position_params.direction,
                             &rolling_signal_bars,
                             position_params.stop_loss_pct,
                         );
-                        let target_price = entry_price * (1.0 + position_params.take_profit_pct);
+                        let target_price = entry_price * (1.0 + target_pct);
                         let entry_to_target_grid = crate::grid::target_grid(entry_price, target_price, grid_intervals);
                         let notional = qty * entry_price;
                         let fee = tr_data::calculate_bybit_execution_fee(notional, false);

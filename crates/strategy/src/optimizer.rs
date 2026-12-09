@@ -201,24 +201,21 @@ pub fn run_interval_sweep_with_hourly(
                     if eval_bars.len() < 120 {
                         continue;
                     }
-                    let mask = crate::jepa::evaluate_jepa_causal_mask_for_direction(
-                        &eval_bars,
-                        matches!(params.direction, TradeDirection::Short),
-                    );
+                    let mask = crate::jepa::evaluate_jepa_causal_mask_for_direction(&eval_bars, false);
                     let disabled = vec![false; eval_bars.len()];
                     let res = run_combined_backtest_range_with_intrabar(
                         symbol,
                         interval,
                         &eval_bars,
                         Some(bars_1m),
-                        if matches!(params.direction, TradeDirection::Long) { params } else { params },
-                        if matches!(params.direction, TradeDirection::Short) { params } else { params },
+                        params,
+                        params,
                         capital,
                         0.95,
                         tr_data::BACKTEST_SLIPPAGE_BPS,
                         0.0,
-                        if matches!(params.direction, TradeDirection::Long) { &mask } else { &disabled },
-                        if matches!(params.direction, TradeDirection::Short) { &mask } else { &disabled },
+                        &mask,
+                        &disabled,
                         &vec![true; eval_bars.len()],
                         &vec![true; eval_bars.len()],
                         None,

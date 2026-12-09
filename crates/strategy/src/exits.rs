@@ -316,10 +316,12 @@ mod tests {
 
     #[test]
     fn adverse_intrabar_order_hits_long_stop() {
-        let mut long_params = StrategyParams::default();
-        long_params.direction = TradeDirection::Long;
-        long_params.stop_loss_pct = 0.01;
-        long_params.take_profit_pct = 0.01;
+        let long_params = StrategyParams {
+            direction: TradeDirection::Long,
+            stop_loss_pct: 0.01,
+            take_profit_pct: 0.01,
+            ..Default::default()
+        };
         let mut long = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, long_params.clone());
         assert_eq!(long.evaluate_intrabar_exit(99.0), Some("STOP_LOSS"));
     }
@@ -350,8 +352,7 @@ mod tests {
 
     #[test]
     fn early_profit_lock_protects_long_before_large_trailing_activation() {
-        let mut params = StrategyParams::default();
-        params.direction = crate::model::TradeDirection::Long;
+        let params = StrategyParams { direction: crate::model::TradeDirection::Long, ..Default::default() };
         let mut tracker = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, params);
         assert_eq!(tracker.evaluate_intrabar_exit(100.5), None);
         assert!(tracker.profit_lock_armed());

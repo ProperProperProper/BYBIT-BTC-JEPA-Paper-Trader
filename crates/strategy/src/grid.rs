@@ -4,6 +4,10 @@ use crate::model::{
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, Utc};
 use tr_core::Bar;
 
+/// Active TP is taken at this fraction of the distance to the adaptive grid
+/// ceiling. The ceiling remains visible as the red grid boundary.
+pub const ACTIVE_TP_FRACTION: f64 = 0.70;
+
 /// Derives a causal profit target and grid density from completed market bars.
 /// This deliberately mirrors the measured profit-taking analysis: average the
 /// recent favorable 4-minute moves, use 70% of that move, and never read a

@@ -7,7 +7,7 @@ use tr_core::Bar;
 use tr_data::LONG_ONLY;
 use tr_strategy::{
     BacktestResult, STRATEGY_INTERVALS, StrategyParams, TradeDirection, aggregate_bars,
-    generate_jepa_informed_candidates, resolve_interval_bars, run_combined_backtest_range_with_intrabar,
+    generate_jepa_informed_candidates, resolve_interval_bars, run_backtest, run_combined_backtest_range_with_intrabar,
     stitch_walk_forward_results,
 };
 
@@ -25,7 +25,7 @@ fn forming_aggregate_bucket_is_not_research_input() {
 
 #[test]
 fn current_long_only_promotion_contract_is_explicit() {
-    assert!(LONG_ONLY, "paper execution is currently hard-configured long-only");
+    const { assert!(LONG_ONLY, "paper execution is currently hard-configured long-only") };
     assert_eq!(&STRATEGY_INTERVALS, &[4]);
 
     let base = StrategyParams::default();
@@ -108,4 +108,35 @@ fn stitched_walk_forward_result_retains_fold_funding_pnl() {
     assert!((stitched.funding_pnl - 2.0).abs() < 1e-9);
     assert!((stitched.ending_equity - 102.0).abs() < 1e-9);
     assert!((stitched.total_return_pct - 2.0).abs() < 1e-9);
+}
+
+#[test]
+fn backtest_closes_an_open_position_when_the_tail_has_no_new_signal() {
+    let source = (0..100)
+        .map(|i| {
+            let base = 100.0 + (i as f64 * 0.25) + ((i % 7) as f64 * 0.6);
+            Bar::new(i * 60, base, base + 0.9, base - 0.5, base + 0.4, 1_000.0)
+        })
+        .collect::<Vec<_>>();
+    let params = StrategyParams {
+        grid_lookback: 10,
+        grid_intervals: 4,
+        exit_mode: tr_strategy::ExitMode::TopBreakdown,
+        fast_sma_period: 89,
+        slow_sma_period: 90,
+        ..Default::default()
+    };
+    let signal = tr_strategy::evaluate_signals(&source, &params)
+        .into_iter()
+        .find(|signal| signal.long_signal)
+        .expect("synthetic series should produce a long signal");
+    let signal_idx = source.iter().position(|bar| bar.ts == signal.bar_time).unwrap();
+    let mut bars = source[..=signal_idx].to_vec();
+    let last_close = bars.last().unwrap().close;
+    for _ in 0..5 {
+        let ts = bars.last().unwrap().ts + 60;
+        bars.push(Bar::new(ts, last_close, last_close + 0.05, last_close - 0.05, last_close, 1_000.0));
+    }
+    let result = run_backtest("BTCUSDT", 1, &bars, &params, 100.0, 0.95, 0.0, 0.0);
+    assert_eq!(result.trades.last().map(|trade| trade.reason.as_str()), Some("END_OF_DATA"));
 }

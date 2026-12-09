@@ -2113,11 +2113,7 @@ impl ChartState {
                 // exit grid over the original entry grid so the chart follows
                 // the actual active TP rather than a stale entry boundary.
                 let exit_grid = snapshot.exit_grid.as_ref().unwrap_or(&snapshot.entry_grid);
-                let target = snapshot
-                    .exit_grid
-                    .as_ref()
-                    .map(|grid| grid.top)
-                    .unwrap_or(entry * (1.0 + snapshot.params.take_profit_pct));
+                let target = entry * (1.0 + snapshot.params.take_profit_pct);
                 self.position_risk = Some(PositionRiskOverlay {
                     entry_ts: chrono::DateTime::parse_from_rfc3339(&position.entry_time)
                         .map(|t| t.timestamp())

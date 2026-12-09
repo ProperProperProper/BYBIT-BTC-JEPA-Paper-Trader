@@ -463,9 +463,8 @@ pub fn load_latest_unified_directional_results(root: &Path, symbol: &str) -> Opt
             break;
         }
         let result = serde_json::from_str::<BacktestResult>(&raw).ok()?;
-        match direction.as_str() {
-            "Long" => long = Some(result),
-            _ => {}
+        if direction == "Long" {
+            long = Some(result);
         }
     }
     let long = long?;
