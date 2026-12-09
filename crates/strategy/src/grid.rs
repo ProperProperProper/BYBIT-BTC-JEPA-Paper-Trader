@@ -324,12 +324,11 @@ pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<Strateg
         let prev_highs = &highs[..i - 1];
         let prev_lows = &lows[..i - 1];
 
-        let grid = match calculate_grid_levels(lookback, params.grid_intervals, prev_highs, prev_lows) {
-            Some(g) => g,
-            None => continue,
-        };
-
         let cur_bar = &candles[i];
+        // Grid geometry is optional chart/exit metadata. It must never gate
+        // the documented breakout entry contract.
+        let grid = calculate_grid_levels(lookback, params.grid_intervals, prev_highs, prev_lows)
+            .unwrap_or_else(|| target_grid(cur_bar.close, cur_bar.close, params.grid_intervals));
 
         // Entries are the original BTC breakout method only. Grid crossings
         // are exit geometry and must never authorize an entry.
