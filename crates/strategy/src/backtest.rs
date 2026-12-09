@@ -816,6 +816,7 @@ pub fn run_combined_backtest_range_with_pivot(
 
         let mut hard_exit: Option<(String, f64)> = None;
         if let Some(open) = position.as_mut() {
+            open.params = dynamic_entry_params(&open.params, &candles[..source_idx]);
             let short = matches!(open.direction, TradeDirection::Short);
             let mut tracker = RiskTracker::new(symbol.to_string(), open.entry_price, open.qty, open.params.clone());
             tracker.peak_price = open.peak_price;

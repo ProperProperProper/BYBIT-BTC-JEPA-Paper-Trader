@@ -2337,9 +2337,31 @@ impl PaperTradingBot {
             if let Some(mut pos) = self.positions.get(&sym).cloned() {
                 let position_params =
                     pos.strategy_snapshot.as_ref().map(|s| s.params.clone()).unwrap_or_else(|| strat_params.clone());
+                let mut position_params = position_params;
+                // Strategy updates apply to open positions as well. Preserve
+                // the original side and entry price, but recalculate the
+                // protective TP/grid from the newest completed 4m market
+                // moves on every tick, including after an app restart.
+                let (managed_target, managed_intervals) = crate::grid::market_adaptive_target(
+                    position_params.direction,
+                    &rolling_signal_bars,
+                    position_params.take_profit_pct,
+                    position_params.grid_intervals,
+                );
+                position_params.take_profit_pct = managed_target;
+                position_params.grid_intervals = managed_intervals;
+                if let Some(snapshot) = pos.strategy_snapshot.as_mut() {
+                    snapshot.params = position_params.clone();
+                    let target = if matches!(position_params.direction, crate::model::TradeDirection::Short) {
+                        pos.entry_price * (1.0 - managed_target)
+                    } else {
+                        pos.entry_price * (1.0 + managed_target)
+                    };
+                    snapshot.exit_grid = Some(crate::grid::target_grid(pos.entry_price, target, managed_intervals));
+                }
                 // An open position owns the immutable strategy snapshot from
-                // entry.  Do not let a later optimizer promotion change its
-                // grid direction or exit mode underneath it.
+                // entry for direction, but current strategy management updates
+                // its protective target/grid as new completed candles arrive.
                 let position_signals =
                     (position_params != strat_params).then(|| evaluate_signals(&rolling_signal_bars, &position_params));
                 let position_latest_signal = if position_params == strat_params {
