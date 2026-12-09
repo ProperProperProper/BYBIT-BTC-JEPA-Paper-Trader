@@ -66,9 +66,9 @@ pub fn aggregate_bars(bars_1m: &[Bar], interval_minutes: usize) -> Vec<Bar> {
 
 /// The single BTCUSDT research/live timeframe, aggregated from canonical
 /// 1-minute candles. Backtesting, optimization, and paper execution are all
-/// deliberately locked to 7 minutes.
+/// deliberately locked to 4 minutes.
 pub const STRATEGY_INTERVALS: [usize; 1] = [4];
-// Seven-minute BTCUSDT research bounds. The lower bound is one candle (the
+// Four-minute BTCUSDT research bounds. The lower bound is one candle (the
 // grid implementation enforces its two-candle warmup); the upper bounds cover
 // the full 12-hour decision window without allowing multi-day stale context.
 pub const GRID_LOOKBACK_MIN: usize = 1;
@@ -321,6 +321,23 @@ pub const TAKE_PROFIT_EXECUTION_FACTOR: f64 = 0.70;
 /// Shared winner gate used by optimization, promotion, ranking, and storage.
 pub fn is_promotion_eligible(res: &BacktestResult) -> bool {
     res.total_return_pct > 0.0 && res.max_drawdown.is_finite() && res.max_drawdown < MAX_PROMOTION_DRAWDOWN_PCT
+}
+
+/// Selects the result that is allowed to qualify the active promotion.
+/// Long-only mode deliberately ignores short and combined research outcomes;
+/// those rows may still be persisted for audit compatibility.
+pub fn is_active_promotion_eligible(
+    long_result: &BacktestResult,
+    short_result: &BacktestResult,
+    combined_result: &BacktestResult,
+) -> bool {
+    if tr_data::LONG_ONLY {
+        long_result.params.direction == TradeDirection::Long && is_promotion_eligible(long_result)
+    } else {
+        is_promotion_eligible(combined_result)
+            && long_result.params.direction == TradeDirection::Long
+            && short_result.params.direction == TradeDirection::Short
+    }
 }
 
 /// Result of evaluating an instrument against Alpha Strategy quantitative requirements.
@@ -711,6 +728,31 @@ pub fn generate_ranked_proposals_with_history(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn result(direction: TradeDirection, return_pct: f64) -> BacktestResult {
+        BacktestResult {
+            symbol: "BTCUSDT".into(),
+            interval: 4,
+            params: StrategyParams { direction, ..Default::default() },
+            trades: Vec::new(),
+            total_return_pct: return_pct,
+            win_rate: 50.0,
+            profit_factor: 1.0,
+            max_drawdown: 5.0,
+            total_trades: 4,
+            sharpe: 0.0,
+            ending_equity: 100.0 + return_pct,
+            funding_pnl: 0.0,
+        }
+    }
+
+    #[test]
+    fn long_only_active_promotion_ignores_short_and_combined_results() {
+        let long = result(TradeDirection::Long, 1.0);
+        let short = result(TradeDirection::Short, 100.0);
+        let combined = result(TradeDirection::Long, -100.0);
+        assert!(is_active_promotion_eligible(&long, &short, &combined));
+    }
 
     #[test]
     fn evaluate_alpha_strat_qualification_preserves_drawdown_percentage() {

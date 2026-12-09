@@ -5,7 +5,7 @@ use egui::{Color32, RichText, Stroke, Ui};
 use tr_strategy::{
     BacktestResult, EntryMode, ExitMode, PaperTradingBot, PromotionGate, StrategyParams, SymbolPaperConfig,
     format_interval_label, generate_ranked_proposals_with_history, normalize_strategy_interval, resolve_interval_bars,
-    run_combined_backtest_range_with_jepa_and_ai_masks,
+    run_combined_backtest_range_with_intrabar,
 };
 
 use crate::action::Action;
@@ -142,7 +142,7 @@ fn seed_strategy_config(root: &std::path::Path) {
     }
 }
 
-/// The Strategy Lab must replay the same promoted long/short pair as paper.
+/// The Strategy Lab must replay the same promoted long strategy as paper.
 /// Keep this adapter in the app layer so the UI cannot silently fall back to
 /// the legacy long-only interval sweep.
 fn run_unified_ui_backtest(symbol: &str, bars_1m: &[tr_core::Bar]) -> BacktestResult {
@@ -160,10 +160,11 @@ fn run_unified_ui_backtest(symbol: &str, bars_1m: &[tr_core::Bar]) -> BacktestRe
     let long_jepa = tr_strategy::jepa::evaluate_jepa_causal_mask_for_direction(&candles, false);
     let short_jepa = tr_strategy::jepa::evaluate_jepa_causal_mask_for_direction(&candles, true);
     let allow = vec![true; candles.len()];
-    run_combined_backtest_range_with_jepa_and_ai_masks(
+    run_combined_backtest_range_with_intrabar(
         symbol,
         ACTIVE_INTERVAL,
         &candles,
+        Some(bars_1m),
         &long_params,
         &short_params,
         tr_strategy::DEFAULT_TESTING_BALANCE,
@@ -175,6 +176,7 @@ fn run_unified_ui_backtest(symbol: &str, bars_1m: &[tr_core::Bar]) -> BacktestRe
         &allow,
         &allow,
         Some(scored_start_ts),
+        None,
         None,
     )
 }

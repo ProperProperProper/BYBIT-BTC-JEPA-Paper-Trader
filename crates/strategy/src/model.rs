@@ -194,7 +194,7 @@ impl StrategyParams {
 
 #[cfg(test)]
 mod tests {
-    use super::{StrategyParams, TradeDirection, funding_cashflow};
+    use super::{GridLevels, PendingPaperEntry, StrategyParams, StrategySignal, TradeDirection, funding_cashflow};
 
     #[test]
     fn default_strategy_is_unified_and_pair_expands_both_directions() {
@@ -209,6 +209,42 @@ mod tests {
         assert!((funding_cashflow(TradeDirection::Long, 10_000.0, 0.001) + 10.0).abs() < f64::EPSILON);
         assert!((funding_cashflow(TradeDirection::Short, 10_000.0, 0.001) - 10.0).abs() < f64::EPSILON);
         assert!((funding_cashflow(TradeDirection::Long, 10_000.0, -0.001) - 10.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn pending_long_entry_round_trips_with_next_bucket_identity() {
+        let grid = GridLevels {
+            bottom: 99.0,
+            lower_mid: 99.5,
+            upper_mid: 100.5,
+            top: 101.0,
+            levels: vec![99.0, 100.0, 101.0],
+        };
+        let signal = StrategySignal {
+            bar_time: 1_700_000_160,
+            open: 100.0,
+            high: 101.0,
+            low: 99.0,
+            close: 100.5,
+            grid,
+            buy_signal: true,
+            close_signal: false,
+            long_signal: true,
+            reverse_signal: false,
+            exit_signal: false,
+            entry_mode: "AnyGridCross".to_string(),
+            exit_mode: "AnyGridCrossDown".to_string(),
+        };
+        let pending = PendingPaperEntry {
+            symbol: "BTCUSDT".to_string(),
+            signal_bar_time: signal.bar_time,
+            execution_bucket: signal.bar_time + 240,
+            params: StrategyParams::default_pair().0,
+            signal,
+        };
+        let restored: PendingPaperEntry = serde_json::from_str(&serde_json::to_string(&pending).unwrap()).unwrap();
+        assert_eq!(restored, pending);
+        assert!(restored.execution_bucket > restored.signal_bar_time);
     }
 }
 
@@ -303,6 +339,19 @@ pub struct PaperPosition {
     pub funding_pnl: f64,
 }
 
+/// A completed-candle entry signal waiting for the first quote in the next
+/// aggregate bucket. Persisting the complete signal makes restart behavior
+/// deterministic and prevents a historical signal from being re-derived at a
+/// later price.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PendingPaperEntry {
+    pub symbol: String,
+    pub signal_bar_time: i64,
+    pub execution_bucket: i64,
+    pub params: StrategyParams,
+    pub signal: StrategySignal,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GridLevels {
     pub bottom: f64,
@@ -312,7 +361,7 @@ pub struct GridLevels {
     pub levels: Vec<f64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StrategySignal {
     pub bar_time: i64,
     pub open: f64,

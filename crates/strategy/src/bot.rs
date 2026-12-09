@@ -8,12 +8,13 @@ use crate::exits::{
 use crate::grid::{evaluate_signals, get_market_session_phase, utc_to_us_eastern};
 use crate::model::TradeDirection;
 use crate::model::{
-    BacktestResult, DEFAULT_TESTING_BALANCE, GridLevels, MarketSessionPhase, PaperPosition, SignalAlert,
-    SignalAlertType, StrategyParams, SymbolPaperConfig, Trade, TradeStrategySnapshot,
+    BacktestResult, DEFAULT_TESTING_BALANCE, GridLevels, MarketSessionPhase, PaperPosition, PendingPaperEntry,
+    SignalAlert, SignalAlertType, StrategyParams, SymbolPaperConfig, Trade, TradeStrategySnapshot,
 };
 use crate::optimizer::{
     STRATEGY_INTERVALS, aggregate_bars, format_interval_label, generate_jepa_informed_candidates,
-    is_promotion_eligible, merge_bar_series, normalize_strategy_interval, resolve_interval_bars, strategy_timeframe,
+    is_active_promotion_eligible, is_promotion_eligible, merge_bar_series, normalize_strategy_interval,
+    resolve_interval_bars, strategy_timeframe,
 };
 use crate::storage::{
     load_latest_unified_promoted, load_symbol_strategy, load_trading_system, save_symbol_strategy, save_trading_system,
@@ -236,6 +237,8 @@ struct PersistedPaperState {
     last_traded_bar_time: HashMap<String, i64>,
     last_alerted_bar_time: HashMap<String, i64>,
     #[serde(default)]
+    pending_entries: HashMap<String, PendingPaperEntry>,
+    #[serde(default)]
     last_backtest_completed_ts: Option<i64>,
     #[serde(default)]
     last_session_open: Option<bool>,
@@ -366,6 +369,9 @@ pub struct PaperTradingBot {
     /// Strictly enforces: ONLY ONE alert and ONE trade per new signal/bar. Never re-flags old bars.
     pub last_traded_bar_time: HashMap<String, i64>,
     pub last_alerted_bar_time: HashMap<String, i64>,
+    /// Completed-candle entries waiting for the first quote in the next
+    /// aggregate bucket. Persisted to survive restart without re-firing.
+    pub pending_entries: HashMap<String, PendingPaperEntry>,
     /// Accumulated 1-minute candle history per symbol (seeded with 1,000 candles, appending new ones).
     pub candle_history: HashMap<String, Vec<Bar>>,
     last_saved_1m_sig: HashMap<String, (i64, u64, u64, u64, u64, u64)>,
@@ -435,6 +441,7 @@ impl PaperTradingBot {
             recent_alerts: Vec::new(),
             last_traded_bar_time: HashMap::new(),
             last_alerted_bar_time: HashMap::new(),
+            pending_entries: HashMap::new(),
             candle_history: HashMap::new(),
             last_saved_1m_sig: HashMap::new(),
             last_jepa_bar_ts: HashMap::new(),
@@ -702,6 +709,7 @@ impl PaperTradingBot {
             recent_alerts: self.recent_alerts.clone(),
             last_traded_bar_time: self.last_traded_bar_time.clone(),
             last_alerted_bar_time: self.last_alerted_bar_time.clone(),
+            pending_entries: self.pending_entries.clone(),
             last_backtest_completed_ts: self.last_backtest_completed_ts,
             last_session_open: self.last_session_open,
             strategy_lock_until_ts: self.strategy_lock_until_ts,
@@ -760,6 +768,7 @@ impl PaperTradingBot {
         }
         self.last_traded_bar_time = state.last_traded_bar_time;
         self.last_alerted_bar_time = state.last_alerted_bar_time;
+        self.pending_entries = state.pending_entries;
         self.last_backtest_completed_ts = state.last_backtest_completed_ts;
         self.last_session_open = state.last_session_open;
         self.strategy_lock_until_ts = state.strategy_lock_until_ts;
@@ -1215,20 +1224,29 @@ impl PaperTradingBot {
                                 0,
                             )
                         });
-                        let short = scope.spawn(|| {
-                            best_in_sample_candidate(
-                                symbol,
-                                iv,
-                                train_bars,
-                                Some(bars),
-                                train_short_mask,
-                                &eval_short_ai_mask[..train_count],
-                                capital,
-                                short_candidates,
-                                0,
-                            )
-                        });
-                        (long.join().ok().flatten(), short.join().ok().flatten())
+                        let long_result = long.join().ok().flatten();
+                        let short_result = if tr_data::LONG_ONLY {
+                            None
+                        } else {
+                            scope
+                                .spawn(|| {
+                                    best_in_sample_candidate(
+                                        symbol,
+                                        iv,
+                                        train_bars,
+                                        Some(bars),
+                                        train_short_mask,
+                                        &eval_short_ai_mask[..train_count],
+                                        capital,
+                                        short_candidates,
+                                        0,
+                                    )
+                                })
+                                .join()
+                                .ok()
+                                .flatten()
+                        };
+                        (long_result, short_result)
                     });
                     let _ = crate::storage::record_optimizer_direction_run(
                         &self.config_root,
@@ -1248,10 +1266,32 @@ impl PaperTradingBot {
                             .count(),
                     );
                     let fold_oos = match (long_best.as_ref(), short_best.as_ref()) {
+                        (Some((long_params, _, _, _long_train)), _) if tr_data::LONG_ONLY => {
+                            let disabled_short = vec![false; eval_bars.len()];
+                            run_combined_backtest_range_with_intrabar(
+                                symbol,
+                                iv,
+                                &eval_bars,
+                                Some(bars),
+                                long_params,
+                                long_params,
+                                running_cap,
+                                tr_data::EXECUTION_ALLOCATION,
+                                tr_data::BACKTEST_SLIPPAGE_BPS,
+                                tr_data::EXECUTION_COMMISSION,
+                                &eval_long_jepa_mask,
+                                &disabled_short,
+                                &eval_long_ai_mask,
+                                &eval_short_ai_mask,
+                                Some(start_ts),
+                                end_ts,
+                                Some(crate::model::TradeDirection::Long),
+                            )
+                        }
                         (Some((long_params, _, _, _long_train)), Some((short_params, _, _, _short_train))) => {
-                            // The unified optimizer tests both long and short
-                            // core strategies directly. Directional pivoting
-                            // is intentionally removed from execution.
+                            // Long-only production optimization uses the long
+                            // core strategy directly; short research rows are
+                            // retained only for audit compatibility.
                             let pivot = None;
                             run_combined_backtest_range_with_intrabar(
                                 symbol,
@@ -1388,10 +1428,14 @@ impl PaperTradingBot {
                     })
                     .max_by(|(_, a), (_, b)| a.total_return_pct.total_cmp(&b.total_return_pct))
             };
-            if let (Some((long_params, _)), Some((short_params, _))) = (
-                choose_directional(crate::model::TradeDirection::Long),
-                choose_directional(crate::model::TradeDirection::Short),
-            ) {
+            let long_choice = choose_directional(crate::model::TradeDirection::Long);
+            let short_choice =
+                (!tr_data::LONG_ONLY).then(|| choose_directional(crate::model::TradeDirection::Short)).flatten();
+            if let Some((long_params, _)) = long_choice {
+                let short_params = short_choice.map(|(params, _)| params).unwrap_or_else(|| StrategyParams {
+                    direction: crate::model::TradeDirection::Short,
+                    ..long_params.clone()
+                });
                 let long_result = run_combined_backtest_range_with_intrabar(
                     symbol,
                     iv,
@@ -1430,7 +1474,11 @@ impl PaperTradingBot {
                 .iter()
                 .find(|candidate| matches!(candidate.direction, crate::model::TradeDirection::Short))
                 .cloned();
-            if let (Some(long_params), Some(short_params)) = (long_params, short_params) {
+            if let Some(long_params) = long_params {
+                let short_params = short_params.unwrap_or_else(|| StrategyParams {
+                    direction: crate::model::TradeDirection::Short,
+                    ..long_params.clone()
+                });
                 let fallback_long_jepa = crate::jepa::evaluate_jepa_causal_mask_for_direction(bars, false);
                 let disabled = vec![false; bars.len()];
                 let long_result = run_combined_backtest_range_with_intrabar(
@@ -1507,9 +1555,11 @@ impl PaperTradingBot {
             );
             // Only a genuinely replayed, directionally complete unified pair
             // can become active. Never activate a long side by itself.
-            let pair_valid = is_promotion_eligible(&combined)
-                && long_result.params.direction == crate::model::TradeDirection::Long
-                && short_result.params.direction == crate::model::TradeDirection::Short;
+            // In long-only production mode, the unused short research row is
+            // retained for audit compatibility but can neither veto nor
+            // qualify promotion. The active paper strategy is judged solely
+            // on the causal long replay that it can actually execute.
+            let pair_valid = is_active_promotion_eligible(&long_result, &short_result, &combined);
             if pair_valid {
                 let _ = crate::storage::save_unified_strategy_pair(
                     &self.config_root,
@@ -2537,6 +2587,13 @@ impl PaperTradingBot {
                     // direction of a fast take-profit exit.
                     executable_exit_price = Some(risk_tracker.executable_exit_price(r, current_price));
                 }
+                if tr_data::LONG_ONLY && short {
+                    // A legacy/restored short must never remain open under the
+                    // long-only production rule. Flatten it at the current
+                    // marketable buy quote before considering any entry.
+                    risk_reason = Some("LONG_ONLY_RESTORED_SHORT");
+                    executable_exit_price = live_bbo.map(|(_, ask)| ask).or(Some(current_price));
+                }
                 // Persist the ratchet after evaluating this quote. The live
                 // loop recreates the tracker on every tick, so both long and
                 // short trailing peaks must be copied back to the position.
@@ -2735,18 +2792,43 @@ impl PaperTradingBot {
                     continue;
                 }
 
-                // Evaluate both directions on every completed candle. If both
-                // fire, the promoted active direction is the deterministic
-                // tie-break; no external model stance is consulted.
-                let decision = select_signal_decision(active_short, latest_long_signal, latest_short_signal);
-                // A grid cross is only an entry candidate. Require the causal
-                // JEPA direction mask for the same completed candle so a
-                // long cannot fire into a bearish forecast (or vice versa).
-                let (entry_params, entry_signal) = match decision {
-                    SignalDecision::Long => (&long_params, entry_long_signal),
-                    SignalDecision::Short => (&short_params, entry_short_signal),
-                    SignalDecision::None => (&long_params, None),
-                };
+                // A completed-candle signal is persisted first. It can only
+                // execute on the first quote in the immediately following
+                // aggregate bucket; it is never filled on the signal tick.
+                let bucket_seconds = (strat_interval.max(1) as i64) * 60;
+                let current_bucket = now_ts - now_ts.rem_euclid(bucket_seconds);
+                let pending = self.pending_entries.get(&sym).cloned();
+                if pending.is_none() {
+                    if let Some(sig) = entry_long_signal {
+                        if tr_data::LONG_ONLY {
+                            self.pending_entries.insert(
+                                sym.clone(),
+                                PendingPaperEntry {
+                                    symbol: sym.clone(),
+                                    signal_bar_time: sig.bar_time,
+                                    execution_bucket: sig.bar_time + bucket_seconds,
+                                    params: long_params.clone(),
+                                    signal: sig.clone(),
+                                },
+                            );
+                            let _ = self.persist_state();
+                        }
+                    }
+                    continue;
+                }
+                let pending = pending.expect("pending entry checked above");
+                if current_bucket < pending.execution_bucket {
+                    continue;
+                }
+                if current_bucket > pending.execution_bucket {
+                    // The first quote in the required bucket was missed. Do
+                    // not enter late using a stale signal.
+                    self.pending_entries.remove(&sym);
+                    let _ = self.persist_state();
+                    continue;
+                }
+                let entry_params = &pending.params;
+                let entry_signal = Some(&pending.signal);
                 let bar_time = entry_signal.map(|s| s.bar_time).unwrap_or(0);
                 let already_traded_bar =
                     !can_act_on_completed_bar(self.last_traded_bar_time.get(&sym).copied(), bar_time);
@@ -2777,7 +2859,7 @@ impl PaperTradingBot {
                         );
                         continue;
                     }
-                    // Direction comes only from the unified long/short signal.
+                    // Direction comes only from the active long signal.
                     // JEPA telemetry remains persisted for research and exits,
                     // but cannot create an independent trading decision.
                     let entry_price = if sym == tr_data::BYBIT_SYMBOL {
@@ -2896,6 +2978,7 @@ impl PaperTradingBot {
                                 funding_pnl: 0.0,
                             };
                             self.positions.insert(sym.clone(), new_pos);
+                            self.pending_entries.remove(&sym);
 
                             self.last_traded_bar_time.insert(sym.clone(), bar_time);
                             self.last_alerted_bar_time.insert(sym.clone(), bar_time);

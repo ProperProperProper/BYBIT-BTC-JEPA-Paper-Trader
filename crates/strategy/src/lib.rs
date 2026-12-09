@@ -47,8 +47,9 @@ pub use optimizer::{
     MAX_PROMOTION_DRAWDOWN_PCT, QualificationResult, STRATEGY_INTERVALS, active_intervals_for_ts, aggregate_bars,
     evaluate_alpha_strat_qualification, evaluate_promotion_gate, format_interval_label, generate_candidates,
     generate_jepa_informed_candidates, generate_ranked_proposals, generate_ranked_proposals_with_dir,
-    generate_ranked_proposals_with_history, is_promotion_eligible, merge_bar_series, normalize_strategy_interval,
-    resolve_interval_bars, run_interval_sweep, run_interval_sweep_with_hourly, strategy_timeframe,
+    generate_ranked_proposals_with_history, is_active_promotion_eligible, is_promotion_eligible, merge_bar_series,
+    normalize_strategy_interval, resolve_interval_bars, run_interval_sweep, run_interval_sweep_with_hourly,
+    strategy_timeframe,
 };
 pub use runner::{BotCommand, BotSnapshot, PaperTradingRunner};
 pub use storage::{

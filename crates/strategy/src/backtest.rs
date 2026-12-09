@@ -322,11 +322,19 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
     let slip = slippage_bps / 10000.0;
     let mut peak_equity = capital;
     let mut max_drawdown: f64 = 0.0;
-    let mut candle_cursor = 0usize;
     let mut last_in_window_sig: Option<&crate::model::StrategySignal> = None;
     let first_ts = oos_start_ts.unwrap_or_else(|| candles.first().map(|bar| bar.ts).unwrap_or(0));
     let last_ts = oos_end_ts.unwrap_or_else(|| candles.last().map(|bar| bar.ts).unwrap_or(first_ts));
     let funding_events = persisted_funding_events(first_ts, last_ts);
+    let bbo_events = if !cfg!(test) {
+        tr_data::BarCache::open(tr_data::runtime_dir().join("bars.sqlite3"))
+            .ok()
+            .and_then(|cache| cache.load_market_events("bbo", first_ts, last_ts).ok())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let bbo_snapshots = parse_causal_bbo_snapshots(&bbo_events);
     let mut funding_index = 0usize;
     let mut funding_pnl = 0.0;
     // Signals are known only after their candle closes.  Queue them for the
@@ -335,32 +343,32 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
     let mut pending_exit_signal = false;
     let mut pending_entry_grid: Option<crate::model::GridLevels> = None;
     let is_short = matches!(params.direction, TradeDirection::Short);
-    for sig in &signals {
-        while candle_cursor < candles.len() && candles[candle_cursor].ts < sig.bar_time {
-            candle_cursor += 1;
-        }
+    for (candle_index, candle) in candles.iter().enumerate() {
+        let sig = signals.iter().find(|signal| signal.bar_time == candle.ts);
         if let Some(cutoff) = oos_start_ts
-            && sig.bar_time < cutoff
+            && candle.ts < cutoff
         {
             continue;
         }
         if let Some(end_ts) = oos_end_ts
-            && sig.bar_time >= end_ts
+            && candle.ts >= end_ts
         {
             break;
         }
-        last_in_window_sig = Some(sig);
-        let execution_open = candles.get(candle_cursor).map(|c| c.open).unwrap_or(sig.open);
+        if let Some(signal) = sig {
+            last_in_window_sig = Some(signal);
+        }
+        let execution_open = candle.open;
         let execute_exit_signal = std::mem::take(&mut pending_exit_signal);
         let execute_entry_grid = pending_entry_grid.take();
         // Bybit funding is settled at the persisted event timestamp. Apply it
         // once, before this candle's execution, using the same mark proxy and
         // sign convention as paper: positive funding is paid by longs and
         // received by shorts.
-        while funding_index < funding_events.len() && funding_events[funding_index].ts <= sig.bar_time {
+        while funding_index < funding_events.len() && funding_events[funding_index].ts <= candle.ts {
             if position_qty > 0.0 {
                 let event = funding_events[funding_index];
-                let signed = crate::model::funding_cashflow(params.direction, sig.close * position_qty, event.rate);
+                let signed = crate::model::funding_cashflow(params.direction, candle.close * position_qty, event.rate);
                 cash += signed;
                 funding_pnl += signed;
             }
@@ -376,7 +384,7 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
             // levels: long stops are hit on the low before a high target;
             // short stops are hit on the high before a low target.
             if let Some(tracker) = risk_tracker.as_mut() {
-                let intrabar_path = if is_short { [sig.high, sig.low] } else { [sig.low, sig.high] };
+                let intrabar_path = if is_short { [candle.high, candle.low] } else { [candle.low, candle.high] };
                 for price in intrabar_path {
                     if let Some(r) = tracker.evaluate_intrabar_exit(price) {
                         risk_reason = Some(r);
@@ -389,20 +397,20 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
             // Note: Positions are NOT closed at end of session (ride overnight/swing trades).
             // `exit_signal` is already direction-aware and mirrors the configured
             // ExitMode for shorts instead of reusing the opposite entry signal.
-            let jepa = crate::jepa::evaluate_jepa(&candles[..=candle_cursor]);
+            let jepa = crate::jepa::evaluate_jepa(&candles[..=candle_index]);
             let action = adaptive_exit_decision(AdaptiveExitInput {
                 direction: params.direction,
                 entry_price,
-                current_price: hard_exit_price.unwrap_or(sig.close),
+                current_price: hard_exit_price.unwrap_or(candle.close),
                 qty: position_qty,
                 initial_qty,
                 exit_stage,
-                bar_time: sig.bar_time,
+                bar_time: candle.ts,
                 last_exit_bar_time,
                 risk_reason,
                 strategy_exit: execute_exit_signal,
                 reversal: false,
-                grid: Some(&sig.grid),
+                grid: sig.map(|signal| &signal.grid),
                 jepa: jepa.as_ref(),
             });
             let (exit_qty, reason, full_exit) = match action {
@@ -420,11 +428,17 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
                 let base_exit = if execute_exit_signal {
                     // Strategy exits are known only after the prior candle closes
                     // and execute at the next candle's available open, matching paper.
-                    execution_open
+                    causal_bbo_fill(&bbo_snapshots, candle.ts, is_short, execution_open, slip)
                 } else {
-                    hard_exit_price.unwrap_or(sig.close)
+                    hard_exit_price.unwrap_or(candle.close)
                 };
-                let exit_p = if is_short { base_exit * (1.0 + slip) } else { base_exit * (1.0 - slip) };
+                let exit_p = if execute_exit_signal {
+                    base_exit
+                } else if is_short {
+                    base_exit * (1.0 + slip)
+                } else {
+                    base_exit * (1.0 - slip)
+                };
                 let exit_comm = if commission > 0.0 {
                     commission
                 } else {
@@ -445,7 +459,7 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
 
                 trades.push(Trade {
                     entry_time: entry_time.clone(),
-                    exit_time: sig.bar_time.to_string(),
+                    exit_time: candle.ts.to_string(),
                     entry_price,
                     exit_price: exit_p,
                     qty: exit_qty,
@@ -459,13 +473,13 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
                         interval,
                         params: params.clone(),
                         entry_grid: grid,
-                        exit_grid: Some(sig.grid.clone()),
+                        exit_grid: sig.map(|signal| signal.grid.clone()),
                     }),
                 });
 
                 position_qty -= exit_qty;
                 exit_stage = exit_stage.saturating_add(1);
-                last_exit_bar_time = Some(sig.bar_time);
+                last_exit_bar_time = Some(candle.ts);
                 if full_exit || position_qty < tr_data::EXECUTION_QTY_STEP {
                     position_qty = 0.0;
                     initial_qty = 0.0;
@@ -485,7 +499,7 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
             // Match paper's marketable execution side: long buys pay the ask
             // and short sells hit the bid. The fixed impact is the fallback
             // when historical BBO snapshots are unavailable.
-            let fill_p = if is_short { execution_open * (1.0 - slip) } else { execution_open * (1.0 + slip) };
+            let fill_p = causal_bbo_fill(&bbo_snapshots, candle.ts, !is_short, execution_open, slip);
             let fee_rate = if commission > 0.0 { 0.0 } else { tr_data::TAKER_FEE_RATE };
             let leverage = tr_data::ISOLATED_LEVERAGE as f64;
             let unit_cost = fill_p * (1.0 / leverage + fee_rate);
@@ -497,7 +511,7 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
                 0.0
             };
             if qty > 0.0 {
-                let effective_params = dynamic_entry_params(params, &candles[..candle_cursor]);
+                let effective_params = dynamic_entry_params(params, &candles[..=candle_index]);
                 let notional = qty * fill_p;
                 let entry_comm =
                     if commission > 0.0 { commission } else { tr_data::calculate_bybit_execution_fee(notional, false) };
@@ -508,7 +522,7 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
                 entry_fee_total = entry_comm;
                 exit_stage = 0;
                 last_exit_bar_time = None;
-                entry_time = candles[candle_cursor].ts.to_string();
+                entry_time = candle.ts.to_string();
                 let target = if is_short {
                     fill_p * (1.0 - effective_params.take_profit_pct)
                 } else {
@@ -524,18 +538,21 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
         // JEPA is predictive/vetting telemetry and a protective-exit input. It
         // is not an unconditional entry veto; paper and backtest must share the
         // same core-signal entry contract.
-        let _jepa_vetting = mask_allows(jepa_allow_entry, candle_cursor);
+        let _jepa_vetting = mask_allows(jepa_allow_entry, candle_index);
         let _ = _unused_mask;
-        if position_qty == 0.0 && !exit_occurred && sig.long_signal {
-            pending_entry_grid = Some(sig.grid.clone());
+        if position_qty == 0.0 && !exit_occurred && sig.is_some_and(|signal| signal.long_signal) {
+            pending_entry_grid = sig.map(|signal| signal.grid.clone());
         }
-        if position_qty > 0.0 && !exit_occurred && sig.exit_signal {
+        if position_qty > 0.0 && !exit_occurred && sig.is_some_and(|signal| signal.exit_signal) {
             pending_exit_signal = true;
         }
 
         // Track running equity and drawdown
-        let unrealized =
-            if is_short { (entry_price - sig.close) * position_qty } else { (sig.close - entry_price) * position_qty };
+        let unrealized = if is_short {
+            (entry_price - candle.close) * position_qty
+        } else {
+            (candle.close - entry_price) * position_qty
+        };
         let current_equity = cash + (entry_price * position_qty / tr_data::ISOLATED_LEVERAGE as f64) + unrealized;
         if current_equity > peak_equity {
             peak_equity = current_equity;
