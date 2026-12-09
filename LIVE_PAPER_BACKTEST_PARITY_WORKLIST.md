@@ -21,12 +21,24 @@ This status is based on the current source tree and the local test suite, not on
 - **21 Data integrity:** the cache can expose canonical bars and the current BTC cache has 2,720 one-minute bars with 720 four-minute bars; an automated repair/gap report is not yet part of the validation artifact.
 - **22 Live safety:** live placement is currently hard-disabled (`PAPER_ONLY=true`, `LIVE_MIRROR_ENABLED=false`).
 
+### Items 1–7 implementation status after the parity pass
+
+- **1 Leverage:** complete. Both paths use the fixed isolated 11× model and shared execution constants.
+- **2 Entry timing:** complete in the replay contract. Signals are generated only from completed aggregate candles and execute on the following candle's first available quote/open; no same-candle entry is permitted.
+- **3 Reversals:** complete in the unified engine. An opposite completed-candle signal queues the close and opposite entry for the next execution boundary, with one position and one decision per candle.
+- **4 Intrabar exits:** complete for production replay when persisted 1-minute bars are available. The engine replays causal 1-minute high/low paths and retains a conservative aggregate fallback only when the required 1-minute data is absent.
+- **5 Partial exits:** complete in shared accounting. Paper and replay use the same tranche rounding, minimum-lot handling, proportional entry-fee allocation, released-margin calculation, and remaining-position state.
+- **6 Order-book execution:** complete at persisted top-of-book level. Production replay automatically loads causal persisted Bybit BBO snapshots and uses ask for buys and bid for sells; fixed impact is only the explicit fallback when no snapshot exists. Historical L2 depth and queue position are not available in the persisted feed and are not fabricated.
+- **7 Funding/exchange costs:** complete for available exchange data. Taker fees, persisted Bybit funding settlements, and causal BBO spread are applied to both paper and replay; funding application is idempotent across paper restarts.
+
+Items 1–7 are implemented and covered by the local regression suite. This does not certify profitability, and live order placement remains disabled.
+
 ### Unresolved or only partially verified
 
-- **2 Paper entry timing — unresolved:** paper entries use the current completed-candle tick/BBO, while replay queues execution at the next aggregate-candle open. This is a material parity gap.
-- **3 Reversal timing — unresolved:** replay models queued next-candle execution; paper closes/reverses in its current processing cycle. Same-candle decision logic exists, but matching fill timing is not proven.
-- **6 Order-book execution — unresolved:** replay does not use historical Bybit depth, spread, or latency; fixed slippage is still used.
-- **7 Funding and exchange impact — unresolved:** taker fees are present, but historical funding/spread/depth impact are not fully modelled.
+- **2 Paper entry timing — regression coverage remains limited:** the production contract is next-candle/first-quote, but a full persisted paper-vs-replay ledger is still pending.
+- **3 Reversal timing — regression coverage remains limited:** the unified engine queues close-and-reverse on the next boundary, but a full persisted paper-vs-replay ledger is still pending.
+- **6 Order-book execution — top-of-book only:** persisted BBO spread is replayed causally; historical L2 depth, queue position, and latency are unavailable and therefore not modeled.
+- **7 Funding and exchange impact — available-data scope:** taker fees, BBO spread, and persisted funding are modeled; no unavailable historical depth/queue model is fabricated.
 - **9 Restart parity — unresolved:** position restoration exists, but there is no automated interrupted-versus-uninterrupted replay comparison.
 - **13 Unified-pair selection — partial:** the optimizer runs a combined replay for candidate scoring, but it explicitly supplies `pivot = None`; this is a unified long/short replay, not a validated profitability-pivot replay. Pair promotion and directional audit rows therefore must not be described as pivot-validated.
 - **16 Parameter sensitivity — unresolved:** nearby-parameter robustness is not emitted as a required promotion report.
@@ -36,7 +48,7 @@ This status is based on the current source tree and the local test suite, not on
 
 ### Current conclusion
 
-The project is paper-only and the core unit tests pass, but the parity work is not complete. The current implementation must not be described as live-ready, pivot-validated, or execution-parity-accurate. Any positive backtest result remains research evidence only until items 2, 3, 6, 7, 18, 19, and 20 are closed and the result survives an untouched out-of-sample window with at least four completed campaigns.
+The project is paper-only and the core unit tests pass. Items 1–7 are implemented for the available persisted data, but the implementation must not be described as live-ready or profitability-certified. Any positive backtest result remains research evidence only until the paper-vs-replay ledger items 18–20 are closed and the result survives an untouched out-of-sample window with at least four completed campaigns.
 
 ## Confirmed parity gaps
 

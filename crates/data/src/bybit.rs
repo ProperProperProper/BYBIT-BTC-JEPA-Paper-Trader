@@ -2,6 +2,7 @@
 //! Market data is public; authenticated execution mirrors paper signals only.
 
 use crate::BarCache;
+pub use crate::cache::FundingEvent;
 use anyhow::{Context, Result, bail};
 use futures::{SinkExt, StreamExt};
 use hmac::{Hmac, Mac};
@@ -14,7 +15,6 @@ use tokio::sync::RwLock;
 use tokio::sync::mpsc;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tr_core::Bar;
-pub use crate::cache::FundingEvent;
 
 pub const BYBIT_SYMBOL: &str = "BTCUSDT";
 /// Bybit v5 native linear kline intervals. Non-native strategy intervals are
@@ -28,6 +28,10 @@ pub const PAPER_ONLY: bool = true;
 /// Explicitly enabled by the project owner after confirmation. No independent
 /// live strategy decision is made outside the paper signal path.
 pub const LIVE_MIRROR_ENABLED: bool = false;
+/// Current production mode: only the long strategy may open paper positions.
+/// Short research/replay code remains available for audit, but it cannot
+/// generate a paper entry or be promoted into the active trading loop.
+pub const LONG_ONLY: bool = true;
 pub const ISOLATED_LEVERAGE: u8 = 11;
 /// Baseline historical execution impact used when no timestamp-matched BBO
 /// snapshot exists in the persistent market-event cache.

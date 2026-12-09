@@ -1,12 +1,12 @@
 use crate::backtest::{
-    run_backtest_with_jepa_and_ai_mask,
-    run_combined_backtest_range_with_intrabar, stitch_walk_forward_results,
+    run_backtest_with_jepa_and_ai_mask, run_combined_backtest_range_with_intrabar, stitch_walk_forward_results,
 };
 use crate::exits::{
     AdaptiveExitAction, AdaptiveExitInput, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
     rounded_partial_qty,
 };
 use crate::grid::{evaluate_signals, get_market_session_phase, utc_to_us_eastern};
+use crate::model::TradeDirection;
 use crate::model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, GridLevels, MarketSessionPhase, PaperPosition, SignalAlert,
     SignalAlertType, StrategyParams, SymbolPaperConfig, Trade, TradeStrategySnapshot,
@@ -15,10 +15,8 @@ use crate::optimizer::{
     STRATEGY_INTERVALS, aggregate_bars, format_interval_label, generate_jepa_informed_candidates,
     is_promotion_eligible, merge_bar_series, normalize_strategy_interval, resolve_interval_bars, strategy_timeframe,
 };
-use crate::model::TradeDirection;
 use crate::storage::{
-    load_latest_unified_promoted, load_symbol_strategy, load_trading_system,
-    save_symbol_strategy, save_trading_system,
+    load_latest_unified_promoted, load_symbol_strategy, load_trading_system, save_symbol_strategy, save_trading_system,
 };
 use anyhow::{Result, bail};
 use chrono::Timelike;
@@ -140,10 +138,9 @@ fn best_in_sample_candidate_serial(
         );
         let qualified = is_promotion_eligible(&tr_res);
         let score = tr_res.total_return_pct - tr_res.max_drawdown * 1e-6;
-        if best
-            .as_ref()
-            .is_none_or(|(_, old_q, old_score, _)| (qualified && !*old_q) || (qualified == *old_q && score > *old_score))
-        {
+        if best.as_ref().is_none_or(|(_, old_q, old_score, _)| {
+            (qualified && !*old_q) || (qualified == *old_q && score > *old_score)
+        }) {
             best = Some((cand, qualified, score, tr_res));
         }
         let completed = completed + 1;
@@ -1089,8 +1086,16 @@ impl PaperTradingBot {
             tr_data::EXECUTION_ALLOCATION,
             tr_data::BACKTEST_SLIPPAGE_BPS,
             tr_data::EXECUTION_COMMISSION,
-            if matches!(best_params.direction, crate::model::TradeDirection::Long) { &baseline_mask } else { &disabled_baseline_mask },
-            if matches!(best_params.direction, crate::model::TradeDirection::Short) { &baseline_mask } else { &disabled_baseline_mask },
+            if matches!(best_params.direction, crate::model::TradeDirection::Long) {
+                &baseline_mask
+            } else {
+                &disabled_baseline_mask
+            },
+            if matches!(best_params.direction, crate::model::TradeDirection::Short) {
+                &baseline_mask
+            } else {
+                &disabled_baseline_mask
+            },
             &baseline_ai_mask,
             &baseline_ai_mask,
             initial_cutoff_ts,
@@ -1249,11 +1254,23 @@ impl PaperTradingBot {
                             // is intentionally removed from execution.
                             let pivot = None;
                             run_combined_backtest_range_with_intrabar(
-                                symbol, iv, &eval_bars, Some(bars), long_params, short_params,
-                                running_cap, tr_data::EXECUTION_ALLOCATION, tr_data::BACKTEST_SLIPPAGE_BPS, tr_data::EXECUTION_COMMISSION,
-                                &eval_long_jepa_mask, &eval_short_jepa_mask,
-                                &eval_long_ai_mask, &eval_short_ai_mask,
-                                Some(start_ts), end_ts, pivot,
+                                symbol,
+                                iv,
+                                &eval_bars,
+                                Some(bars),
+                                long_params,
+                                short_params,
+                                running_cap,
+                                tr_data::EXECUTION_ALLOCATION,
+                                tr_data::BACKTEST_SLIPPAGE_BPS,
+                                tr_data::EXECUTION_COMMISSION,
+                                &eval_long_jepa_mask,
+                                &eval_short_jepa_mask,
+                                &eval_long_ai_mask,
+                                &eval_short_ai_mask,
+                                Some(start_ts),
+                                end_ts,
+                                pivot,
                             )
                         }
                         _ => continue,
@@ -1284,8 +1301,16 @@ impl PaperTradingBot {
                                 tr_data::EXECUTION_ALLOCATION,
                                 tr_data::BACKTEST_SLIPPAGE_BPS,
                                 tr_data::EXECUTION_COMMISSION,
-                                if matches!(params.direction, crate::model::TradeDirection::Long) { &eval_long_jepa_mask } else { &disabled },
-                                if matches!(params.direction, crate::model::TradeDirection::Short) { &eval_short_jepa_mask } else { &disabled },
+                                if matches!(params.direction, crate::model::TradeDirection::Long) {
+                                    &eval_long_jepa_mask
+                                } else {
+                                    &disabled
+                                },
+                                if matches!(params.direction, crate::model::TradeDirection::Short) {
+                                    &eval_short_jepa_mask
+                                } else {
+                                    &disabled
+                                },
                                 &eval_long_ai_mask,
                                 &eval_short_ai_mask,
                                 Some(start_ts),
@@ -1343,8 +1368,16 @@ impl PaperTradingBot {
                             tr_data::EXECUTION_ALLOCATION,
                             tr_data::BACKTEST_SLIPPAGE_BPS,
                             tr_data::EXECUTION_COMMISSION,
-                            if matches!(direction, crate::model::TradeDirection::Long) { &eval_long_jepa_mask } else { &disabled },
-                            if matches!(direction, crate::model::TradeDirection::Short) { &eval_short_jepa_mask } else { &disabled },
+                            if matches!(direction, crate::model::TradeDirection::Long) {
+                                &eval_long_jepa_mask
+                            } else {
+                                &disabled
+                            },
+                            if matches!(direction, crate::model::TradeDirection::Short) {
+                                &eval_short_jepa_mask
+                            } else {
+                                &disabled
+                            },
                             &eval_long_ai_mask,
                             &eval_short_ai_mask,
                             None,
@@ -1746,10 +1779,8 @@ impl PaperTradingBot {
         // Backfill the authoritative Bybit settlement events alongside candles.
         // SQLite's (symbol, kind, timestamp) key makes this safe on every
         // scheduler retry and after application restarts.
-        if let Ok(events) = self
-            .bybit
-            .fetch_funding_history((now_ts - tr_data::TESTING_WINDOW_SECONDS) * 1_000, now_ts * 1_000)
-            .await
+        if let Ok(events) =
+            self.bybit.fetch_funding_history((now_ts - tr_data::TESTING_WINDOW_SECONDS) * 1_000, now_ts * 1_000).await
             && let Ok(mut cache) = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
         {
             for event in events {
@@ -2198,7 +2229,8 @@ impl PaperTradingBot {
         let now_ts = chrono::Utc::now().timestamp();
         if let Some(retry_at) = self.network_retry_after_ts {
             if now_ts < retry_at {
-                self.status_message = format!("PAPER PAUSED: Bybit unavailable; retrying in {} minutes", (retry_at - now_ts + 59) / 60);
+                self.status_message =
+                    format!("PAPER PAUSED: Bybit unavailable; retrying in {} minutes", (retry_at - now_ts + 59) / 60);
                 return Ok(None);
             }
             self.network_retry_after_ts = None;
@@ -2221,7 +2253,9 @@ impl PaperTradingBot {
                     self.paper_balance = live_bal;
                     self.live_bybit_balance = Some(live_bal);
                 }
-                Err(error) => tracing::warn!(%error, symbol = %active_norm, "failed to sync Bybit Unified wallet balance"),
+                Err(error) => {
+                    tracing::warn!(%error, symbol = %active_norm, "failed to sync Bybit Unified wallet balance")
+                }
             }
         }
 
@@ -2239,23 +2273,20 @@ impl PaperTradingBot {
         let mut executed_event = None;
 
         for sym in symbols_to_check {
-            let live_bbo = if sym.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL) {
-                self.bybit.best_bid_ask().await
-            } else {
-                None
-            };
+            let live_bbo =
+                if sym.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL) { self.bybit.best_bid_ask().await } else { None };
             let current_price = match live_bbo.map(|(bid, ask)| (bid + ask) * 0.5) {
                 Some(mid) => mid,
                 None => match self.fetch_last_price_qfex(&sym).await {
-                Ok(px) => px,
-                Err(e) => {
-                    if sym == active_norm {
-                        self.status_message = format!("Bybit BTCUSDT quote error for {}: {e}", sym);
-                        self.network_retry_after_ts = Some(now_ts + 60 * 60);
-                        tracing::warn!(symbol = %sym, retry_after = now_ts + 60 * 60, "paper trading paused for one hour after quote failure");
+                    Ok(px) => px,
+                    Err(e) => {
+                        if sym == active_norm {
+                            self.status_message = format!("Bybit BTCUSDT quote error for {}: {e}", sym);
+                            self.network_retry_after_ts = Some(now_ts + 60 * 60);
+                            tracing::warn!(symbol = %sym, retry_after = now_ts + 60 * 60, "paper trading paused for one hour after quote failure");
+                        }
+                        continue;
                     }
-                    continue;
-                }
                 },
             };
             if current_price <= 0.0 || current_price.is_nan() {
@@ -2284,7 +2315,8 @@ impl PaperTradingBot {
             // active across the full 24x7 paper-trading loop; equity-market session clocks
             // must never alter crypto strategy cadence.
             let strat_interval = normalize_strategy_interval(raw_interval);
-            let active_short = matches!(strat_params.direction, crate::model::TradeDirection::Short);
+            let active_short =
+                !tr_data::LONG_ONLY && matches!(strat_params.direction, crate::model::TradeDirection::Short);
             let (long_params, short_params) = latest_unified
                 .as_ref()
                 .map(|(_, long, short, _)| (long.clone(), short.clone()))
@@ -2399,7 +2431,9 @@ impl PaperTradingBot {
             // A signal is actionable only on the newest completed aggregate
             // candle. Never carry a historical cross forward into a later tick.
             let latest_long_signal = long_signals.iter().rev().find(|signal| signal.bar_time == decision_bar_time);
-            let latest_short_signal = short_signals.iter().rev().find(|signal| signal.bar_time == decision_bar_time);
+            let latest_short_signal = (!tr_data::LONG_ONLY)
+                .then(|| short_signals.iter().rev().find(|signal| signal.bar_time == decision_bar_time))
+                .flatten();
             let latest_signal = if active_short { latest_short_signal } else { latest_long_signal };
             // No profitability pivot or directional veto is used in execution.
             // Both independently optimized core strategies may signal; the
@@ -2418,16 +2452,19 @@ impl PaperTradingBot {
                 if let Ok(cache) = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
                     && let Ok(events) = cache.load_funding_events(entry_ts, decision_bar_time)
                 {
-                    let short_position = pos
-                        .strategy_snapshot
-                        .as_ref()
-                        .is_some_and(|snapshot| matches!(snapshot.params.direction, crate::model::TradeDirection::Short));
+                    let short_position = pos.strategy_snapshot.as_ref().is_some_and(|snapshot| {
+                        matches!(snapshot.params.direction, crate::model::TradeDirection::Short)
+                    });
                     for event in events {
                         if pos.applied_funding_ts.contains(&event.ts) {
                             continue;
                         }
                         let signed = crate::model::funding_cashflow(
-                            if short_position { crate::model::TradeDirection::Short } else { crate::model::TradeDirection::Long },
+                            if short_position {
+                                crate::model::TradeDirection::Short
+                            } else {
+                                crate::model::TradeDirection::Long
+                            },
                             current_price * pos.qty,
                             event.rate,
                         );
@@ -2561,12 +2598,10 @@ impl PaperTradingBot {
 
                 if exit_qty > 0.0 {
                     let exit_price = executable_exit_price.unwrap_or_else(|| {
-                        live_bbo
-                            .map(|(bid, ask)| if short { ask } else { bid })
-                            .unwrap_or_else(|| {
-                                let slip = tr_data::PAPER_SLIPPAGE_BPS / 10_000.0;
-                                if short { current_price * (1.0 + slip) } else { current_price * (1.0 - slip) }
-                            })
+                        live_bbo.map(|(bid, ask)| if short { ask } else { bid }).unwrap_or_else(|| {
+                            let slip = tr_data::PAPER_SLIPPAGE_BPS / 10_000.0;
+                            if short { current_price * (1.0 + slip) } else { current_price * (1.0 - slip) }
+                        })
                     });
                     // Risk and JEPA exits are protective decisions and must not
                     // remain stranded behind a PostOnly order. Reversals and
@@ -2770,7 +2805,9 @@ impl PaperTradingBot {
                     // Bybit BTCUSDT quantity step is 0.001.
                     let mut qty = if unit_cost > 0.0 {
                         (available_cash / unit_cost / tr_data::EXECUTION_QTY_STEP).floor() * tr_data::EXECUTION_QTY_STEP
-                    } else { 0.0 };
+                    } else {
+                        0.0
+                    };
                     while qty >= tr_data::EXECUTION_QTY_STEP {
                         let notional = qty * entry_price;
                         let fee = tr_data::calculate_bybit_execution_fee(notional, false);

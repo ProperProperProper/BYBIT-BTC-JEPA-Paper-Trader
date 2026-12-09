@@ -320,9 +320,7 @@ pub const TAKE_PROFIT_EXECUTION_FACTOR: f64 = 0.70;
 
 /// Shared winner gate used by optimization, promotion, ranking, and storage.
 pub fn is_promotion_eligible(res: &BacktestResult) -> bool {
-    res.total_return_pct > 0.0
-        && res.max_drawdown.is_finite()
-        && res.max_drawdown < MAX_PROMOTION_DRAWDOWN_PCT
+    res.total_return_pct > 0.0 && res.max_drawdown.is_finite() && res.max_drawdown < MAX_PROMOTION_DRAWDOWN_PCT
 }
 
 /// Result of evaluating an instrument against Alpha Strategy quantitative requirements.

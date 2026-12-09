@@ -60,7 +60,8 @@ fn causal_bbo_fill(
     fallback: f64,
     fallback_slip: f64,
 ) -> f64 {
-    let bbo = snapshots.partition_point(|snapshot| snapshot.ts <= ts).checked_sub(1).and_then(|index| snapshots.get(index));
+    let bbo =
+        snapshots.partition_point(|snapshot| snapshot.ts <= ts).checked_sub(1).and_then(|index| snapshots.get(index));
     match bbo {
         Some(snapshot) if is_buy => snapshot.ask,
         Some(snapshot) => snapshot.bid,
@@ -71,7 +72,12 @@ fn causal_bbo_fill(
 
 fn dynamic_entry_params(params: &crate::model::StrategyParams, completed: &[Bar]) -> crate::model::StrategyParams {
     let mut adjusted = params.clone();
-    let (target, intervals) = crate::grid::market_adaptive_target(params.direction, completed, adjusted.take_profit_pct, adjusted.grid_intervals);
+    let (target, intervals) = crate::grid::market_adaptive_target(
+        params.direction,
+        completed,
+        adjusted.take_profit_pct,
+        adjusted.grid_intervals,
+    );
     adjusted.take_profit_pct = target;
     adjusted.grid_intervals = intervals;
     adjusted.stop_loss_pct = crate::grid::market_adaptive_stop(params.direction, completed, adjusted.stop_loss_pct);
@@ -485,9 +491,11 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
             let unit_cost = fill_p * (1.0 / leverage + fee_rate);
             let spend = if commission > 0.0 { (cash * allocation - commission).max(0.0) } else { cash * allocation };
             // Bybit BTCUSDT perpetual lot size is 0.001 with isolated 11x sizing.
-                let qty = if unit_cost > 0.0 {
-                    (spend / unit_cost / tr_data::EXECUTION_QTY_STEP).floor() * tr_data::EXECUTION_QTY_STEP
-                } else { 0.0 };
+            let qty = if unit_cost > 0.0 {
+                (spend / unit_cost / tr_data::EXECUTION_QTY_STEP).floor() * tr_data::EXECUTION_QTY_STEP
+            } else {
+                0.0
+            };
             if qty > 0.0 {
                 let effective_params = dynamic_entry_params(params, &candles[..candle_cursor]);
                 let notional = qty * fill_p;
@@ -501,7 +509,11 @@ pub fn run_backtest_range_with_jepa_and_ai_mask(
                 exit_stage = 0;
                 last_exit_bar_time = None;
                 entry_time = candles[candle_cursor].ts.to_string();
-                let target = if is_short { fill_p * (1.0 - effective_params.take_profit_pct) } else { fill_p * (1.0 + effective_params.take_profit_pct) };
+                let target = if is_short {
+                    fill_p * (1.0 - effective_params.take_profit_pct)
+                } else {
+                    fill_p * (1.0 + effective_params.take_profit_pct)
+                };
                 entry_grid = Some(crate::grid::target_grid(fill_p, target, effective_params.grid_intervals));
                 risk_tracker = Some(RiskTracker::new(symbol.to_string(), fill_p, qty, effective_params));
             }
@@ -708,9 +720,23 @@ pub fn run_combined_backtest_range_with_pivot(
     pivot: Option<TradeDirection>,
 ) -> BacktestResult {
     run_combined_backtest_range_with_intrabar(
-        symbol, interval, candles, None, long_params, short_params, capital,
-        allocation, slippage_bps, commission, long_jepa_mask, short_jepa_mask,
-        _long_unused_mask, _short_unused_mask, oos_start_ts, oos_end_ts, pivot,
+        symbol,
+        interval,
+        candles,
+        None,
+        long_params,
+        short_params,
+        capital,
+        allocation,
+        slippage_bps,
+        commission,
+        long_jepa_mask,
+        short_jepa_mask,
+        _long_unused_mask,
+        _short_unused_mask,
+        oos_start_ts,
+        oos_end_ts,
+        pivot,
     )
 }
 
@@ -738,9 +764,24 @@ pub fn run_combined_backtest_range_with_intrabar(
     pivot: Option<TradeDirection>,
 ) -> BacktestResult {
     run_combined_backtest_range_with_intrabar_and_bbo(
-        symbol, interval, candles, intrabar_1m, long_params, short_params, capital,
-        allocation, slippage_bps, commission, long_jepa_mask, short_jepa_mask,
-        _long_unused_mask, _short_unused_mask, oos_start_ts, oos_end_ts, pivot, &[],
+        symbol,
+        interval,
+        candles,
+        intrabar_1m,
+        long_params,
+        short_params,
+        capital,
+        allocation,
+        slippage_bps,
+        commission,
+        long_jepa_mask,
+        short_jepa_mask,
+        _long_unused_mask,
+        _short_unused_mask,
+        oos_start_ts,
+        oos_end_ts,
+        pivot,
+        &[],
     )
 }
 
@@ -807,7 +848,34 @@ pub fn run_combined_backtest_range_with_intrabar_and_bbo(
         aligned_signals.push((long_sig, short_sig));
     }
     let slip = slippage_bps / 10000.0;
-    let bbo_snapshots = parse_causal_bbo_snapshots(bbo_events);
+    // Production replay uses the same persisted public-feed observations as
+    // paper. Unit tests remain deterministic by supplying fixtures or by
+    // compiling with the test configuration, where no machine-local cache is
+    // consulted.
+    let persisted_bbo_events = if bbo_events.is_empty() && !cfg!(test) {
+        let start = candles.first().map(|bar| bar.ts).unwrap_or(0);
+        let end = candles.last().map(|bar| bar.ts + interval as i64 * 60).unwrap_or(start);
+        tr_data::BarCache::open(tr_data::runtime_dir().join("bars.sqlite3"))
+            .ok()
+            .and_then(|cache| cache.load_market_events("bbo", start, end).ok())
+            .unwrap_or_default()
+    } else {
+        bbo_events.to_vec()
+    };
+    let bbo_snapshots = parse_causal_bbo_snapshots(&persisted_bbo_events);
+    let first_ts = oos_start_ts.unwrap_or_else(|| candles.first().map(|bar| bar.ts).unwrap_or(0));
+    let last_ts =
+        oos_end_ts.unwrap_or_else(|| candles.last().map(|bar| bar.ts + interval as i64 * 60).unwrap_or(first_ts));
+    let funding_events = if !cfg!(test) {
+        tr_data::BarCache::open(tr_data::runtime_dir().join("bars.sqlite3"))
+            .ok()
+            .and_then(|cache| cache.load_funding_events(first_ts, last_ts).ok())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let mut funding_index = 0usize;
+    let mut funding_pnl = 0.0;
     let leverage = tr_data::ISOLATED_LEVERAGE as f64;
     let mut cash = capital;
     let mut position: Option<OpenPosition> = None;
@@ -834,6 +902,20 @@ pub fn run_combined_backtest_range_with_intrabar_and_bbo(
         let execution_open = candle.open;
         if long_sig.is_some() || short_sig.is_some() {
             last_in_window_sig = long_sig.or(short_sig);
+        }
+
+        // Funding settles against the open notional. Apply each persisted
+        // settlement once, before decisions on this completed candle, with
+        // positive rates paid by longs and received by shorts.
+        while funding_index < funding_events.len() && funding_events[funding_index].ts <= candle.ts {
+            if let Some(open) = position.as_ref() {
+                let notional = candle.close * open.qty;
+                let signed =
+                    crate::model::funding_cashflow(open.direction, notional, funding_events[funding_index].rate);
+                cash += signed;
+                funding_pnl += signed;
+            }
+            funding_index += 1;
         }
 
         // A queued close and opposite entry are both filled at this candle's
@@ -944,7 +1026,9 @@ pub fn run_combined_backtest_range_with_intrabar_and_bbo(
             let spend = if commission > 0.0 { (cash * allocation - commission).max(0.0) } else { cash * allocation };
             let qty = if unit_cost > 0.0 {
                 (spend / unit_cost / tr_data::EXECUTION_QTY_STEP).floor() * tr_data::EXECUTION_QTY_STEP
-            } else { 0.0 };
+            } else {
+                0.0
+            };
             if qty >= tr_data::EXECUTION_QTY_STEP {
                 let position_params = dynamic_entry_params(&params, &candles[..source_idx]);
                 let notional = qty * fill_price;
@@ -958,7 +1042,15 @@ pub fn run_combined_backtest_range_with_intrabar_and_bbo(
                     entry_price: fill_price,
                     entry_fee: fee,
                     entry_time: candle.ts.to_string(),
-                    entry_grid: crate::grid::target_grid(fill_price, if matches!(direction, TradeDirection::Short) { fill_price * (1.0 - position_params.take_profit_pct) } else { fill_price * (1.0 + position_params.take_profit_pct) }, position_params.grid_intervals),
+                    entry_grid: crate::grid::target_grid(
+                        fill_price,
+                        if matches!(direction, TradeDirection::Short) {
+                            fill_price * (1.0 - position_params.take_profit_pct)
+                        } else {
+                            fill_price * (1.0 + position_params.take_profit_pct)
+                        },
+                        position_params.grid_intervals,
+                    ),
                     params: position_params,
                     peak_price: fill_price,
                     exit_stage: 0,
@@ -1085,7 +1177,8 @@ pub fn run_combined_backtest_range_with_intrabar_and_bbo(
         let _ = (_long_unused_mask, _short_unused_mask);
         let long_allowed = pivot != Some(TradeDirection::Short)
             && long_sig.is_some_and(|sig| sig.long_signal && mask_allows(long_jepa_mask, source_idx));
-        let short_allowed = pivot != Some(TradeDirection::Long)
+        let short_allowed = !tr_data::LONG_ONLY
+            && pivot != Some(TradeDirection::Long)
             && short_sig.is_some_and(|sig| sig.long_signal && mask_allows(short_jepa_mask, source_idx));
         if let Some(open) = position.as_ref() {
             let open_short = matches!(open.direction, TradeDirection::Short);
@@ -1218,7 +1311,7 @@ pub fn run_combined_backtest_range_with_intrabar_and_bbo(
         0.0
     };
     let sharpe = if variance > 0.0 { mean / variance.sqrt() * (252.0_f64).sqrt() } else { 0.0 };
-    let ending_equity = capital + trades.iter().map(|trade| trade.net_pnl).sum::<f64>();
+    let ending_equity = capital + trades.iter().map(|trade| trade.net_pnl).sum::<f64>() + funding_pnl;
     BacktestResult {
         symbol: symbol.to_string(),
         interval,
@@ -1232,7 +1325,7 @@ pub fn run_combined_backtest_range_with_intrabar_and_bbo(
         total_trades,
         sharpe,
         ending_equity,
-        funding_pnl: 0.0,
+        funding_pnl,
         trades,
     }
 }
@@ -1386,9 +1479,8 @@ mod tests {
         let params = StrategyParams { grid_lookback: 10, grid_intervals: 4, ..Default::default() };
         let signals = evaluate_signals(&bars, &params);
         let first_signal = signals.iter().find(|signal| signal.long_signal).expect("expected a long signal");
-        let result = run_backtest_with_jepa_mask(
-            "BTCUSDT", 4, &bars, &params, 100.0, 0.95, 0.0, 0.0, &vec![true; bars.len()],
-        );
+        let result =
+            run_backtest_with_jepa_mask("BTCUSDT", 4, &bars, &params, 100.0, 0.95, 0.0, 0.0, &vec![true; bars.len()]);
         let first_entry: i64 = result.trades.first().expect("expected a completed trade").entry_time.parse().unwrap();
         assert!(first_entry > first_signal.bar_time, "entry must occur after the signal candle closes");
     }

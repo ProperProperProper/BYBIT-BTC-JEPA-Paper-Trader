@@ -15,9 +15,9 @@ pub mod runner;
 pub mod storage;
 
 pub use backtest::{
-    run_backtest, run_backtest_range_with_jepa_and_ai_mask, run_backtest_range_with_jepa_mask,
-    run_backtest_windowed_with_jepa_mask, run_backtest_with_jepa_and_ai_mask, run_backtest_with_jepa_mask,
-    parse_causal_bbo_snapshots, run_combined_backtest_range_with_intrabar,
+    parse_causal_bbo_snapshots, run_backtest, run_backtest_range_with_jepa_and_ai_mask,
+    run_backtest_range_with_jepa_mask, run_backtest_windowed_with_jepa_mask, run_backtest_with_jepa_and_ai_mask,
+    run_backtest_with_jepa_mask, run_combined_backtest_range_with_intrabar,
     run_combined_backtest_range_with_intrabar_and_bbo, run_combined_backtest_range_with_jepa_and_ai_masks,
     stitch_walk_forward_results, trades_to_markers,
 };
@@ -34,12 +34,13 @@ pub use governor::{
     get_governor_state, pace_for_cooling,
 };
 pub use grid::{
-    calculate_grid_levels, evaluate_signals, get_market_session_phase, market_adaptive_target, strategy_signal_latest, target_grid, utc_to_us_eastern,
+    calculate_grid_levels, evaluate_signals, get_market_session_phase, market_adaptive_target, strategy_signal_latest,
+    target_grid, utc_to_us_eastern,
 };
 pub use model::{
-    BacktestResult, DEFAULT_TESTING_BALANCE, EntryMode, ExitMode, GridLevels, MarketSessionPhase, PaperPosition,
-    PromotionGate, SignalAlert, SignalAlertType, StrategyMarker, StrategyParams, StrategySignal, SymbolPaperConfig,
-    Trade, TradeDirection, TradingSystemConfig, MIN_BACKTEST_TRADES, symbol_promoted_stats,
+    BacktestResult, DEFAULT_TESTING_BALANCE, EntryMode, ExitMode, GridLevels, MIN_BACKTEST_TRADES, MarketSessionPhase,
+    PaperPosition, PromotionGate, SignalAlert, SignalAlertType, StrategyMarker, StrategyParams, StrategySignal,
+    SymbolPaperConfig, Trade, TradeDirection, TradingSystemConfig, symbol_promoted_stats,
 };
 pub use optimizer::optimizer_progress;
 pub use optimizer::{

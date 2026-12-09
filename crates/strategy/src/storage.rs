@@ -555,9 +555,7 @@ pub fn save_profitable_params(
     params_value: &StrategyParams,
     res: &BacktestResult,
 ) -> Result<()> {
-    if !res.total_return_pct.is_finite()
-        || res.total_return_pct <= 0.0
-    {
+    if !res.total_return_pct.is_finite() || res.total_return_pct <= 0.0 {
         return Ok(());
     }
     let conn = open_param_db(root)?;

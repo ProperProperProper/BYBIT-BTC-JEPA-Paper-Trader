@@ -290,24 +290,19 @@ impl RiskTracker {
         // Adaptive targets can be much smaller than the legacy 3% default.
         // Arm the rebound ratchet at half of the current target so a move that
         // nearly reaches TP cannot give back its available profit unchecked.
-        self.params
-            .trailing_activation_pct
-            .min(self.params.take_profit_pct.max(0.002) * 0.50)
-            .max(0.001)
+        self.params.trailing_activation_pct.min(self.params.take_profit_pct.max(0.002) * 0.50).max(0.001)
     }
 
     /// A tighter trail is used after the adaptive activation point. The raw
     /// configured trail remains an upper bound, never a reason to leave a
     /// profitable BTC move unprotected.
     pub fn adaptive_trailing_stop_pct(&self) -> f64 {
-        self.params
-            .trailing_stop_pct
-            .min(self.adaptive_trailing_activation_pct() * 0.5)
-            .max(0.0008)
+        self.params.trailing_stop_pct.min(self.adaptive_trailing_activation_pct() * 0.5).max(0.0008)
     }
 
     pub fn profit_lock_armed(&self) -> bool {
-        let activation = (self.params.take_profit_pct * 0.50).clamp(0.001, 0.004).min(self.adaptive_trailing_activation_pct());
+        let activation =
+            (self.params.take_profit_pct * 0.50).clamp(0.001, 0.004).min(self.adaptive_trailing_activation_pct());
         if matches!(self.params.direction, crate::model::TradeDirection::Short) {
             self.peak_price <= self.entry_price * (1.0 - activation)
         } else {
@@ -358,6 +353,39 @@ mod tests {
         rounded_partial_qty,
     };
     use crate::model::{StrategyParams, TradeDirection};
+
+    #[test]
+    fn adverse_first_intrabar_order_hits_stop_for_both_directions() {
+        let mut long_params = StrategyParams::default();
+        long_params.direction = TradeDirection::Long;
+        long_params.stop_loss_pct = 0.01;
+        long_params.take_profit_pct = 0.01;
+        let mut long = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, long_params.clone());
+        assert_eq!(long.evaluate_intrabar_exit(99.0), Some("STOP_LOSS"));
+
+        let mut short_params = long_params;
+        short_params.direction = TradeDirection::Short;
+        let mut short = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, short_params);
+        assert_eq!(short.evaluate_intrabar_exit(101.0), Some("STOP_LOSS"));
+    }
+
+    #[test]
+    fn partial_exit_rounding_preserves_minimum_lot() {
+        assert_eq!(rounded_partial_qty(0.001, 0.5), 0.0);
+        assert_eq!(rounded_partial_qty(0.002, 0.5), 0.001);
+        assert!(rounded_partial_qty(1.0, 0.5) <= 0.999);
+    }
+
+    #[test]
+    fn fee_and_leverage_accounting_uses_underlying_pnl_and_margin() {
+        let (gross, costs, net, released_margin, entry_fee) =
+            exit_fill_accounting(TradeDirection::Long, 100.0, 101.0, 1.0, 1.0, 0.055, 0.055, 11.0);
+        assert!((gross - 1.0).abs() < 1e-12);
+        assert!((costs - 0.11).abs() < 1e-12);
+        assert!((net - 0.89).abs() < 1e-12);
+        assert!((released_margin - (100.0 / 11.0)).abs() < 1e-12);
+        assert!((entry_fee - 0.055).abs() < 1e-12);
+    }
 
     fn short_params() -> StrategyParams {
         StrategyParams {

@@ -164,7 +164,7 @@ pub struct StrategyParams {
 impl Default for StrategyParams {
     fn default() -> Self {
         Self {
-            direction: TradeDirection::Unified,
+            direction: TradeDirection::Long,
             grid_lookback: default_grid_lookback(),
             grid_intervals: default_grid_intervals(),
             entry_mode: EntryMode::AnyGridCross,
@@ -198,7 +198,7 @@ mod tests {
 
     #[test]
     fn default_strategy_is_unified_and_pair_expands_both_directions() {
-        assert_eq!(StrategyParams::default().direction, TradeDirection::Unified);
+        assert_eq!(StrategyParams::default().direction, TradeDirection::Long);
         let (long, short) = StrategyParams::default_pair();
         assert_eq!(long.direction, TradeDirection::Long);
         assert_eq!(short.direction, TradeDirection::Short);
