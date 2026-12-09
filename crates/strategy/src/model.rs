@@ -153,7 +153,7 @@ mod tests {
             reverse_signal: false,
             exit_signal: false,
             entry_strategy: "OriginalBreakout".to_string(),
-            exit_mode: "AnyGridCrossDown".to_string(),
+            exit_mode: "ATR14_STATE_MACHINE".to_string(),
         };
         let pending = PendingPaperEntry {
             symbol: "BTCUSDT".to_string(),

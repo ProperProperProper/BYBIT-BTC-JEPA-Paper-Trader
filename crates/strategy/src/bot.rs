@@ -1508,6 +1508,17 @@ impl PaperTradingBot {
         if result.total_trades > 0 {
             let _ = crate::storage::save_backtest_stats(&self.config_root, symbol, &result);
         }
+        if !is_promotion_eligible(&result) {
+            self.status_message = format!(
+                "PAPER PAUSED: no promotion-qualified long parameters (return {:+.2}%, drawdown {:.2}%)",
+                result.total_return_pct, result.max_drawdown,
+            );
+            bail!(
+                "culled by Alpha Strategy: no promotion-qualified long parameters (return {:+.2}%, drawdown {:.2}%)",
+                result.total_return_pct,
+                result.max_drawdown,
+            );
+        }
         if let Err(e) = self.promote_winner(symbol, result.interval, winning_params.clone()) {
             self.active_interval = prev_interval;
             return Err(e);
