@@ -59,7 +59,7 @@ fn optimizer_replay_does_not_apply_a_technical_entry_veto() {
             Bar::new(i * 60, base, base + 1.2, base - 0.4, base + 0.8, 1_000.0)
         })
         .collect::<Vec<_>>();
-    let params = StrategyParams { grid_lookback: 10, grid_intervals: 4, ..Default::default() };
+    let params = StrategyParams::default();
     let mask_true = vec![true; bars.len()];
     let mask_false = vec![false; bars.len()];
     let all_true = run_backtest_range("BTCUSDT", 4, &bars, &params, 100.0, 0.95, 0.0, 0.0, &mask_true, None, None);
@@ -118,12 +118,7 @@ fn backtest_closes_an_open_position_when_the_tail_has_no_new_signal() {
             Bar::new(i * 60, base, base + 0.9, base - 0.5, base + 0.4, 1_000.0)
         })
         .collect::<Vec<_>>();
-    let params = StrategyParams {
-        grid_lookback: 10,
-        grid_intervals: 4,
-        exit_mode: tr_strategy::ExitMode::TopBreakdown,
-        ..Default::default()
-    };
+    let params = StrategyParams::default();
     let Some(signal) = tr_strategy::evaluate_signals(&source, &params).into_iter().find(|signal| signal.long_signal)
     else {
         return;

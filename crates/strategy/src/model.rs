@@ -12,16 +12,6 @@ pub enum TradeDirection {
     Short,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ExitMode {
-    #[default]
-    AnyGridCrossDown,
-    TopBreakdown,
-    BottomBreakdown,
-    LowerHalfBreakdown,
-}
-
 /// Cash impact of one Bybit funding settlement for the long position.
 pub fn funding_cashflow(notional: f64, rate: f64) -> f64 {
     -(notional.max(0.0) * rate)
@@ -72,12 +62,6 @@ impl MarketSessionPhase {
     }
 }
 
-fn default_grid_lookback() -> usize {
-    45
-}
-fn default_grid_intervals() -> usize {
-    4
-}
 fn default_stop_loss() -> f64 {
     0.1324
 }
@@ -105,12 +89,6 @@ fn default_interval() -> usize {
 fn default_min_rel_volume() -> f64 {
     0.25
 }
-fn default_fast_sma_period() -> usize {
-    5
-}
-fn default_slow_sma_period() -> usize {
-    9
-}
 fn default_initial_qty() -> f64 {
     0.0
 }
@@ -125,12 +103,6 @@ fn default_trailing_stop() -> f64 {
 pub struct StrategyParams {
     #[serde(default)]
     pub direction: TradeDirection,
-    #[serde(default = "default_grid_lookback")]
-    pub grid_lookback: usize,
-    #[serde(default = "default_grid_intervals")]
-    pub grid_intervals: usize,
-    #[serde(default)]
-    pub exit_mode: ExitMode,
     #[serde(default = "default_stop_loss")]
     pub stop_loss_pct: f64,
     #[serde(default = "default_take_profit")]
@@ -141,28 +113,17 @@ pub struct StrategyParams {
     pub trailing_stop_pct: f64,
     #[serde(default = "default_min_rel_volume")]
     pub min_rel_volume: f64,
-    /// Fast/slow SMA periods used by the long-side cross-down exit.
-    /// Defaults are deliberately conservative and remain inside the optimizer's legal range.
-    #[serde(default = "default_fast_sma_period")]
-    pub fast_sma_period: usize,
-    #[serde(default = "default_slow_sma_period")]
-    pub slow_sma_period: usize,
 }
 
 impl Default for StrategyParams {
     fn default() -> Self {
         Self {
             direction: TradeDirection::Long,
-            grid_lookback: default_grid_lookback(),
-            grid_intervals: default_grid_intervals(),
-            exit_mode: ExitMode::AnyGridCrossDown,
             stop_loss_pct: 0.02,
             take_profit_pct: 0.03,
             trailing_activation_pct: default_trailing_activation(),
             trailing_stop_pct: default_trailing_stop(),
             min_rel_volume: default_min_rel_volume(),
-            fast_sma_period: default_fast_sma_period(),
-            slow_sma_period: default_slow_sma_period(),
         }
     }
 }

@@ -68,12 +68,6 @@ pub const STRATEGY_INTERVALS: [usize; 1] = [4];
 // Four-minute BTCUSDT research bounds. The lower bound is one candle (the
 // grid implementation enforces its two-candle warmup); the upper bounds cover
 // the full 12-hour decision window without allowing multi-day stale context.
-pub const GRID_LOOKBACK_MIN: usize = 1;
-pub const GRID_LOOKBACK_MAX: usize = 180;
-pub const GRID_INTERVALS_MIN: usize = 1;
-pub const GRID_INTERVALS_MAX: usize = 60;
-pub const SMA_PERIOD_MIN: usize = 1;
-pub const SMA_PERIOD_MAX: usize = 90;
 
 static OPTIMIZER_COMPLETED: AtomicUsize = AtomicUsize::new(0);
 static OPTIMIZER_TOTAL: AtomicUsize = AtomicUsize::new(0);
@@ -243,13 +237,6 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
     let mut seen = HashSet::with_capacity(count);
 
     while candidates.len() < count {
-        let lookback = if rng.random_bool(0.40) {
-            let offset: i32 = rng.random_range(-25..=25);
-            (base.grid_lookback as i32 + offset).clamp(GRID_LOOKBACK_MIN as i32, GRID_LOOKBACK_MAX as i32) as usize
-        } else {
-            rng.random_range(GRID_LOOKBACK_MIN..=GRID_LOOKBACK_MAX)
-        };
-        let intervals = rng.random_range(GRID_INTERVALS_MIN..=GRID_INTERVALS_MAX);
         // Exit geometry is fixed by the production ATR14 blueprint and is not
         // an optimizer dimension. The percentages are replaced with the
         // entry-time ATR distances by the execution engine.
@@ -261,26 +248,15 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
         let min_rel_volume = vol_thresholds[rng.random_range(0..vol_thresholds.len())];
         // Retained only for deserializing old configs; SMA is not an entry or
         // exit dimension in the canonical ATR/order-engine strategy.
-        let fast_sma_period = base.fast_sma_period;
-        let slow_sma_period = base.slow_sma_period;
-
         let candidate = StrategyParams {
             direction: base.direction,
             // Keep the randomized search balanced so every cycle tests both
             // directions instead of relying on a probabilistic split.
-            grid_lookback: lookback,
-            grid_intervals: intervals,
-            // ExitMode is retained only for old-state deserialization. The
-            // canonical ATR14 order engine owns exits and this field is never
-            // an optimisation dimension.
-            exit_mode: base.exit_mode,
             stop_loss_pct: stop_loss,
             take_profit_pct: take_profit,
             trailing_activation_pct: trailing_act,
             trailing_stop_pct: trailing_stop,
             min_rel_volume,
-            fast_sma_period,
-            slow_sma_period,
         };
         let key = serde_json::to_string(&candidate).unwrap_or_default();
         if seen.insert(key) {
@@ -441,24 +417,7 @@ pub fn generate_technical_informed_candidates(
             out.push(seed.clone());
         }
     }
-    let high_surprise = false;
-
     while out.len() < count {
-        let use_local_anchor = !local_seeds.is_empty() && rng.random_bool(0.45);
-        let grid_lookback = if use_local_anchor {
-            let anchor = &local_seeds[rng.random_range(0..local_seeds.len())];
-            let offset: i32 = rng.random_range(-20..=20);
-            (anchor.grid_lookback as i32 + offset).clamp(GRID_LOOKBACK_MIN as i32, GRID_LOOKBACK_MAX as i32) as usize
-        } else if rng.random_bool(0.20) {
-            let offset: i32 = rng.random_range(-20..=20);
-            (base.grid_lookback as i32 + offset).clamp(GRID_LOOKBACK_MIN as i32, GRID_LOOKBACK_MAX as i32) as usize
-        } else if high_surprise && rng.random_bool(0.50) {
-            // Bias toward responsive grids under high surprise without censoring 46..=120
-            rng.random_range(GRID_LOOKBACK_MIN..=45)
-        } else {
-            rng.random_range(GRID_LOOKBACK_MIN..=GRID_LOOKBACK_MAX)
-        };
-
         // Exit geometry is a hard production contract, not an optimizer
         // dimension. ATR14 determines the actual percentages at entry.
         let stop_loss_pct = 0.015;
@@ -468,21 +427,13 @@ pub fn generate_technical_informed_candidates(
 
         let vol_thresholds = [0.15, 0.25, 0.40, 0.60, 0.80, 1.00, 1.25, 1.50, 2.00];
         let min_rel_volume = vol_thresholds[rng.random_range(0..vol_thresholds.len())];
-        let fast_sma_period = base.fast_sma_period;
-        let slow_sma_period = base.slow_sma_period;
-
         let candidate = StrategyParams {
             direction: base.direction,
-            grid_lookback,
-            grid_intervals: rng.random_range(GRID_INTERVALS_MIN..=GRID_INTERVALS_MAX),
-            exit_mode: base.exit_mode,
             stop_loss_pct,
             take_profit_pct,
             trailing_activation_pct,
             trailing_stop_pct,
             min_rel_volume,
-            fast_sma_period,
-            slow_sma_period,
         };
         let key = serde_json::to_string(&candidate).unwrap_or_default();
         if seen.insert(key) {
@@ -678,9 +629,6 @@ mod tests {
         let base = StrategyParams::default();
         let candidates = generate_technical_informed_candidates(512, &base, None, &[]);
         assert_eq!(candidates.len(), 512);
-        assert!(candidates.iter().any(|c| c.grid_intervals >= 13 && c.grid_intervals <= GRID_INTERVALS_MAX));
-        assert!(candidates.iter().any(|c| c.grid_intervals == 7 || c.grid_intervals == 9));
-        assert!(candidates.iter().any(|c| c.grid_lookback > 45 && c.grid_lookback <= GRID_LOOKBACK_MAX));
         // Exit percentages are deliberately not searched: ATR14 sets both
         // distances at entry under the production 1.5R blueprint.
         assert!(candidates.iter().all(|c| (c.stop_loss_pct - 0.015).abs() < f64::EPSILON));
@@ -688,11 +636,6 @@ mod tests {
         assert!(candidates.iter().all(|c| (c.trailing_stop_pct - 0.015).abs() < f64::EPSILON));
         assert!(candidates.iter().any(|c| c.min_rel_volume <= 0.25));
         assert!(candidates.iter().any(|c| c.min_rel_volume >= 1.25));
-        assert!(candidates.iter().all(|c| {
-            (SMA_PERIOD_MIN..=SMA_PERIOD_MAX).contains(&c.fast_sma_period)
-                && (SMA_PERIOD_MIN..=SMA_PERIOD_MAX).contains(&c.slow_sma_period)
-                && c.fast_sma_period < c.slow_sma_period
-        }));
     }
 
     #[test]
@@ -710,9 +653,8 @@ mod tests {
     #[test]
     fn long_only_warm_starts_remain_long_candidates() {
         let base = StrategyParams::default();
-        let long_seeds = (0..16)
-            .map(|i| StrategyParams { grid_lookback: 5 + i, direction: TradeDirection::Long, ..base.clone() })
-            .collect::<Vec<_>>();
+        let long_seeds =
+            (0..16).map(|_| StrategyParams { direction: TradeDirection::Long, ..base.clone() }).collect::<Vec<_>>();
         let candidates = generate_technical_informed_candidates(16, &base, None, &long_seeds);
         assert_eq!(candidates.len(), 16);
         assert!(candidates.iter().all(|p| p.direction == TradeDirection::Long));

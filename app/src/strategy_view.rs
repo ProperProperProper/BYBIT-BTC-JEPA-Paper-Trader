@@ -3,7 +3,7 @@
 use chrono::Timelike;
 use egui::{Color32, RichText, Stroke, Ui};
 use tr_strategy::{
-    BacktestResult, ExitMode, PaperTradingBot, PromotionGate, StrategyParams, SymbolPaperConfig, format_interval_label,
+    BacktestResult, PaperTradingBot, PromotionGate, StrategyParams, SymbolPaperConfig, format_interval_label,
     generate_ranked_proposals_with_history, normalize_strategy_interval, resolve_interval_bars, run_backtest_range,
 };
 
@@ -259,7 +259,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             snap.backtest_cycle_status.clone()
         };
         ui.horizontal(|ui| {
-            ui.label(RichText::new("DRBT-GRID · BYBIT BTCUSDT ALPHA MOMENTUM LAB").font(ui_font(13.0)).strong().color(amber()));
+            ui.label(RichText::new("CAUSAL BREAKOUT · BYBIT BTCUSDT ALPHA MOMENTUM LAB").font(ui_font(13.0)).strong().color(amber()));
             ui.add_space(dp(12.0));
 
             let (badge_text, badge_color) = if state.bot.running {
@@ -454,28 +454,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
 
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Grid Lookback:");
-                    ui.add(egui::DragValue::new(&mut state.active_params.grid_lookback).range(5..=240));
-                    ui.label("candles");
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Grid Levels:");
-                    ui.add(egui::DragValue::new(&mut state.active_params.grid_intervals).range(2..=20));
-                    ui.label("intervals");
-                });
                 ui.label("Entry: OriginalBreakout (Donchian + ATR + efficiency + EMA + VWAP + volume)");
-                ui.horizontal(|ui| {
-                    ui.label("Exit Mode:");
-                    egui::ComboBox::from_id_salt("exit_mode_cb")
-                        .selected_text(format!("{:?}", state.active_params.exit_mode))
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut state.active_params.exit_mode, ExitMode::AnyGridCrossDown, "AnyGridCrossDown");
-                            ui.selectable_value(&mut state.active_params.exit_mode, ExitMode::TopBreakdown, "TopBreakdown");
-                            ui.selectable_value(&mut state.active_params.exit_mode, ExitMode::BottomBreakdown, "BottomBreakdown");
-                            ui.selectable_value(&mut state.active_params.exit_mode, ExitMode::LowerHalfBreakdown, "LowerHalfBreakdown");
-                        });
-                });
             });
 
             ui.add_space(dp(20.0));
@@ -700,8 +679,8 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             for (i, p) in state.technical_proposals.iter().enumerate() {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!(
-                        "Proposal #{}: Lookback={}, Levels={}, Entry={:?}, Exit={:?}, TP={:.2}%, TrailArm={:.1}%",
-                        i + 1, p.grid_lookback, p.grid_intervals, "OriginalBreakout", p.exit_mode, p.take_profit_pct * 100.0, p.trailing_activation_pct * 100.0
+                        "Proposal #{}: Entry={:?}, TP={:.2}%, TrailArm={:.1}%",
+                        i + 1, "OriginalBreakout", p.take_profit_pct * 100.0, p.trailing_activation_pct * 100.0
                     )).font(mono(10.5)));
                     if ui.button("Adopt").clicked() {
                         state.active_params = p.clone();

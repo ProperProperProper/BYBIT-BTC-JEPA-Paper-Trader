@@ -110,10 +110,9 @@ fn test_live_session_and_full_history_backtest() {
 
         if session_bars.is_empty() {
             println!(
-                "{:<9} | {:<8} | {:<8} | {:<6} | {:<8} | {:<12} | {:<10} | {:<13} | {:<8}",
+                "{:<9} | {:<8} | {:<6} | {:<8} | {:<12} | {:<10} | {:<13} | {:<8}",
                 sym,
                 format!("{}m", config.interval),
-                config.params.grid_lookback,
                 0,
                 "0.0%",
                 "$0.00",
@@ -141,10 +140,9 @@ fn test_live_session_and_full_history_backtest() {
         total_session_trades += res.total_trades;
 
         println!(
-            "{:<9} | {:<8} | {:<8} | {:<6} | {:<7.1}% | ${:<11.2} | {:<9.2}% | {:<13.2} | {:<7.2}%",
+            "{:<9} | {:<8} | {:<6} | {:<7.1}% | ${:<11.2} | {:<9.2}% | {:<13.2} | {:<7.2}%",
             sym,
             format!("{}m", config.interval),
-            config.params.grid_lookback,
             res.total_trades,
             res.win_rate,
             pnl,
@@ -209,11 +207,10 @@ fn test_live_session_and_full_history_backtest() {
 
         let pnl = res.ending_equity - 100_000.0;
         println!(
-            "{:<9} | {:<8} | {:<8} | {:<8} | {:<6} | {:<7.1}% | ${:<11.2} | {:<9.2}% | {:<13.2} | {:<7.2}%",
+            "{:<9} | {:<8} | {:<8} | {:<6} | {:<7.1}% | ${:<11.2} | {:<9.2}% | {:<13.2} | {:<7.2}%",
             sym,
             all_bars.len(),
             format!("{}m", config.interval),
-            config.params.grid_lookback,
             res.total_trades,
             res.win_rate,
             pnl,

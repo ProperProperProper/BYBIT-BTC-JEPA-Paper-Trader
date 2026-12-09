@@ -4,7 +4,6 @@
   "params": {
     "direction": "long",
     "trading_mode": "long_only",
-    "grid_lookback": 22,
     "min_rel_volume": 0.15,
     "stop_loss_pct": 0.02,
     "take_profit_pct": 0.03,

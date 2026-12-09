@@ -34,9 +34,9 @@ pub use grid::{
     target_grid, utc_to_us_eastern,
 };
 pub use model::{
-    BacktestResult, DEFAULT_TESTING_BALANCE, ExitMode, GridLevels, MIN_BACKTEST_TRADES, MarketSessionPhase,
-    PaperPosition, PromotionGate, SignalAlert, SignalAlertType, StrategyMarker, StrategyParams, StrategySignal,
-    SymbolPaperConfig, Trade, TradeDirection, TradingSystemConfig, symbol_promoted_stats,
+    BacktestResult, DEFAULT_TESTING_BALANCE, GridLevels, MIN_BACKTEST_TRADES, MarketSessionPhase, PaperPosition,
+    PromotionGate, SignalAlert, SignalAlertType, StrategyMarker, StrategyParams, StrategySignal, SymbolPaperConfig,
+    Trade, TradeDirection, TradingSystemConfig, symbol_promoted_stats,
 };
 pub use optimizer::optimizer_progress;
 pub use optimizer::{
@@ -104,7 +104,7 @@ mod tests {
     #[test]
     fn test_signals_generation() {
         let bars = make_test_bars(60);
-        let params = StrategyParams { grid_lookback: 20, grid_intervals: 4, ..Default::default() };
+        let params = StrategyParams::default();
         let signals = evaluate_signals(&bars, &params);
         assert!(!signals.is_empty());
         assert!(signals[0].grid.top > signals[0].grid.bottom);
@@ -143,13 +143,7 @@ mod tests {
     #[test]
     fn test_backtest_runner() {
         let bars = make_test_bars(120);
-        let params = StrategyParams {
-            grid_lookback: 20,
-            grid_intervals: 4,
-            take_profit_pct: 0.03,
-            stop_loss_pct: 0.05,
-            ..Default::default()
-        };
+        let params = StrategyParams { take_profit_pct: 0.03, stop_loss_pct: 0.05, ..Default::default() };
         let res = run_backtest("US.ANT", 1, &bars, &params, 100_000.0, 0.95, tr_data::BACKTEST_SLIPPAGE_BPS, 0.0);
         assert_eq!(res.symbol, "US.ANT");
         assert!(res.ending_equity > 0.0);
@@ -158,13 +152,7 @@ mod tests {
     #[test]
     fn test_backtest_entry_waits_for_next_candle_open() {
         let bars = make_test_bars(120);
-        let params = StrategyParams {
-            grid_lookback: 20,
-            grid_intervals: 4,
-            take_profit_pct: 0.03,
-            stop_loss_pct: 0.05,
-            ..Default::default()
-        };
+        let params = StrategyParams { take_profit_pct: 0.03, stop_loss_pct: 0.05, ..Default::default() };
         let signals = evaluate_signals(&bars, &params);
         let res = run_backtest("US.ANT", 1, &bars, &params, 100_000.0, 0.95, 0.0, 0.0);
         if let Some(first_trade) = res.trades.first() {

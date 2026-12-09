@@ -2257,8 +2257,7 @@ impl PaperTradingBot {
             // selected aggregate interval and grid lookback. A fresh process
             // otherwise sees only the REST tail and silently cannot produce
             // signals for the selected interval.
-            let required_1m_bars =
-                strat_interval.saturating_mul(long_params.grid_lookback.max(2).saturating_add(2)).max(1_000);
+            let required_1m_bars = strat_interval.saturating_mul(47).max(1_000);
             // Bybit caps each kline response at 1,000 rows. The client
             // batches this request when the selected strategy needs more.
             let bars_1m = self.fetch_1m_bybit(&sym, required_1m_bars.min(10_000)).await;
@@ -2718,7 +2717,7 @@ impl PaperTradingBot {
                         position_params.take_profit_pct = target_pct.max(crate::grid::minimum_profitable_tp_pct());
                         position_params.trailing_activation_pct = position_params.take_profit_pct;
                         position_params.trailing_stop_pct = stop_pct;
-                        let grid_intervals = position_params.grid_intervals;
+                        let grid_intervals = 2;
                         let target_price = entry_price * (1.0 + position_params.take_profit_pct);
                         let entry_to_target_grid = crate::grid::target_grid(entry_price, target_price, grid_intervals);
                         let notional = qty * entry_price;
@@ -3284,7 +3283,7 @@ mod tests {
         let mut bot = PaperTradingBot::new(temp_dir.clone());
         bot.active_symbol = "MRNA-USD".to_string();
         bot.active_interval = 4;
-        let custom_params = StrategyParams { grid_lookback: 33, ..Default::default() };
+        let custom_params = StrategyParams::default();
         bot.active_params = custom_params.clone();
 
         // Declining bars for SNDK-USD -> fails qualification, but MUST stay in trading_system.json active_symbols
@@ -3338,7 +3337,7 @@ mod tests {
         let mut bot = PaperTradingBot::new(temp_dir.clone());
         bot.active_symbol = "MRNA-USD".to_string();
         bot.active_interval = 4;
-        let custom_params = StrategyParams { grid_lookback: 33, ..Default::default() };
+        let custom_params = StrategyParams::default();
         bot.active_params = custom_params.clone();
 
         // Choppy/declining bars that trigger trades but fail qualification.
@@ -3384,7 +3383,7 @@ mod tests {
         let mut bot = PaperTradingBot::new(temp_dir.clone());
         bot.active_symbol = "MRNA-USD".to_string();
         bot.active_interval = 4;
-        let custom_params = StrategyParams { grid_lookback: 33, ..Default::default() };
+        let custom_params = StrategyParams::default();
         bot.active_params = custom_params.clone();
 
         let base_ts = 1796000000;

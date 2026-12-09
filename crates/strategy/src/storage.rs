@@ -835,8 +835,6 @@ mod profitable_seed_tests {
         assert!(!raw.contains("short_params"));
         assert_eq!(loaded.interval, STRATEGY_INTERVALS[0]);
         assert_eq!(loaded.params.direction, crate::model::TradeDirection::Long);
-        assert_eq!(loaded.params.fast_sma_period, StrategyParams::default().fast_sma_period);
-        assert_eq!(loaded.params.slow_sma_period, StrategyParams::default().slow_sma_period);
         let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -607,7 +607,7 @@ impl TerminalApp {
             section(ui, "Quantitative Engine");
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("●").font(mono(10.0)).color(theme::up()));
-                ui.label(RichText::new("GRID_OPEN_CROSS (PGRID)").font(mono(10.5)).strong().color(theme::amber()));
+                ui.label(RichText::new("CAUSAL BREAKOUT").font(mono(10.5)).strong().color(theme::amber()));
                 ui.label(RichText::new("·").color(theme::muted()));
                 ui.label(RichText::new("LIVE PAPER").font(mono(10.0)).color(theme::up()));
             });

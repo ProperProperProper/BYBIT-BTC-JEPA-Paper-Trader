@@ -267,11 +267,8 @@ pub fn run_backtest_range(
             {
                 paper_orders.amend_trailing(candle.close, tracker.entry_atr, candle.ts);
             }
-            exit_grid = Some(crate::grid::target_grid(
-                entry_price,
-                entry_price * (1.0 + position_params.take_profit_pct),
-                position_params.grid_intervals,
-            ));
+            exit_grid =
+                Some(crate::grid::target_grid(entry_price, entry_price * (1.0 + position_params.take_profit_pct), 2));
             let mut risk_reason = None;
             let mut hard_exit_price = None;
 
@@ -428,7 +425,7 @@ pub fn run_backtest_range(
                 last_exit_bar_time = None;
                 entry_time = candle.ts.to_string();
                 let target = fill_p * (1.0 + effective_params.take_profit_pct);
-                entry_grid = Some(crate::grid::target_grid(fill_p, target, effective_params.grid_intervals));
+                entry_grid = Some(crate::grid::target_grid(fill_p, target, 2));
                 exit_grid = entry_grid.clone();
                 risk_tracker = Some(RiskTracker::new(symbol.to_string(), fill_p, qty, effective_params));
                 paper_orders.place_long(symbol, fill_p, qty, fill_p * position_params.stop_loss_pct / 1.5, candle.ts);
@@ -777,7 +774,7 @@ mod tests {
     #[test]
     fn technical_mask_aligns_by_bar_time_not_signal_offset() {
         let bars = mk_bars(80);
-        let params = StrategyParams { grid_lookback: 10, grid_intervals: 4, ..Default::default() };
+        let params = StrategyParams::default();
         let signals = evaluate_signals(&bars, &params);
         let Some(first_buy) = signals.iter().find(|s| s.long_signal) else { return };
         let first_buy_candle_idx = bars.iter().position(|b| b.ts == first_buy.bar_time).unwrap();
@@ -814,7 +811,7 @@ mod tests {
     #[test]
     fn strategy_signal_is_filled_only_on_a_later_candle() {
         let bars = mk_bars(120);
-        let params = StrategyParams { grid_lookback: 10, grid_intervals: 4, ..Default::default() };
+        let params = StrategyParams::default();
         let signals = evaluate_signals(&bars, &params);
         let Some(first_signal) = signals.iter().find(|signal| signal.long_signal) else { return };
         let result = run_backtest_with_technical_mask(
@@ -836,7 +833,7 @@ mod tests {
     #[test]
     fn oos_cutoff_ts_excludes_all_in_sample_trades() {
         let bars = mk_bars(120);
-        let params = StrategyParams { grid_lookback: 10, grid_intervals: 4, ..Default::default() };
+        let params = StrategyParams::default();
         let cutoff = bars[75].ts;
         let mask = vec![true; bars.len()];
         let oos_res = run_backtest_windowed_with_technical_mask(
@@ -860,7 +857,7 @@ mod tests {
     #[test]
     fn multi_fold_walk_forward_stitches_equity_and_respects_end_ts() {
         let bars = mk_bars(150);
-        let params = StrategyParams { grid_lookback: 10, grid_intervals: 4, ..Default::default() };
+        let params = StrategyParams::default();
         let mask = vec![true; bars.len()];
         let boundaries = [45usize, 80, 115, 150];
         let mut capital = 100.0;
