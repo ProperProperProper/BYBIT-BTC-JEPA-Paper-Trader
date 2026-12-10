@@ -259,7 +259,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             snap.backtest_cycle_status.clone()
         };
         ui.horizontal(|ui| {
-            ui.label(RichText::new("CAUSAL BREAKOUT · BYBIT BTCUSDT ALPHA MOMENTUM LAB").font(ui_font(13.0)).strong().color(amber()));
+            ui.label(RichText::new("BTCUSDT RESEARCH & PAPER ENGINE").font(ui_font(13.0)).strong().color(amber()));
             ui.add_space(dp(12.0));
 
             let (badge_text, badge_color) = if state.bot.running {
@@ -703,8 +703,8 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             for (i, p) in state.technical_proposals.iter().enumerate() {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!(
-                        "Proposal #{}: Entry={:?}, TP={:.2}%, TrailArm={:.1}%",
-                        i + 1, "OriginalBreakout", p.take_profit_pct * 100.0, p.trailing_activation_pct * 100.0
+                        "Proposal #{}: Entry={:?}, Exit={:?}, TP={:.2}%, TrailArm={:.1}%",
+                        i + 1, p.entry_family, p.exit_model, p.take_profit_pct * 100.0, p.trailing_activation_pct * 100.0
                     )).font(mono(10.5)));
                     if ui.button("Adopt").clicked() {
                         state.active_params = p.clone();
