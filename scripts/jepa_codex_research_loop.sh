@@ -4,10 +4,12 @@ set -euo pipefail
 # Autonomous research worker. It may change strategy/code, but every iteration
 # must leave a tested, paper-only build and an auditable git commit.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+RESEARCH_DIR="${BYBIT_BTC_GRID_DATA_DIR:-$HOME/Library/Application Support/Bybit BTC Unified Grid Trader}/jepa-research"
 MODEL="${CODEX_MODEL:-}"
 ROUNDS="${JEPA_CODEX_ROUNDS:-1}"
 
 cd "$ROOT"
+mkdir -p "$RESEARCH_DIR"
 
 for ((round=1; round<=ROUNDS; round++)); do
   evidence="$(git log -8 --oneline; git status --short; cat "$HOME/Library/Application Support/Bybit BTC Unified Grid Trader/jepa_change_request.json" 2>/dev/null || true)"
@@ -38,16 +40,16 @@ $evidence
 EOF
 )
 
-  researcher_prompt="Act as a JEPA observer only. Inspect the completed five-day replay and crates/strategy/src/jepa.rs. Record JEPA's current bounded proposal and its evidence in /tmp/bybit-jepa-research.md. Do not invent a new strategy or edit files."
-  auditor_prompt="Act as an independent MCP/agent auditor only. Review JEPA's proposal in /tmp/bybit-jepa-research.md and audit causality, backtest/paper parity, fees, slippage, and implementation risk. Do not invent or select a strategy and do not edit files. Write requirements to /tmp/bybit-jepa-audit.md."
+  researcher_prompt="Act as a JEPA observer only. Inspect the completed five-day replay and crates/strategy/src/jepa.rs. Record JEPA's current bounded proposal and its evidence in $RESEARCH_DIR/jepa-research.md. Do not invent a new strategy or edit files."
+  auditor_prompt="Act as an independent MCP/agent auditor only. Review JEPA's proposal in $RESEARCH_DIR/jepa-research.md and audit causality, backtest/paper parity, fees, slippage, and implementation risk. Do not invent or select a strategy and do not edit files. Write requirements to $RESEARCH_DIR/jepa-audit.md."
   if [[ -n "$MODEL" ]]; then
-    codex -C "$ROOT" -m "$MODEL" -s read-only exec --skip-git-repo-check "$researcher_prompt" > /tmp/bybit-jepa-research.md
-    codex -C "$ROOT" -m "$MODEL" -s read-only exec --skip-git-repo-check "$auditor_prompt" > /tmp/bybit-jepa-audit.md
+    codex -C "$ROOT" -m "$MODEL" -s read-only exec --skip-git-repo-check "$researcher_prompt" > "$RESEARCH_DIR/jepa-research.md"
+    codex -C "$ROOT" -m "$MODEL" -s read-only exec --skip-git-repo-check "$auditor_prompt" > "$RESEARCH_DIR/jepa-audit.md"
   else
-    codex -C "$ROOT" -s read-only exec --skip-git-repo-check "$researcher_prompt" > /tmp/bybit-jepa-research.md
-    codex -C "$ROOT" -s read-only exec --skip-git-repo-check "$auditor_prompt" > /tmp/bybit-jepa-audit.md
+    codex -C "$ROOT" -s read-only exec --skip-git-repo-check "$researcher_prompt" > "$RESEARCH_DIR/jepa-research.md"
+    codex -C "$ROOT" -s read-only exec --skip-git-repo-check "$auditor_prompt" > "$RESEARCH_DIR/jepa-audit.md"
   fi
-  prompt="$prompt\n\nIndependent JEPA research report:\n$(cat /tmp/bybit-jepa-research.md 2>/dev/null || true)\n\nIndependent parity audit:\n$(cat /tmp/bybit-jepa-audit.md 2>/dev/null || true)"
+  prompt="$prompt\n\nIndependent JEPA research report:\n$(cat "$RESEARCH_DIR/jepa-research.md" 2>/dev/null || true)\n\nIndependent parity audit:\n$(cat "$RESEARCH_DIR/jepa-audit.md" 2>/dev/null || true)"
 
   if [[ -n "$MODEL" ]]; then
     codex -C "$ROOT" -m "$MODEL" -s danger-full-access --dangerously-bypass-approvals-and-sandbox \
