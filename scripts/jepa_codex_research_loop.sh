@@ -15,6 +15,8 @@ REPORT_DB="$RESEARCH_DIR/jepa_reports.sqlite3"
 MODEL="${CODEX_MODEL:-}"
 ROUNDS="${JEPA_CODEX_ROUNDS:-1}"
 PAUSE_SECONDS="${JEPA_CODEX_PAUSE_SECONDS:-900}"
+REPO_SYNC_SECONDS=3600
+last_repo_sync=0
 
 cd "$ROOT"
 mkdir -p "$RESEARCH_DIR"
@@ -74,7 +76,24 @@ PY
   find "$REPORT_ARCHIVE_DIR" -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} + 2>/dev/null || true
 }
 
+sync_repository_if_due() {
+  local now
+  now="$(date +%s)"
+  (( now - last_repo_sync < REPO_SYNC_SECONDS )) && return 0
+  last_repo_sync="$now"
+  if [[ -n "$(git status --short)" ]]; then
+    # Stage tracked source/docs only. Runtime data lives outside the repository
+    # and is never included in an autonomous commit.
+    git add -u
+    if ! git diff --cached --quiet; then
+      git commit -m "autonomous JEPA maintenance $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      git push origin "$(git branch --show-current)"
+    fi
+  fi
+}
+
 for ((round=1; round<=ROUNDS; round++)); do
+  sync_repository_if_due
   archive_previous_reports
   change_request="$(cat "$HOME/Library/Application Support/Bybit BTC Unified Grid Trader/jepa_change_request.json" 2>/dev/null || true)"
   evidence="$(git log -8 --oneline; git status --short; printf '%s' "$change_request"; printf '\n--- JEPA report ---\n'; cat "$RESEARCH_DIR/jepa-research.md" 2>/dev/null || true; printf '\n--- audit report ---\n'; cat "$RESEARCH_DIR/jepa-audit.md" 2>/dev/null || true; printf '\n--- worker errors ---\n'; tail -80 "$RESEARCH_DIR/launchd.err.log" 2>/dev/null || true)"
@@ -159,7 +178,7 @@ EOF
   cargo build --release --bin bybit-btc-trader
   cargo run -p xtask -- bundle-macos --bin target/release/bybit-btc-trader
   git diff --check
-  git push origin "$(git branch --show-current)"
+  sync_repository_if_due
   pkill -f '/Applications/Bybit BTC JEPA Paper Trader.app/Contents/MacOS/bybit-btc-trader' || true
   ditto 'target/release/Bybit BTC JEPA Paper Trader.app' '/Applications/Bybit BTC JEPA Paper Trader.app'
   "$ROOT/scripts/launch_app_background.sh"
