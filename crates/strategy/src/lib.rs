@@ -8,6 +8,7 @@ pub mod backtest;
 pub mod bot;
 pub mod exits;
 pub mod governor;
+pub mod hypotheses;
 pub mod jepa;
 pub mod model;
 pub mod optimizer;
@@ -28,6 +29,9 @@ pub use exits::{
 pub use governor::{
     CpuTopology, GovernorState, ThermalStatus, apply_cooling_qos, check_thermal_status, detect_cpu_topology,
     get_governor_state, pace_for_cooling, preferred_research_workers,
+};
+pub use hypotheses::{
+    EntryFamily, ExitModel, RegisteredHypothesis, registered_hypotheses, select_validated_hypothesis,
 };
 pub use jepa::{
     JepaState, observe as jepa_observe, propose as jepa_propose, refine_from_backtest as jepa_refine_from_backtest,

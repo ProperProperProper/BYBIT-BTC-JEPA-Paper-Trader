@@ -2936,7 +2936,7 @@ impl PaperTradingBot {
                             position_params.direction = crate::model::TradeDirection::Short;
                         }
                         let Some((stop_pct, target_pct)) =
-                            crate::signals::atr_exit_distances(entry_price, &rolling_signal_bars)
+                            crate::signals::hypothesis_exit_distances(entry_price, &rolling_signal_bars, &entry_params)
                         else {
                             continue;
                         };

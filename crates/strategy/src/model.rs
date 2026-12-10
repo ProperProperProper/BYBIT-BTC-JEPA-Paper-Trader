@@ -154,8 +154,19 @@ fn default_volume_multiplier() -> f64 {
     1.5
 }
 
+fn default_entry_family() -> crate::hypotheses::EntryFamily {
+    crate::hypotheses::EntryFamily::DonchianEma
+}
+fn default_exit_model() -> crate::hypotheses::ExitModel {
+    crate::hypotheses::ExitModel::AtrTrail
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StrategyParams {
+    #[serde(default = "default_entry_family")]
+    pub entry_family: crate::hypotheses::EntryFamily,
+    #[serde(default = "default_exit_model")]
+    pub exit_model: crate::hypotheses::ExitModel,
     #[serde(default)]
     pub direction: TradeDirection,
     #[serde(default = "default_stop_loss")]
@@ -193,6 +204,8 @@ pub struct StrategyParams {
 impl Default for StrategyParams {
     fn default() -> Self {
         Self {
+            entry_family: default_entry_family(),
+            exit_model: default_exit_model(),
             direction: TradeDirection::Long,
             stop_loss_pct: 0.02,
             take_profit_pct: 0.03,

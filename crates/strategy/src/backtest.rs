@@ -82,7 +82,7 @@ fn entry_risk_params(
     stop_cap_pct: Option<f64>,
 ) -> crate::model::StrategyParams {
     let mut adjusted = params.clone();
-    if let Some((stop, target)) = crate::signals::atr_exit_distances(entry_price, completed) {
+    if let Some((stop, target)) = crate::signals::hypothesis_exit_distances(entry_price, completed, params) {
         adjusted.stop_loss_pct = stop;
         adjusted.take_profit_pct = target.max(crate::signals::minimum_profitable_tp_pct());
         adjusted.trailing_activation_pct = adjusted.take_profit_pct;

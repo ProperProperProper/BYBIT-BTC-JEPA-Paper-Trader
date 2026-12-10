@@ -274,6 +274,20 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
         attempt = attempt.wrapping_add(1);
         let candidate = StrategyParams {
             direction: base.direction,
+            entry_family: match attempt % 6 {
+                0 => crate::hypotheses::EntryFamily::Donchian,
+                1 => crate::hypotheses::EntryFamily::EmaMomentum,
+                2 => crate::hypotheses::EntryFamily::VolatilityVolume,
+                3 => crate::hypotheses::EntryFamily::DonchianEma,
+                4 => crate::hypotheses::EntryFamily::DonchianVolume,
+                _ => crate::hypotheses::EntryFamily::EmaVolume,
+            },
+            exit_model: match attempt % 4 {
+                0 => crate::hypotheses::ExitModel::FixedBracket,
+                1 => crate::hypotheses::ExitModel::AtrTrail,
+                2 => crate::hypotheses::ExitModel::AtrBracket,
+                _ => crate::hypotheses::ExitModel::TrailingOnly,
+            },
             // Keep the randomized search balanced so every cycle tests both
             // directions instead of relying on a probabilistic split.
             stop_loss_pct: stop_loss,
@@ -437,6 +451,20 @@ pub fn generate_technical_informed_candidates(
         attempt = attempt.wrapping_add(1);
         let candidate = StrategyParams {
             direction: base.direction,
+            entry_family: match attempt % 6 {
+                0 => crate::hypotheses::EntryFamily::Donchian,
+                1 => crate::hypotheses::EntryFamily::EmaMomentum,
+                2 => crate::hypotheses::EntryFamily::VolatilityVolume,
+                3 => crate::hypotheses::EntryFamily::DonchianEma,
+                4 => crate::hypotheses::EntryFamily::DonchianVolume,
+                _ => crate::hypotheses::EntryFamily::EmaVolume,
+            },
+            exit_model: match attempt % 4 {
+                0 => crate::hypotheses::ExitModel::FixedBracket,
+                1 => crate::hypotheses::ExitModel::AtrTrail,
+                2 => crate::hypotheses::ExitModel::AtrBracket,
+                _ => crate::hypotheses::ExitModel::TrailingOnly,
+            },
             stop_loss_pct,
             take_profit_pct,
             trailing_activation_pct,

@@ -10,6 +10,32 @@ use tr_strategy::{
     generate_technical_informed_candidates, resolve_interval_bars, run_backtest, run_backtest_range,
     stitch_walk_forward_results,
 };
+use tr_strategy::{registered_hypotheses, select_validated_hypothesis};
+
+#[test]
+fn registered_hypotheses_require_out_of_sample_trade_count_and_improvement() {
+    let hs = registered_hypotheses();
+    assert!(hs.len() >= 6);
+    let baseline = BacktestResult {
+        symbol: "BTCUSDT".into(),
+        interval: 4,
+        params: StrategyParams::default(),
+        trades: vec![],
+        total_return_pct: 1.0,
+        win_rate: 50.0,
+        profit_factor: 1.2,
+        max_drawdown: 5.0,
+        total_trades: 20,
+        sharpe: 1.0,
+        ending_equity: 101.0,
+        funding_pnl: 0.0,
+    };
+    let mut improved = baseline.clone();
+    improved.total_return_pct = 2.0;
+    assert_eq!(select_validated_hypothesis(&[(hs[0], improved.clone())], &baseline), Some(hs[0]));
+    improved.total_trades = 19;
+    assert_eq!(select_validated_hypothesis(&[(hs[0], improved)], &baseline), None);
+}
 
 #[test]
 fn forming_aggregate_bucket_is_not_research_input() {
