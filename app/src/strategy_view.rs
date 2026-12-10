@@ -10,8 +10,8 @@ use tr_strategy::{
 use crate::action::Action;
 use crate::theme::{amber, down, dp, mono, muted, text, ui_font, up};
 
-const INTERVALS_LABEL: &str = "4m Bybit BTCUSDT aggregates";
-const ACTIVE_INTERVAL: usize = 4;
+const INTERVALS_LABEL: &str = "7m Bybit BTCUSDT aggregates";
+const ACTIVE_INTERVAL: usize = 7;
 
 #[derive(Debug, Clone)]
 pub struct StrategyPaneState {
@@ -748,8 +748,8 @@ mod tests {
 
     #[test]
     fn strategy_lab_is_hard_fixed_to_four_minutes() {
-        assert_eq!(ACTIVE_INTERVAL, 4);
-        assert_eq!(INTERVALS_LABEL, "4m Bybit BTCUSDT aggregates");
+        assert_eq!(ACTIVE_INTERVAL, 7);
+        assert_eq!(INTERVALS_LABEL, "7m Bybit BTCUSDT aggregates");
     }
 
     #[test]
