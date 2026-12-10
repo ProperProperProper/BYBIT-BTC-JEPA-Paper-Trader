@@ -173,32 +173,6 @@ pub fn market_adaptive_stop(bars: &[Bar], base_stop: f64) -> f64 {
     (average_adverse * 1.5).clamp(0.004, base_stop.max(0.004))
 }
 
-/// The original BTC trend entry: a causal Donchian breakout with volatility,
-/// efficiency, EMA direction, VWAP displacement and volume confirmation.
-/// This deliberately does not inspect grid levels or moving-average crosses.
-fn original_long_breakout(candles: &[Bar], i: usize, p: &StrategyParams) -> bool {
-    let p = p.validated_for_entry();
-    if i < p.donchian_lookback.max(p.entry_ema_slow) {
-        return false;
-    }
-
-    // The channel is strictly prior-candle data; candle i cannot define its
-    // own breakout level. The signal is evaluated only on this completed bar.
-    let prior_donchian_high =
-        candles[i - p.donchian_lookback..i].iter().map(|bar| bar.high).fold(f64::NEG_INFINITY, f64::max);
-    let alpha = |period: usize| 2.0 / (period as f64 + 1.0);
-    let ema_at = |end: usize, period: usize| {
-        let a = alpha(period);
-        let mut value = candles[0].close;
-        for bar in &candles[1..=end] {
-            value = a * bar.close + (1.0 - a) * value;
-        }
-        value
-    };
-
-    candles[i].close > prior_donchian_high && ema_at(i, p.entry_ema_fast) > ema_at(i, p.entry_ema_slow)
-}
-
 fn ema(candles: &[Bar], end: usize, period: usize) -> f64 {
     let a = 2.0 / (period as f64 + 1.0);
     let mut v = candles[0].close;
