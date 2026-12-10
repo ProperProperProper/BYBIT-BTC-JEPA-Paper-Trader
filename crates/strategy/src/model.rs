@@ -495,6 +495,11 @@ pub struct TradeStrategySnapshot {
     /// Optimized SL ceiling captured at entry for the same reason as TP.
     #[serde(default)]
     pub stop_cap_pct: f64,
+    /// Completed candle that produced the signal.  This is persisted rather
+    /// than reconstructed from the fill time so paper/replay reconciliation
+    /// compares the actual causal event.
+    #[serde(default)]
+    pub signal_time: Option<i64>,
 }
 
 /// Fewer than twenty completed trades is weak evidence and cannot pass a

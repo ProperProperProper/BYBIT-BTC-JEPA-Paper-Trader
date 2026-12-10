@@ -545,6 +545,7 @@ impl PaperTradingBot {
                             params,
                             target_cap_pct: self.active_params.take_profit_pct,
                             stop_cap_pct: self.active_params.stop_loss_pct,
+                            signal_time: None,
                         }),
                         exit_stage: 0,
                         last_exit_bar_time: None,
@@ -726,6 +727,7 @@ impl PaperTradingBot {
         self.paper_order_events.extend(engine.events);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_short_paper_order_transition(
         &mut self,
         action: &str,
@@ -1550,13 +1552,13 @@ impl PaperTradingBot {
 
         // Preserve a completed no-trade replay for audit/charting. The
         // positive-return promotion gate below still prevents activation.
-        if best_pair.is_none() {
-            if let Some(observed) = best_observed {
-                best_result = observed.3.clone();
-                best_params = observed.0.clone();
-                best_interval = observed.2;
-                best_pair = Some(observed);
-            }
+        if best_pair.is_none()
+            && let Some(observed) = best_observed
+        {
+            best_result = observed.3.clone();
+            best_params = observed.0.clone();
+            best_interval = observed.2;
+            best_pair = Some(observed);
         }
 
         // Do not refine after observing the scored/OOS result. That is repeated
@@ -2951,7 +2953,7 @@ impl PaperTradingBot {
                             position_params.direction = crate::model::TradeDirection::Short;
                         }
                         let Some((stop_pct, target_pct)) =
-                            crate::signals::hypothesis_exit_distances(entry_price, &rolling_signal_bars, &entry_params)
+                            crate::signals::hypothesis_exit_distances(entry_price, &rolling_signal_bars, entry_params)
                         else {
                             continue;
                         };
@@ -3006,6 +3008,7 @@ impl PaperTradingBot {
                                     params: position_params.clone(),
                                     target_cap_pct: entry_params.take_profit_pct,
                                     stop_cap_pct: entry_params.stop_loss_pct,
+                                    signal_time: entry_signal.map(|signal| signal.bar_time),
                                 }),
                                 exit_stage: 0,
                                 last_exit_bar_time: None,

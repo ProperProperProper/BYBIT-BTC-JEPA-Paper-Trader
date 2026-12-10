@@ -50,8 +50,9 @@
 - **Local Bybit Candle Cache:** Fetch real `BTCUSDT` Perpetual `1m` candles from Bybit (`GET /v5/market/kline`) for the trailing 12 hours plus indicator warmup and **store them locally** in `bars.sqlite3` so all 4m strategy aggregation, backtesting, and optimization run against locally persisted Bybit data.
 
 ## 9. Deterministic Strategy Hard Rule
-- No AI, JEPA, LLM, TECHNICAL learner, provider, prompt, agent decision, learned mask, or internet-research proposal is loaded or used.
-- The only entry is the completed-4m original breakout: prior Donchian breakout, ATR expansion, efficiency ratio, EMA direction, VWAP displacement, volume, fee/slippage hurdle, and quantity floor.
+- JEPA is the sole bounded research proposer. Its observations and proposals are causal and research-only; JEPA, AI, LLM, prompts, agents, or internet research cannot place orders, create/veto signals, or bypass validation.
+- The only executable entry is a JEPA-proposed hypothesis that passes the completed-4m causal replay, chronological validation, untouched final holdout, minimum trade sample, nearby-parameter, and cost-sensitivity gates. If no proposal passes, no new strategy is promoted.
+- The executable entry state machine uses the completed-4m breakout contract: prior Donchian breakout, ATR expansion, efficiency ratio, EMA direction, VWAP displacement, volume, fee/slippage hurdle, and quantity floor.
 - The only exit authority is the shared pure `PaperOrderEngine`: STOP_MARKET, TP1 LIMIT, breakeven amend, completed-close trailing amend, cancellation, EOD, and restart reconciliation.
 
 ### 9.2 Paper-Execution Rule
@@ -67,7 +68,7 @@
 - **Safe Promotion:** Re-evaluate 4m parameters on the rolling 12-hour scored window plus warmup, but do not replace an active strategy while a position is open. A failed or incomplete evaluation leaves the last persisted valid 4m strategy active.
 
 ## 10. Clean-Slate Hard Rule (BTCUSDT State Only)
-- **No legacy trading state:** The active project must not read legacy QFEX, equity, Yahoo, internet-research, Congress, AI, JEPA, or external-project strategy state.
+- **No legacy trading state:** The active project must not read legacy QFEX, equity, Yahoo, internet-research, Congress, AI, or external-project strategy state. JEPA research state is allowed only from the current BTCUSDT research store and is never an execution authority.
 - **Authoritative state:** The current BTCUSDT paper configuration and runtime databases are the only active state. Clear them only when explicitly requested; otherwise preserve persisted market, paper, strategy, and execution evidence for auditability.
 
 ## 11. Build & Deploy Hard Rule (Always Build & Deploy After Changes)

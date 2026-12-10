@@ -20,7 +20,7 @@ The local paper engine is the sole strategy authority. The application is curren
 - Protective exits use completed-candle causal inputs; no learned or external model can create or veto the long entry.
 - All development, testing, deployment, and Git operations are restricted to this repository.
 
-The BTCUSDT production path does not load or trade equity, Yahoo, Congress, internet-research, AI, JEPA, or other legacy state. Generic modules and fixtures are outside the production path.
+The BTCUSDT production path does not load or trade equity, Yahoo, Congress, internet-research, or other legacy state. JEPA is permitted only as the bounded, research-only hypothesis proposer described below; it cannot place orders, create/veto signals, or bypass validation. Generic modules and fixtures are outside the production path.
 
 ## Architecture
 
@@ -77,9 +77,10 @@ Paper charts and backtest charts are separate. The backtest pane follows the cur
 
 ## Deterministic execution
 
-The project uses no AI, JEPA, LLM, learned mask, prompt, or internet-research
-decision path. Entry and exit decisions are the canonical
-causal breakout and shared `PaperOrderEngine` state machine only.
+The project uses no AI, LLM, learned mask, prompt, or internet-research
+decision path. JEPA may propose a bounded hypothesis for research, but entry
+and exit decisions are made only by the canonical causal breakout and shared
+`PaperOrderEngine` state machine after untouched validation and promotion gates.
 
 ## Build and run
 

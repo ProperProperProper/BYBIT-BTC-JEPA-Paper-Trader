@@ -13,6 +13,11 @@ behavior.
   strategy path.
 - The canonical strategy interval is 4 minutes, derived from persisted 1-minute
   Bybit candles.
+- Replay trigger exits use the same marketable fill-impact and taker-fee model as
+  paper execution; TP1 must not be modeled as a maker-like limit fill.
+- One-minute evidence is rejected when timestamps are duplicated, missing, off
+  the minute grid, or when the scored range is empty/reversed. Legacy rows without
+  a persisted completed-candle signal timestamp are not reconstructed for promotion.
 
 The regression tests are in
 `crates/strategy/tests/parity_regressions.rs` and cover next-candle timing,

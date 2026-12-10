@@ -176,7 +176,9 @@ EOF
   cargo fmt --all
   cargo test --workspace
   cargo build --release --bin bybit-btc-trader
-  cargo run -p xtask -- bundle-macos --bin target/release/bybit-btc-trader
+  # Use the workspace xtask alias so Cargo cannot resolve the command against
+  # the workspace default member (the app) and report a missing xtask binary.
+  cargo xtask bundle-macos --bin target/release/bybit-btc-trader
   git diff --check
   sync_repository_if_due
   pkill -f '/Applications/Bybit BTC JEPA Paper Trader.app/Contents/MacOS/bybit-btc-trader' || true

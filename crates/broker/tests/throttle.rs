@@ -146,6 +146,11 @@ async fn throttled_reads_retry_and_orders_are_never_resent() {
     // meanwhile: the call fails at once, unsent, with the time left.
     let seen = Arc::new(Mutex::new(Vec::new()));
     let Some(base) = mock_retry_after(120, seen.clone()).await else { return };
+    // The previous scenario deliberately waits four seconds. Refresh the
+    // otherwise valid preview so this assertion exercises the rate-limit
+    // safety path rather than the unrelated preview-TTL guard.
+    let mut preview = preview;
+    preview.created = chrono::Utc::now();
     let e = client(&base).connection_capabilities().await.unwrap_err();
     assert!(tr_broker::client::throttle(&e).flatten().is_some_and(|d| d.as_secs() >= 100));
     let start = Instant::now();

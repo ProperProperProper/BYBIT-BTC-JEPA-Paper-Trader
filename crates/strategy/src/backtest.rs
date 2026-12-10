@@ -1,6 +1,6 @@
 use crate::exits::{
     AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
-    long_stop_fill_price, rounded_partial_qty,
+    long_stop_fill_price, long_trigger_fill_price, rounded_partial_qty,
 };
 use crate::model::{BacktestResult, StrategyMarker, StrategyParams, Trade, TradeDirection};
 use crate::signals::evaluate_signals;
@@ -223,6 +223,7 @@ pub fn run_backtest_range(
     let mut exit_stage = 0_u8;
     let mut last_exit_bar_time = None;
     let mut entry_time = String::new();
+    let mut entry_signal_time = None;
     let mut risk_tracker: Option<RiskTracker> = None;
     let is_short = matches!(params.direction, crate::model::TradeDirection::Short);
     let mut favorable_extreme = 0.0_f64;
@@ -245,6 +246,7 @@ pub fn run_backtest_range(
     // next candle so the simulator matches paper execution on the next live
     // quote/open instead of filling on the signal candle's close.
     let mut pending_entry = false;
+    let mut pending_signal_time = None;
     for (candle_index, candle) in candles.iter().enumerate() {
         let sig = signals.iter().find(|signal| signal.bar_time == candle.ts);
         if let Some(cutoff) = oos_start_ts
@@ -259,6 +261,7 @@ pub fn run_backtest_range(
         }
         let execution_open = candle.open;
         let execute_entry = std::mem::take(&mut pending_entry);
+        let execute_signal_time = pending_signal_time.take();
         // Bybit funding is settled at the persisted event timestamp. Apply it
         // once, before this candle's execution, using the same mark proxy and
         // sign convention as paper: positive funding is paid by longs.
@@ -368,19 +371,21 @@ pub fn run_backtest_range(
                 } else if full_exit {
                     paper_orders.fill_stop(exit_qty, hard_exit_price.unwrap_or(candle.close), candle.ts);
                 }
-                // Stops are marketable protective exits and must account for
-                // gaps. TP1 is a resting maker limit and fills at its limit.
+                // Replay uses the same marketable execution model as paper for
+                // every trigger exit. In particular, TP1 must not be treated
+                // as a maker-like limit fill while paper charges taker impact.
                 let base_exit = hard_exit_price.unwrap_or(candle.close);
                 let exit_p = if is_short && reason == "STOP_LOSS" {
                     (base_exit.max(candle.high)) * (1.0 + slip)
                 } else if reason == "STOP_LOSS" {
                     long_stop_fill_price(base_exit, candle.low, slippage_bps)
                 } else if reason == "TAKE_PROFIT" {
-                    base_exit
+                    long_trigger_fill_price(base_exit, slippage_bps)
                 } else {
                     base_exit * (1.0 - slip)
                 };
-                let exit_comm = execution_fee(exit_p * exit_qty, commission);
+                let fee_rate = if commission > 0.0 { commission } else { tr_data::TAKER_FEE_RATE };
+                let exit_comm = execution_fee(exit_p * exit_qty, fee_rate);
                 let (_gross, costs, _net, released_margin, _) = exit_fill_accounting(
                     entry_price,
                     exit_p,
@@ -412,6 +417,7 @@ pub fn run_backtest_range(
                         params: position_params.clone(),
                         target_cap_pct,
                         stop_cap_pct,
+                        signal_time: entry_signal_time,
                     }),
                 });
 
@@ -463,7 +469,7 @@ pub fn run_backtest_range(
                 let effective_params = entry_risk_params(params, &candles[..candle_index], fill_p, None, None);
                 position_params = effective_params.clone();
                 let notional = qty * fill_p;
-                let entry_comm = execution_fee(notional, commission);
+                let entry_comm = execution_fee(notional, fee_rate);
                 cash -= notional / leverage + entry_comm;
                 position_qty = qty;
                 initial_qty = qty;
@@ -472,6 +478,7 @@ pub fn run_backtest_range(
                 exit_stage = 0;
                 last_exit_bar_time = None;
                 entry_time = candle.ts.to_string();
+                entry_signal_time = execute_signal_time;
                 favorable_extreme = fill_p;
                 risk_tracker = Some(RiskTracker::new(symbol.to_string(), fill_p, qty, effective_params));
                 if is_short {
@@ -506,6 +513,7 @@ pub fn run_backtest_range(
             && sig.is_some_and(|signal| if is_short { signal.short_signal } else { signal.long_signal })
         {
             pending_entry = true;
+            pending_signal_time = sig.map(|signal| signal.bar_time);
         }
 
         // Track running equity and drawdown
@@ -530,7 +538,8 @@ pub fn run_backtest_range(
     {
         paper_orders.end_of_data(position_qty, last_candle.close, last_candle.ts);
         let exit_p = if is_short { last_candle.close * (1.0 + slip) } else { last_candle.close * (1.0 - slip) };
-        let exit_comm = execution_fee(exit_p * position_qty, commission);
+        let fee_rate = if commission > 0.0 { commission } else { tr_data::TAKER_FEE_RATE };
+        let exit_comm = execution_fee(exit_p * position_qty, fee_rate);
         let (_gross, costs, _net, released_margin, _) = exit_fill_accounting(
             entry_price,
             exit_p,
@@ -561,6 +570,7 @@ pub fn run_backtest_range(
                 params: position_params.clone(),
                 target_cap_pct,
                 stop_cap_pct,
+                signal_time: entry_signal_time,
             }),
         });
     }

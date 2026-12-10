@@ -50,6 +50,16 @@ fn execution_ledger_does_not_fabricate_quotes_or_drop_funding() {
 }
 
 #[test]
+fn one_minute_integrity_rejects_off_grid_and_empty_scored_ranges() {
+    let off_grid = tr_strategy::inspect_one_minute_source(&[60, 121], Some(0), Some(60), Some(180));
+    assert!(!off_grid.valid);
+    let empty_score = tr_strategy::inspect_one_minute_source(&[0, 60], Some(0), Some(60), Some(60));
+    assert!(!empty_score.valid);
+    let valid = tr_strategy::inspect_one_minute_source(&[0, 60, 120], Some(0), Some(60), Some(180));
+    assert!(valid.valid);
+}
+
+#[test]
 fn validation_requires_the_documented_minimum_trade_sample() {
     assert_eq!(tr_strategy::MIN_BACKTEST_TRADES, 20);
 }
@@ -117,6 +127,27 @@ fn forming_aggregate_bucket_is_not_research_input() {
 }
 
 #[test]
+fn completed_signal_is_filled_only_on_the_next_candle() {
+    let bars = (0..220)
+        .map(|i| {
+            let base = 100.0 + i as f64 * 0.3 + (i % 13) as f64 * 0.11;
+            Bar::new(i * 240, base, base + 1.5, base - 0.4, base + 1.0, 2_000.0)
+        })
+        .collect::<Vec<_>>();
+    let params = StrategyParams::default();
+    let result = run_backtest("BTCUSDT", 4, &bars, &params, 100.0, 0.95, 0.0, 0.0);
+    for trade in result.trades {
+        let signal_time = trade
+            .strategy_snapshot
+            .expect("every fill must retain its causal signal")
+            .signal_time
+            .expect("signal timestamp must be persisted");
+        let fill_time: i64 = trade.entry_time.parse().unwrap();
+        assert_eq!(fill_time, signal_time + 240);
+    }
+}
+
+#[test]
 fn current_long_only_promotion_contract_is_explicit() {
     const { assert!(LONG_ONLY, "paper execution is currently hard-configured long-only") };
     assert_eq!(&STRATEGY_INTERVALS, &[4]);
@@ -163,6 +194,22 @@ fn optimizer_entry_mask_is_respected_without_changing_core_signal_logic() {
 }
 
 #[test]
+fn zero_commission_uses_vip0_taker_fee_in_production_replay() {
+    let bars = (0..180)
+        .map(|i| {
+            let base = 100.0 + i as f64 * 0.12 + (i % 11) as f64 * 0.17;
+            Bar::new(i * 240, base, base + 1.4, base - 0.6, base + 0.9, 2_000.0)
+        })
+        .collect::<Vec<_>>();
+    let params = StrategyParams::default();
+    let implicit = run_backtest("BTCUSDT", 4, &bars, &params, 100.0, 0.95, 0.0, 0.0);
+    let explicit = run_backtest("BTCUSDT", 4, &bars, &params, 100.0, 0.95, 0.0, tr_data::TAKER_FEE_RATE);
+    assert_eq!(implicit.trades.len(), explicit.trades.len());
+    assert!((implicit.ending_equity - explicit.ending_equity).abs() < 1e-9);
+    assert!((implicit.total_return_pct - explicit.total_return_pct).abs() < 1e-9);
+}
+
+#[test]
 fn canonical_replay_delegates_exactly_to_long_state_machine() {
     let bars = (0..180)
         .map(|i| {
@@ -178,6 +225,44 @@ fn canonical_replay_delegates_exactly_to_long_state_machine() {
     assert_eq!(direct.trades.len(), replay.trades.len());
     assert!((direct.ending_equity - replay.ending_equity).abs() < 1e-9);
     assert!((direct.total_return_pct - replay.total_return_pct).abs() < 1e-9);
+    assert!(
+        direct
+            .trades
+            .iter()
+            .all(|trade| { trade.strategy_snapshot.as_ref().and_then(|snapshot| snapshot.signal_time).is_some() })
+    );
+}
+
+#[test]
+fn legacy_trade_signal_time_is_fail_closed_not_reconstructed() {
+    let result = BacktestResult {
+        symbol: "BTCUSDT".into(),
+        interval: 4,
+        params: StrategyParams::default(),
+        trades: vec![tr_strategy::Trade {
+            entry_time: "1240".into(),
+            exit_time: "1300".into(),
+            entry_price: 100.0,
+            exit_price: 101.0,
+            qty: 1.0,
+            gross_pnl: 1.0,
+            costs: 0.1,
+            net_pnl: 0.9,
+            return_pct: 0.9,
+            reason: "TAKE_PROFIT".into(),
+            strategy_snapshot: None,
+        }],
+        total_return_pct: 0.9,
+        win_rate: 1.0,
+        profit_factor: 10.0,
+        max_drawdown: 0.0,
+        total_trades: 1,
+        sharpe: 0.0,
+        ending_equity: 100.9,
+        funding_pnl: 0.0,
+    };
+    let rows = tr_strategy::execution_ledger(&result, 100.0);
+    assert_eq!(rows[0].signal_time, 0);
 }
 
 #[test]

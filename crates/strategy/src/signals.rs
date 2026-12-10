@@ -481,11 +481,13 @@ mod tests {
                 Bar { ts: i, open: close - 0.05, high: close + 0.1, low: close - 0.1, close, volume: 1_000.0 }
             })
             .collect();
-        let mut altered = StrategyParams::default();
-        altered.donchian_lookback = 2;
-        altered.entry_ema_fast = 2;
-        altered.entry_ema_slow = 3;
-        altered.volume_multiplier = 0.9;
+        let altered = StrategyParams {
+            donchian_lookback: 2,
+            entry_ema_fast: 2,
+            entry_ema_slow: 3,
+            volume_multiplier: 0.9,
+            ..StrategyParams::default()
+        };
         let baseline = evaluate_signals(&bars, &StrategyParams::default());
         let changed = evaluate_signals(&bars, &altered);
         assert_ne!(baseline, changed);
