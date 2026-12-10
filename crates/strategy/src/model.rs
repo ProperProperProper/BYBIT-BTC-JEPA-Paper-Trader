@@ -98,6 +98,30 @@ fn default_trailing_activation() -> f64 {
 fn default_trailing_stop() -> f64 {
     0.003
 }
+fn default_donchian_lookback() -> usize {
+    45
+}
+fn default_atr_period() -> usize {
+    14
+}
+fn default_atr_regime_period() -> usize {
+    50
+}
+fn default_efficiency_period() -> usize {
+    20
+}
+fn default_ema_period() -> usize {
+    100
+}
+fn default_vwap_window() -> usize {
+    96
+}
+fn default_volatility_band_period() -> usize {
+    14
+}
+fn default_volume_multiplier() -> f64 {
+    1.5
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StrategyParams {
@@ -113,6 +137,22 @@ pub struct StrategyParams {
     pub trailing_stop_pct: f64,
     #[serde(default = "default_min_rel_volume")]
     pub min_rel_volume: f64,
+    #[serde(default = "default_donchian_lookback")]
+    pub donchian_lookback: usize,
+    #[serde(default = "default_atr_period")]
+    pub atr_period: usize,
+    #[serde(default = "default_atr_regime_period")]
+    pub atr_regime_period: usize,
+    #[serde(default = "default_efficiency_period")]
+    pub efficiency_period: usize,
+    #[serde(default = "default_ema_period")]
+    pub ema_period: usize,
+    #[serde(default = "default_vwap_window")]
+    pub vwap_window: usize,
+    #[serde(default = "default_volatility_band_period")]
+    pub volatility_band_period: usize,
+    #[serde(default = "default_volume_multiplier")]
+    pub volume_multiplier: f64,
 }
 
 impl Default for StrategyParams {
@@ -124,6 +164,14 @@ impl Default for StrategyParams {
             trailing_activation_pct: default_trailing_activation(),
             trailing_stop_pct: default_trailing_stop(),
             min_rel_volume: default_min_rel_volume(),
+            donchian_lookback: default_donchian_lookback(),
+            atr_period: default_atr_period(),
+            atr_regime_period: default_atr_regime_period(),
+            efficiency_period: default_efficiency_period(),
+            ema_period: default_ema_period(),
+            vwap_window: default_vwap_window(),
+            volatility_band_period: default_volatility_band_period(),
+            volume_multiplier: default_volume_multiplier(),
         }
     }
 }

@@ -114,16 +114,17 @@ pub fn market_adaptive_stop(bars: &[Bar], base_stop: f64) -> f64 {
 /// The original BTC trend entry: a causal Donchian breakout with volatility,
 /// efficiency, EMA direction, VWAP displacement and volume confirmation.
 /// This deliberately does not inspect grid levels or moving-average crosses.
-fn original_long_breakout(candles: &[Bar], i: usize, lookback: usize) -> bool {
-    const ATR_N: usize = 14;
-    const ATR_REGIME_N: usize = 50;
-    const EFFICIENCY_N: usize = 20;
-    const EMA_N: usize = 100;
-    const VWAP_N: usize = 96;
-    const BAND_N: usize = 14;
+fn original_long_breakout(candles: &[Bar], i: usize, p: &StrategyParams) -> bool {
+    let lookback = p.donchian_lookback.clamp(22, 45);
+    let atr_n = p.atr_period.clamp(4, 14);
+    let atr_regime_n = p.atr_regime_period.clamp(20, 50);
+    let efficiency_n = p.efficiency_period.clamp(10, 20);
+    let ema_n = p.ema_period.clamp(10, 100);
+    let vwap_n = p.vwap_window.clamp(44, 96);
+    let band_n = p.volatility_band_period.clamp(2, 14);
     const VWAP_K: f64 = 1.0;
-    const VOLUME_MULTIPLIER: f64 = 1.5;
-    if i < lookback.max(ATR_REGIME_N + ATR_N + EFFICIENCY_N + EMA_N + 4 + VWAP_N + BAND_N) {
+    let volume_multiplier = p.volume_multiplier.clamp(0.9, 1.5);
+    if i < lookback.max(atr_regime_n + atr_n + efficiency_n + ema_n + 4 + vwap_n + band_n) {
         return false;
     }
     let close = candles[i].close;
@@ -136,15 +137,15 @@ fn original_long_breakout(candles: &[Bar], i: usize, lookback: usize) -> bool {
             .max((candles[j].low - prev_close).abs())
     };
     let atr_at = |end: usize| -> f64 {
-        let start = end + 1 - ATR_N;
-        (start..=end).map(tr).sum::<f64>() / ATR_N as f64
+        let start = end + 1 - atr_n;
+        (start..=end).map(tr).sum::<f64>() / atr_n as f64
     };
     let atr = atr_at(i);
-    let atr_mean = (i.saturating_sub(ATR_REGIME_N)..i).map(atr_at).sum::<f64>() / ATR_REGIME_N as f64;
-    let path = (i - EFFICIENCY_N + 1..=i).map(|j| (candles[j].close - candles[j - 1].close).abs()).sum::<f64>();
-    let efficiency = (close - candles[i - EFFICIENCY_N].close).abs() / path.max(1e-12);
+    let atr_mean = (i - atr_regime_n..i).map(atr_at).sum::<f64>() / atr_regime_n as f64;
+    let path = (i - efficiency_n + 1..=i).map(|j| (candles[j].close - candles[j - 1].close).abs()).sum::<f64>();
+    let efficiency = (close - candles[i - efficiency_n].close).abs() / path.max(1e-12);
     let ema = |end: usize| -> f64 {
-        let alpha = 2.0 / (EMA_N as f64 + 1.0);
+        let alpha = 2.0 / (ema_n as f64 + 1.0);
         let mut value = candles[0].close;
         for b in &candles[1..end] {
             value = alpha * b.close + (1.0 - alpha) * value;
@@ -153,15 +154,15 @@ fn original_long_breakout(candles: &[Bar], i: usize, lookback: usize) -> bool {
     };
     let ema_now = ema(i + 1);
     let ema_prior = ema(i.saturating_sub(3));
-    let vwap_start = i + 1 - VWAP_N;
+    let vwap_start = i + 1 - vwap_n;
     let volume_sum: f64 = candles[vwap_start..=i].iter().map(|b| b.volume).sum();
     let vwap = if volume_sum > 0.0 {
         candles[vwap_start..=i].iter().map(|b| b.hlc3() * b.volume).sum::<f64>() / volume_sum
     } else {
         candles[i].hlc3()
     };
-    let deviations: Vec<f64> = candles[i + 1 - BAND_N..=i].iter().map(|b| (b.close - vwap).abs()).collect();
-    let band = deviations.iter().sum::<f64>() / BAND_N as f64;
+    let deviations: Vec<f64> = candles[i + 1 - band_n..=i].iter().map(|b| (b.close - vwap).abs()).collect();
+    let band = deviations.iter().sum::<f64>() / band_n as f64;
     let avg_volume = candles[i - 20..i].iter().map(|b| b.volume).sum::<f64>() / 20.0;
     let fee_hurdle = close * (2.0 * tr_data::TAKER_FEE_RATE + 0.0004);
     let projected_target = 1.5 * atr;
@@ -170,7 +171,7 @@ fn original_long_breakout(candles: &[Bar], i: usize, lookback: usize) -> bool {
         && close > highest
         && ema_now > ema_prior
         && close > vwap * (1.0_f64 + 0.001_f64).max(1.0_f64 + VWAP_K * band / close)
-        && candles[i].volume >= VOLUME_MULTIPLIER * avg_volume
+        && candles[i].volume >= volume_multiplier * avg_volume
         && projected_target >= fee_hurdle
 }
 
@@ -211,9 +212,9 @@ pub fn get_market_session_phase(_ts: i64) -> MarketSessionPhase {
 }
 
 /// Evaluates grid signals over a sequence of candlestick bars.
-pub fn evaluate_signals(candles: &[Bar], _params: &StrategyParams) -> Vec<StrategySignal> {
+pub fn evaluate_signals(candles: &[Bar], params: &StrategyParams) -> Vec<StrategySignal> {
     let mut signals = Vec::with_capacity(candles.len());
-    let lookback = 45usize;
+    let lookback = params.donchian_lookback.clamp(22, 45);
 
     if candles.len() <= lookback {
         return signals;
@@ -221,7 +222,7 @@ pub fn evaluate_signals(candles: &[Bar], _params: &StrategyParams) -> Vec<Strate
 
     for i in (lookback + 1)..candles.len() {
         let cur_bar = &candles[i];
-        let long_entry_trigger = original_long_breakout(candles, i, lookback);
+        let long_entry_trigger = original_long_breakout(candles, i, params);
 
         let buy_signal = long_entry_trigger;
         // Exit signals are not generated by the entry evaluator. The canonical

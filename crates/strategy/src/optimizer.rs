@@ -4,6 +4,15 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tr_core::{Bar, Timeframe};
 
+fn candidate_index(attempt: u64, salt: u64, span: usize) -> usize {
+    ((attempt.wrapping_mul(1_000_003).wrapping_add(salt * 97)) % span as u64) as usize
+}
+
+fn candidate_pct(attempt: u64, salt: u64, min: f64, max: f64) -> f64 {
+    let steps = ((max - min) * 10_000.0).round() as usize;
+    (min + candidate_index(attempt, salt, steps + 1) as f64 / 10_000.0).min(max)
+}
+
 /// Aggregates canonical 1-minute bars into a higher minute interval.
 pub fn aggregate_bars(bars_1m: &[Bar], interval_minutes: usize) -> Vec<Bar> {
     if bars_1m.is_empty() {
@@ -239,14 +248,14 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
         // Exit geometry is fixed by the production ATR14 blueprint and is not
         // an optimizer dimension. The percentages are replaced with the
         // entry-time ATR distances by the execution engine.
-        let trailing_act = 0.015;
-        let trailing_stop = 0.015;
-        let take_profit = 0.015;
-        let stop_loss = 0.015;
+        let trailing_act = candidate_pct(attempt, 1, 0.002, 0.100);
+        let trailing_stop = candidate_pct(attempt, 2, 0.002, 0.100);
+        let take_profit = candidate_pct(attempt, 3, 0.002, 0.180) * 0.70;
+        let stop_loss = candidate_pct(attempt, 4, 0.002, 0.120);
         // Keep the search unique for large randomized budgets. The old
         // nine-value table could never produce 200,000 distinct candidates
         // and therefore spun forever before evaluation began.
-        let min_rel_volume = 0.15 + (((attempt.wrapping_mul(7_919)) % 1_850_001) as f64 / 1_000_000.0);
+        let min_rel_volume = candidate_pct(attempt, 5, 0.1, 2.0);
         attempt = attempt.wrapping_add(1);
         let candidate = StrategyParams {
             direction: base.direction,
@@ -257,6 +266,14 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
             trailing_activation_pct: trailing_act,
             trailing_stop_pct: trailing_stop,
             min_rel_volume,
+            donchian_lookback: 22 + candidate_index(attempt, 6, 24),
+            atr_period: 4 + candidate_index(attempt, 7, 11),
+            atr_regime_period: 20 + candidate_index(attempt, 8, 31),
+            efficiency_period: 10 + candidate_index(attempt, 9, 11),
+            ema_period: 10 + candidate_index(attempt, 10, 91),
+            vwap_window: 44 + candidate_index(attempt, 11, 53),
+            volatility_band_period: 2 + candidate_index(attempt, 12, 13),
+            volume_multiplier: candidate_pct(attempt, 13, 0.9, 1.5),
         };
         let key = serde_json::to_string(&candidate).unwrap_or_default();
         if seen.insert(key) {
@@ -382,15 +399,15 @@ pub fn generate_technical_informed_candidates(
     while out.len() < count {
         // Exit geometry is a hard production contract, not an optimizer
         // dimension. ATR14 determines the actual percentages at entry.
-        let stop_loss_pct = 0.015;
-        let take_profit_pct = 0.015;
-        let trailing_activation_pct = 0.015;
-        let trailing_stop_pct = 0.015;
+        let stop_loss_pct = candidate_pct(attempt, 21, 0.002, 0.120);
+        let take_profit_pct = candidate_pct(attempt, 22, 0.002, 0.180) * 0.70;
+        let trailing_activation_pct = candidate_pct(attempt, 23, 0.002, 0.100);
+        let trailing_stop_pct = candidate_pct(attempt, 24, 0.002, 0.100);
 
         // A continuous deterministic sequence gives every requested
         // candidate a distinct volume threshold without an unbounded retry
         // loop once the pool exceeds the old nine-value table.
-        let min_rel_volume = 0.15 + (((attempt.wrapping_mul(7_919)) % 1_850_001) as f64 / 1_000_000.0);
+        let min_rel_volume = candidate_pct(attempt, 25, 0.1, 2.0);
         attempt = attempt.wrapping_add(1);
         let candidate = StrategyParams {
             direction: base.direction,
@@ -399,6 +416,14 @@ pub fn generate_technical_informed_candidates(
             trailing_activation_pct,
             trailing_stop_pct,
             min_rel_volume,
+            donchian_lookback: 22 + candidate_index(attempt, 26, 24),
+            atr_period: 4 + candidate_index(attempt, 27, 11),
+            atr_regime_period: 20 + candidate_index(attempt, 28, 31),
+            efficiency_period: 10 + candidate_index(attempt, 29, 11),
+            ema_period: 10 + candidate_index(attempt, 30, 91),
+            vwap_window: 44 + candidate_index(attempt, 31, 53),
+            volatility_band_period: 2 + candidate_index(attempt, 32, 13),
+            volume_multiplier: candidate_pct(attempt, 33, 0.9, 1.5),
         };
         let key = serde_json::to_string(&candidate).unwrap_or_default();
         if seen.insert(key) {
@@ -590,13 +615,12 @@ mod tests {
         let base = StrategyParams::default();
         let candidates = generate_technical_informed_candidates(512, &base, None, &[]);
         assert_eq!(candidates.len(), 512);
-        // Exit percentages are deliberately not searched: ATR14 sets both
-        // distances at entry under the production 1.5R blueprint.
-        assert!(candidates.iter().all(|c| (c.stop_loss_pct - 0.015).abs() < f64::EPSILON));
-        assert!(candidates.iter().all(|c| (c.take_profit_pct - 0.015).abs() < f64::EPSILON));
-        assert!(candidates.iter().all(|c| (c.trailing_stop_pct - 0.015).abs() < f64::EPSILON));
-        assert!(candidates.iter().any(|c| c.min_rel_volume <= 0.25));
-        assert!(candidates.iter().any(|c| c.min_rel_volume >= 1.25));
+        assert!(candidates.iter().all(|c| (0.002..=0.120).contains(&c.stop_loss_pct)));
+        assert!(candidates.iter().all(|c| (0.0014..=0.126).contains(&c.take_profit_pct)));
+        assert!(candidates.iter().all(|c| (0.002..=0.100).contains(&c.trailing_stop_pct)));
+        assert!(candidates.iter().all(|c| (0.1..=2.0).contains(&c.min_rel_volume)));
+        assert!(candidates.iter().all(|c| (22..=45).contains(&c.donchian_lookback)));
+        assert!(candidates.iter().all(|c| (4..=14).contains(&c.atr_period)));
     }
 
     #[test]
