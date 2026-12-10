@@ -578,6 +578,16 @@ impl PaperTradingBot {
                         .rev()
                         .collect::<Vec<_>>();
                     if bars.last().is_some_and(|bar| chrono::Utc::now().timestamp().saturating_sub(bar.ts) <= 180) {
+                        // REST recovery is part of the canonical market-data path too:
+                        // persist the repaired 1m window before it can be used for
+                        // aggregation, backtesting, or the next restart. Previously a
+                        // successful REST repair was returned only in memory, leaving
+                        // the authoritative cache stale indefinitely.
+                        if let Ok(mut cache) = tr_data::BarCache::open(&cache_path)
+                            && let Err(error) = cache.store_bybit_btc_1m(&bars)
+                        {
+                            tracing::warn!(%error, symbol = %sym, "failed to persist REST-recovered BTCUSDT candles");
+                        }
                         tracing::info!(symbol = %sym, attempt = attempt + 1, bars = bars.len(), "recovered fresh 1m candles via REST");
                         return bars;
                     }
