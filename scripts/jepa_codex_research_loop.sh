@@ -47,6 +47,9 @@ future live execution must share the same causal state machine and cost model.
 Required for every hypothesis:
 - no lookahead; signal only on completed candles, fill next candle;
 - full continuous trailing-12-hour replay with real warmup, fees and slippage;
+- the only production interval is 4 minutes aggregated from 1-minute BTCUSDT data;
+  any 7-minute, 5-minute, or other interval in a proposal/report is stale
+  evidence and must be traced to its source and regenerated before acceptance;
 - compare in-sample, validation, and untouched final results;
 - reject weak/unstable candidates (fewer than 20 trades is weak evidence);
 - run nearby-parameter and cost-sensitivity checks;
@@ -67,7 +70,7 @@ $evidence
 EOF
 )
 
-  researcher_prompt="Act as a JEPA observer only. Inspect the completed trailing-12-hour replay and crates/strategy/src/jepa.rs. Return a concise, evidence-based report containing the current bounded proposal, parameters, timestamps, data range, trade count, PnL, drawdown, and why it should or should not be researched further. Do not invent a new strategy and do not edit files; your response is captured by the worker."
+  researcher_prompt="Act as a JEPA observer only. Inspect the completed trailing-12-hour replay, the fixed 4-minute interval in crates/data/src/bybit.rs and crates/strategy/src/optimizer.rs, and crates/strategy/src/jepa.rs. The production interval is exactly 4 minutes aggregated from 1-minute BTCUSDT candles; if any persisted evidence says 7 minutes or another interval, identify it as stale, trace the source, and recommend regeneration rather than treating it as current. Return a concise, evidence-based report containing the current bounded proposal, parameters, timestamps, data range, trade count, PnL, drawdown, and why it should or should not be researched further. Do not invent a new strategy and do not edit files; your response is captured by the worker."
   auditor_prompt="Act as an independent MCP/agent auditor only. Review the JEPA proposal report supplied in the prompt and audit causality, backtest/paper parity, fees, slippage, and implementation risk. Return concrete findings and required checks in your response. Do not invent or select a strategy and do not edit files; your response is captured by the worker."
   if [[ -n "$MODEL" ]]; then
     if ! codex -C "$ROOT" -m "$MODEL" -c model_reasoning_effort=low -s read-only exec --skip-git-repo-check "$researcher_prompt" > "$RESEARCH_DIR/jepa-research.md"; then
