@@ -27,7 +27,7 @@ trap 'rm -rf "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM
 
 for ((round=1; round<=ROUNDS; round++)); do
   change_request="$(cat "$HOME/Library/Application Support/Bybit BTC Unified Grid Trader/jepa_change_request.json" 2>/dev/null || true)"
-  evidence="$(git log -8 --oneline; git status --short; printf '%s' "$change_request")"
+  evidence="$(git log -8 --oneline; git status --short; printf '%s' "$change_request"; printf '\n--- JEPA report ---\n'; cat "$RESEARCH_DIR/jepa-research.md" 2>/dev/null || true; printf '\n--- audit report ---\n'; cat "$RESEARCH_DIR/jepa-audit.md" 2>/dev/null || true; printf '\n--- worker errors ---\n'; tail -80 "$RESEARCH_DIR/launchd.err.log" 2>/dev/null || true)"
   prompt=$(cat <<EOF
 You are the implementation and release engineer for this repository.
 Work only in $ROOT. This is BTCUSDT paper research; never enable live order
@@ -49,6 +49,12 @@ Required for every hypothesis:
 If the JEPA proposal passes validation, implement it in the shared strategy module,
 wire all backtest/paper paths to it, update documentation, run the full test
 suite, and commit the change. Do not merely report a suggestion.
+
+Treat every JEPA/audit/worker error in the evidence as an actionable defect:
+diagnose it, fix it in the repository, add a regression test where appropriate,
+rerun the relevant tests and release build, and restart the hidden paper app.
+Never leave a known compile, test, stale-lock, report-capture, or dashboard-data
+fault unresolved while claiming the cycle completed.
 
 Current evidence:
 $evidence
