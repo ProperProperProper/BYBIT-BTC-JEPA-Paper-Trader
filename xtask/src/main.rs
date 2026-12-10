@@ -233,15 +233,17 @@ fn bundle_macos(root: &Path, bin_opt: Option<PathBuf>) -> Result<()> {
     let plist_path = contents_dir.join("Info.plist");
     fs::write(&plist_path, plist)?;
 
-    if cfg!(target_os = "macos") {
-        let _ = Command::new("plutil").args(["-lint", plist_path.to_str().unwrap()]).output();
-
-        sign_bundle_hardened(root, &app)?;
-    }
-
     let provenance = build_provenance(root, &app.join("Contents/MacOS/bybit-btc-trader"), &version)?;
     fs::write(&provenance_path, provenance)
         .with_context(|| format!("Failed to write {}", provenance_path.display()))?;
+
+    // All bundle resources, including build provenance, must exist before the
+    // signature is applied. Writing a resource after signing invalidates the
+    // sealed bundle and makes strict verification fail.
+    if cfg!(target_os = "macos") {
+        let _ = Command::new("plutil").args(["-lint", plist_path.to_str().unwrap()]).output();
+        sign_bundle_hardened(root, &app)?;
+    }
 
     println!("Bundled macOS Application successfully: {}", app.display());
     Ok(())
@@ -259,13 +261,17 @@ fn verify_macos(root: &Path, app_opt: PathBuf, bin_opt: Option<PathBuf>) -> Resu
         .lines()
         .find_map(|line| line.strip_prefix("binary_sha256="))
         .ok_or_else(|| anyhow::anyhow!("build-id.txt has no binary_sha256"))?;
-    // Bundling applies the macOS signature to the copied executable. Verify
-    // the executable actually installed in the app; comparing it with the
-    // unsigned release binary produces a false mismatch after signing.
-    let _ = bin_opt;
-    let actual = sha256(&bundled_bin)?;
+    // macOS signing changes the executable hash. Compare provenance with the
+    // exact unsigned release binary supplied to the build, then separately
+    // require the installed bundle to pass strict signature verification.
+    let source_bin = bin_opt.unwrap_or_else(|| app.join("Contents/MacOS/bybit-btc-trader"));
+    let actual = sha256(&source_bin)?;
     if actual != expected {
-        bail!("Build provenance mismatch: {} has {}, expected {}", bundled_bin.display(), actual, expected);
+        bail!("Build provenance mismatch: {} has {}, expected {}", source_bin.display(), actual, expected);
+    }
+    let signature = Command::new("codesign").args(["--verify", "--deep", "--strict"]).arg(&app).status()?;
+    if !signature.success() {
+        bail!("Installed app failed strict code-signature verification: {}", app.display());
     }
     println!("Build provenance verified: {}", app.display());
     println!("  {}", provenance.trim_end());
