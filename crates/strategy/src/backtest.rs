@@ -485,19 +485,12 @@ pub fn run_backtest_range(
     }
 
     // A trade is an execution record, not a chart marker. Guard against exact
-    // duplicates introduced by replay/stitching while preserving real partial
-    // exits (different quantity or exit price).
+    // duplicates introduced by replay/stitching. The engine is single-position
+    // and forbids same-candle re-entry, so one entry timestamp can have only
+    // one full-exit execution record.
     let mut unique_trades = Vec::with_capacity(trades.len());
     for trade in trades {
-        let duplicate = unique_trades.iter().any(|existing: &Trade| {
-            existing.entry_time == trade.entry_time
-                && existing.exit_time == trade.exit_time
-                && (existing.entry_price - trade.entry_price).abs() < f64::EPSILON
-                && (existing.exit_price - trade.exit_price).abs() < f64::EPSILON
-                && (existing.qty - trade.qty).abs() < f64::EPSILON
-                && (existing.net_pnl - trade.net_pnl).abs() < f64::EPSILON
-                && existing.reason == trade.reason
-        });
+        let duplicate = unique_trades.iter().any(|existing: &Trade| existing.entry_time == trade.entry_time);
         if !duplicate {
             unique_trades.push(trade);
         }
@@ -655,12 +648,20 @@ pub fn stitch_walk_forward_results(
     folds: &[BacktestResult],
 ) -> BacktestResult {
     let mut all_trades = Vec::new();
+    let mut seen_entry_times = std::collections::HashSet::new();
     let mut max_dd_pct = 0.0_f64;
     let mut running_equity = initial_capital;
     let mut peak_equity = initial_capital;
 
     for fold in folds {
-        all_trades.extend(fold.trades.iter().cloned());
+        // Fold boundaries may overlap at the signal/entry candle. A causal
+        // one-position ledger can contain only one trade per entry timestamp;
+        // discard duplicate fold copies before calculating equity or PnL.
+        for trade in &fold.trades {
+            if seen_entry_times.insert(trade.entry_time.clone()) {
+                all_trades.push(trade.clone());
+            }
+        }
         max_dd_pct = max_dd_pct.max(fold.max_drawdown);
     }
 
@@ -919,5 +920,9 @@ mod tests {
         assert!((stitched.ending_equity - ledger_equity).abs() < 1e-9);
         let expected_ret = ((stitched.ending_equity - 100.0) / 100.0) * 100.0;
         assert!((stitched.total_return_pct - expected_ret).abs() < 1e-6);
+
+        let duplicated = stitch_walk_forward_results("ANT-USD", 1, &params, 100.0, &[folds[0].clone(), folds[0].clone()]);
+        assert_eq!(duplicated.trades.len(), folds[0].trades.len());
+        assert_eq!(duplicated.total_trades, folds[0].total_trades);
     }
 }
