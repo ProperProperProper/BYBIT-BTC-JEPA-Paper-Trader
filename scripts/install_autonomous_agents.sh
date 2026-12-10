@@ -4,6 +4,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 AGENTS="$HOME/Library/LaunchAgents"
 mkdir -p "$AGENTS"
 chmod +x "$ROOT/scripts/launch_app_background.sh"
+chmod +x "$ROOT/scripts/app_supervisor.sh"
 UID_NOW="$(id -u)"
 
 cat > "$AGENTS/com.properproper.bybit-btc-app.plist" <<EOF
@@ -32,5 +33,16 @@ EOF
 launchctl bootout "gui/$UID_NOW/com.properproper.bybit-jepa-worker" 2>/dev/null || true
 launchctl bootout "gui/$UID_NOW/com.properproper.bybit-btc-app" 2>/dev/null || true
 launchctl bootstrap "gui/$UID_NOW" "$AGENTS/com.properproper.bybit-jepa-worker.plist"
+cat > "$AGENTS/com.properproper.bybit-btc-app.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.properproper.bybit-btc-app</string>
+<key>ProgramArguments</key><array><string>$ROOT/scripts/app_supervisor.sh</string></array>
+<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ProcessType</key><string>Background</string>
+</dict></plist>
+EOF
+launchctl bootstrap "gui/$UID_NOW" "$AGENTS/com.properproper.bybit-btc-app.plist"
 launchctl kickstart -k "gui/$UID_NOW/com.properproper.bybit-jepa-worker"
+launchctl kickstart -k "gui/$UID_NOW/com.properproper.bybit-btc-app"
 echo "Autonomous app and JEPA/Codex agents installed and started."
