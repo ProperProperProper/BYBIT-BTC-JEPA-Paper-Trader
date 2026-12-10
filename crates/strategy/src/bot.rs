@@ -2680,8 +2680,9 @@ impl PaperTradingBot {
                             tracing::warn!(symbol = %sym, "paper entry skipped because live BBO is stale or unavailable");
                             continue;
                         };
-                        // Paper models a marketable long fill: the buy pays the ask.
-                        ask
+                        // Paper models the same marketable execution as the
+                        // backtester: buy at the ask plus configured impact.
+                        ask * (1.0 + tr_data::PAPER_SLIPPAGE_BPS / 10_000.0)
                     } else {
                         current_price
                     };
