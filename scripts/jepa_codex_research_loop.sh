@@ -4,13 +4,13 @@ set -euo pipefail
 # Autonomous research worker. It may change strategy/code, but every iteration
 # must leave a tested, paper-only build and an auditable git commit.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-MODEL="${CODEX_MODEL:-gpt-5.6}"
+MODEL="${CODEX_MODEL:-}"
 ROUNDS="${JEPA_CODEX_ROUNDS:-1}"
 
 cd "$ROOT"
 
 for ((round=1; round<=ROUNDS; round++)); do
-  evidence="$(cargo run --quiet --bin bybit-btc-trader -- research-summary 2>/dev/null || true)"
+  evidence="$(git log -8 --oneline; git status --short)"
   prompt=$(cat <<EOF
 You are the autonomous quantitative-strategy engineer for this repository.
 Work only in $ROOT. This is BTCUSDT paper research; never enable live order
@@ -39,13 +39,18 @@ $evidence
 EOF
 )
 
-  codex exec -C "$ROOT" --model "$MODEL" --sandbox danger-full-access \
-    --ask-for-approval never --dangerously-bypass-approvals-and-sandbox \
-    --skip-git-repo-check "$prompt"
+  model_args=()
+  if [[ -n "$MODEL" ]]; then model_args+=(--model "$MODEL"); fi
+  codex -C "$ROOT" -s danger-full-access --dangerously-bypass-approvals-and-sandbox \
+    exec "${model_args[@]}" --skip-git-repo-check "$prompt"
 
   cargo fmt --all
   cargo test --workspace
   cargo build --release --bin bybit-btc-trader
   git diff --check
+  git push origin "$(git branch --show-current)"
+  pkill -f '/Applications/Bybit BTC Unified Grid Trader.app/Contents/MacOS/bybit-btc-trader' || true
+  ditto 'target/release/Bybit BTC Unified Grid Trader.app' '/Applications/Bybit BTC Unified Grid Trader.app'
+  open '/Applications/Bybit BTC Unified Grid Trader.app'
   git status --short
 done
