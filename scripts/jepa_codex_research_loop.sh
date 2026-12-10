@@ -12,14 +12,13 @@ cd "$ROOT"
 for ((round=1; round<=ROUNDS; round++)); do
   evidence="$(git log -8 --oneline; git status --short)"
   prompt=$(cat <<EOF
-You are the autonomous quantitative-strategy engineer for this repository.
+You are the implementation and release engineer for this repository.
 Work only in $ROOT. This is BTCUSDT paper research; never enable live order
 placement, expose credentials, or add Yahoo/internet data dependencies.
 
-Review the current five-day completed-candle backtest evidence below. You may
-change the strategy itself: entry indicators, gates, exit logic, and their
-parameters. Do not blindly preserve the current strategy. Generate and test
-research hypotheses against real cached Bybit candles. Backtest, paper, and
+JEPA is the sole strategy proposer. Do not invent an alternative strategy or
+override JEPA. Implement only the proposal and evidence supplied by JEPA and
+the independent audit below. Backtest, paper, and
 future live execution must share the same causal state machine and cost model.
 
 Required for every hypothesis:
@@ -30,7 +29,7 @@ Required for every hypothesis:
 - run nearby-parameter and cost-sensitivity checks;
 - add or update tests for every changed behavior.
 
-If a different strategy wins, implement it in the shared strategy module,
+If JEPA's proposal passes validation, implement it in the shared strategy module,
 wire all backtest/paper paths to it, update documentation, run the full test
 suite, and commit the change. Do not merely report a suggestion.
 
@@ -39,8 +38,8 @@ $evidence
 EOF
 )
 
-  researcher_prompt="Inspect the five-day BTCUSDT backtest evidence and propose materially different entry/exit hypotheses. Do not edit files. Write a concise research report to /tmp/bybit-jepa-research.md. Include causal indicators, expected failure modes, and tests required."
-  auditor_prompt="Audit this repository's strategy, backtest/paper parity, fees, slippage, and causality for the current research cycle. Do not edit files. Write concrete findings and required fixes to /tmp/bybit-jepa-audit.md."
+  researcher_prompt="Act as a JEPA observer only. Inspect the completed five-day replay and crates/strategy/src/jepa.rs. Record JEPA's current bounded proposal and its evidence in /tmp/bybit-jepa-research.md. Do not invent a new strategy or edit files."
+  auditor_prompt="Act as an independent MCP/agent auditor only. Review JEPA's proposal in /tmp/bybit-jepa-research.md and audit causality, backtest/paper parity, fees, slippage, and implementation risk. Do not invent or select a strategy and do not edit files. Write requirements to /tmp/bybit-jepa-audit.md."
   if [[ -n "$MODEL" ]]; then
     codex -C "$ROOT" -m "$MODEL" -s read-only exec --skip-git-repo-check "$researcher_prompt" > /tmp/bybit-jepa-research.md
     codex -C "$ROOT" -m "$MODEL" -s read-only exec --skip-git-repo-check "$auditor_prompt" > /tmp/bybit-jepa-audit.md
