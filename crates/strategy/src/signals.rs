@@ -72,12 +72,23 @@ pub fn classify_grid_regime_at(candles: &[Bar], index: usize, params: &StrategyP
     let fast = ema(p.entry_ema_fast);
     let slow_value = ema(slow);
     let close = candles[index].close;
+    let lookback = p.donchian_lookback.min(index);
+    if lookback < 2 {
+        return GridRegime::Neutral;
+    }
+    let range = &candles[index - lookback..index];
+    let range_high = range.iter().map(|bar| bar.high).fold(f64::NEG_INFINITY, f64::max);
+    let range_low = range.iter().map(|bar| bar.low).fold(f64::INFINITY, f64::min);
+    let midpoint = (range_high + range_low) * 0.5;
+    let prior = &candles[index - 2];
+    let structure_long = close > prior.close && candles[index - 1].low >= prior.low;
+    let structure_short = close < prior.close && candles[index - 1].high <= prior.high;
     if !fast.is_finite() || !slow_value.is_finite() || !close.is_finite() {
         return GridRegime::Neutral;
     }
-    if fast > slow_value && close > slow_value {
+    if fast > slow_value && close > slow_value && close > midpoint && structure_long {
         GridRegime::Long
-    } else if fast < slow_value && close < slow_value {
+    } else if fast < slow_value && close < slow_value && close < midpoint && structure_short {
         GridRegime::Short
     } else {
         GridRegime::Neutral
