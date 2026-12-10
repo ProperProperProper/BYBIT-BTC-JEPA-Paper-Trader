@@ -618,7 +618,7 @@ impl TerminalApp {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Sweep Engine:").font(ui_font(10.0)).color(theme::muted()));
                 ui.label(
-                    RichText::new("1m-derived Bybit BTCUSDT 7m engine · paper-only")
+                    RichText::new("1m-derived Bybit BTCUSDT 4m engine · paper-only")
                         .font(mono(9.5))
                         .color(theme::text()),
                 );

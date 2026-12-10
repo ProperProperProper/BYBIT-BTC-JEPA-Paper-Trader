@@ -3,7 +3,7 @@
 //! This is deliberately deterministic and local: it learns a compact latent
 //! representation from completed candles and predicts the next representation.
 //! It proposes parameter adjustments only; promotion still requires the normal
-//! five-day causal replay, cost model, and paper-safety gates.
+//! trailing-12-hour causal replay, cost model, and paper-safety gates.
 
 use crate::model::{BacktestResult, StrategyParams};
 use tr_core::Bar;

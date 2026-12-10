@@ -15,7 +15,7 @@ The local paper engine is the sole strategy authority. The application is curren
 - Long candidates are tested with one causal replay and the selected long result receives the blind out-of-sample replay. This project is strictly long-only: short candidates, short positions, short labels, and long/short pivoting are not production behaviors.
 - The latest completed research cycle is the authoritative direction/interval selection; a newly promoted strategy is applied automatically when the paper account is flat.
 - Signals use completed candles only; unfinished candles cannot create or repaint signals.
-- A completed-candle signal is executed on the next available 7m candle, matching the future live-order execution model; no live order is placed during paper validation.
+- A completed-candle signal is executed on the next available 4m candle, matching the paper execution model; no live order is placed during validation.
 - Optimizer candidates and paper strategies include trailing-stop parameters.
 - Protective exits use completed-candle causal inputs; no learned or external model can create or veto the long entry.
 - All development, testing, deployment, and Git operations are restricted to this repository.
@@ -35,7 +35,7 @@ The unattended paper runner starts with the app and continues independently of t
 
 ## Data and persistence
 
-The canonical market series is persisted Bybit 1m BTCUSDT data. Bybit-native feed intervals are only transport/backfill details: testing and paper execution use exactly one strategy interval, a deterministic local 7m resample. Every strategy candle is derived locally from the persisted 1m source feed.
+The canonical market series is persisted Bybit 1m BTCUSDT data. Bybit-native feed intervals are only transport/backfill details: testing and paper execution use exactly one strategy interval, a deterministic local 4m resample. Every strategy candle is derived locally from the persisted 1m source feed.
 
 Live WebSocket events are persisted before they can drive decisions. REST is used for initial history, reconnect recovery, and read-only account snapshots. Sample and synthetic providers remain available only for generic UI/unit-test/demo paths; they are forbidden in the BTCUSDT production paper, backtest, and optimization paths. Production BTC execution fails closed when real Bybit data is unavailable.
 
@@ -65,15 +65,15 @@ The paper engine allows only one BTCUSDT long position at a time. A valid long s
 
 Signals are generated only on completed 4-minute candles. Execution is modeled on the next candle, with isolated 11x margin, taker fees, slippage, partial exits, trailing/protective exits, and one-position accounting. The backtest chart shows the persisted long-only replay trades, while the paper chart shows long-only paper fills.
 
-The engine has one entry contract: causal Donchian/EMA breakout hypotheses proposed by JEPA and validated before promotion. It evaluates completed 7m locally aggregated candles with isolated 11x margin, Bybit taker fees, and blind validation over the trailing five days plus real indicator warmup candles. Paper mode is the only enabled execution mode.
+The engine has one entry contract: causal Donchian/EMA breakout hypotheses proposed by JEPA and validated before promotion. It evaluates completed 4m locally aggregated candles with isolated 11x margin, Bybit taker fees, and the trailing 12-hour scored window plus real indicator warmup candles. The current JEPA evidence is research-only and is not promoted. Paper mode is the only enabled execution mode.
 
-Risk exits use the shared `PaperOrderEngine` in backtesting and paper execution. At entry, ATR14 on completed 7m candles sets the configured bracket and all fills include the Bybit fee/slippage model. Live order placement is disabled.
+Risk exits use the shared `PaperOrderEngine` in backtesting and paper execution. At entry, ATR14 on completed 4m candles sets the configured bracket and all fills include the Bybit fee/slippage model. Live order placement is disabled.
 
 The optimizer evaluates up to 200,000 randomized, deduplicated long parameter combinations per production sweep. Each candidate receives one causal replay and the selected long result is validated on the same completed-candle window through the shared order engine.
 
 One research cycle is requested at startup and repeats at the start of every local clock hour (`:00`). If a cycle is already running, the request is skipped rather than queued or restarted. Open paper positions are never replaced by a newly optimized strategy.
 
-Paper charts and backtest charts are separate. The backtest pane follows the currently promoted 7m paper strategy. No grid or SMA signal overlay is used.
+Paper charts and backtest charts are separate. The backtest pane follows the currently promoted 4m paper strategy. No grid or SMA signal overlay is used.
 
 ## Deterministic execution
 
@@ -94,7 +94,7 @@ Run tests and checks:
     cargo clippy --workspace --all-targets -- -D warnings
     git diff --check
 
-Run the workspace test and check commands above for the current validation counts; counts change as tests are added. The BTC engine tests cover fixed-7m interval behavior, causal completed-candle execution, persistence/restart recovery, and paper-only order safety.
+Run the workspace test and check commands above for the current validation counts; counts change as tests are added. The BTC engine tests cover fixed-4m interval behavior, causal completed-candle execution, persistence/restart recovery, and paper-only order safety.
 
 Build and deploy:
 

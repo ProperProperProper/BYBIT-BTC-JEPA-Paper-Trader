@@ -87,7 +87,7 @@ pub fn aggregate_bars(bars_1m: &[Bar], interval_minutes: usize) -> Vec<Bar> {
 /// The single BTCUSDT research/live timeframe, aggregated from canonical
 /// 1-minute candles. Backtesting, optimization, and paper execution are all
 /// deliberately locked to 4 minutes.
-pub const STRATEGY_INTERVALS: [usize; 1] = [7];
+pub const STRATEGY_INTERVALS: [usize; 1] = [4];
 // Four-minute BTCUSDT research bounds. The lower bound is one candle (the
 // one-candle warmup); the upper bounds cover
 // the full 12-hour decision window without allowing multi-day stale context.
@@ -114,7 +114,7 @@ pub fn active_intervals_for_ts(ts: i64) -> &'static [usize] {
     &STRATEGY_INTERVALS
 }
 
-/// Normalizes every legacy or user-provided interval to the single 7-minute strategy interval.
+/// Normalizes every legacy or user-provided interval to the single 4-minute strategy interval.
 pub fn normalize_strategy_interval(interval: usize) -> usize {
     STRATEGY_INTERVALS
         .iter()
@@ -727,9 +727,9 @@ mod tests {
         let bars = (0..8)
             .map(|i| Bar::new(i * 60, 100.0 + i as f64, 101.0 + i as f64, 99.0 + i as f64, 100.5 + i as f64, 1.0))
             .collect::<Vec<_>>();
-        let completed = resolve_interval_bars(&bars, None, 7);
+        let completed = resolve_interval_bars(&bars, None, STRATEGY_INTERVALS[0]);
         assert_eq!(completed.len(), 1);
         assert_eq!(completed[0].ts, 0);
-        assert_eq!(completed[0].close, 106.5);
+        assert_eq!(completed[0].close, 103.5);
     }
 }

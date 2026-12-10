@@ -2496,6 +2496,6 @@ mod tests {
 
     #[test]
     fn interval_to_timeframe_maps_supported_aggregates() {
-        assert_eq!(interval_to_timeframe(7), Timeframe::M7);
+        assert_eq!(interval_to_timeframe(4), Timeframe::M4);
     }
 }
