@@ -824,10 +824,6 @@ impl PaperTradingBot {
         self.strategy_lock_until_ts.is_some_and(|until| chrono::Utc::now().timestamp() < until)
     }
 
-    pub fn strategy_promotion_cooldown_active(&self) -> bool {
-        self.last_strategy_promotion_ts.is_some_and(|last| chrono::Utc::now().timestamp() - last < 12 * 3_600)
-    }
-
     /// Returns a reference to the active position for a symbol if one exists.
     pub fn position_for(&self, symbol: &str) -> Option<&PaperPosition> {
         self.positions.get(symbol)
@@ -911,7 +907,7 @@ impl PaperTradingBot {
 
     /// Reloads portfolio and active symbol strategy from disk.
     pub fn reload_config(&mut self) -> Result<()> {
-        if self.strategy_is_locked() || self.strategy_promotion_cooldown_active() {
+        if self.strategy_is_locked() {
             self.sync_active_projections();
             return Ok(());
         }
@@ -990,12 +986,6 @@ impl PaperTradingBot {
     pub fn promote_winner(&mut self, symbol: &str, interval: usize, params: StrategyParams) -> Result<()> {
         if self.strategy_is_locked() {
             bail!("HARD RULE: active strategy is locked until {}", self.strategy_lock_until_ts.unwrap_or_default());
-        }
-        if self.strategy_promotion_cooldown_active() {
-            bail!(
-                "HARD RULE: strategy promotion cooldown is active until {}",
-                self.last_strategy_promotion_ts.unwrap_or_default() + 12 * 3_600
-            );
         }
         let bybit_sym = tr_data::normalize_bybit_symbol(symbol);
         if self.has_open_position(&bybit_sym) || self.has_open_position(symbol) {
@@ -1500,8 +1490,7 @@ impl PaperTradingBot {
     }
 
     /// Runs backtesting and optimization using the active qualification rules:
-    /// positive net return and maximum drawdown below 15%. Trade count and win
-    /// rate are retained as evidence, not promotion gates.
+    /// positive net return; drawdown, trade count, and win rate are informational.
     /// If it fails to meet the qualification requirements, it is flagged as culled in the result while keeping
     /// the symbol in `trading_system.json` so all watchlist symbols continue to be monitored 24x7.
     pub fn auto_optimize_and_promote(&mut self, symbol: &str, bars: &[Bar]) -> Result<BacktestResult> {
@@ -1932,9 +1921,7 @@ impl PaperTradingBot {
         }
 
         let mut ranked = results.clone();
-        // Only strategies below the hard 15% drawdown limit, with positive PnL
-        // can be winners. Among those eligible results the highest PnL is the
-        // winner; drawdown is only a tie-breaker.
+        // Positive-PnL strategies can be winners. Highest PnL wins; drawdown is informational.
         ranked.retain(is_promotion_eligible);
         ranked.sort_by(|a, b| {
             b.total_return_pct
@@ -2057,16 +2044,9 @@ impl PaperTradingBot {
     /// Runs the expensive 100k-candidate research cycle away from the live
     /// paper tick so quote-driven entries/exits remain responsive.
     pub fn start_backtest_scheduler(&mut self, force: bool) {
-        if self.strategy_is_locked() || self.strategy_promotion_cooldown_active() {
-            self.backtest_cycle_status = format!(
-                "Strategy promotion blocked for {} ({})",
-                format_interval_label(self.active_interval),
-                if self.strategy_is_locked() {
-                    format!("locked until {}", self.strategy_lock_until_ts.unwrap_or_default())
-                } else {
-                    format!("cooldown until {}", self.last_strategy_promotion_ts.unwrap_or_default() + 12 * 3_600)
-                }
-            );
+        if self.strategy_is_locked() {
+            self.backtest_cycle_status =
+                format!("Strategy promotion blocked for {} (locked)", format_interval_label(self.active_interval));
             return;
         }
         let now_ts = chrono::Utc::now().timestamp();
@@ -3481,7 +3461,7 @@ mod tests {
     }
 
     #[test]
-    fn winner_is_highest_pnl_only_inside_strict_drawdown_gate() {
+    fn winner_is_highest_positive_pnl() {
         let result = |pnl, drawdown| BacktestResult {
             symbol: tr_data::BYBIT_SYMBOL.to_string(),
             interval: 5,
@@ -3498,14 +3478,13 @@ mod tests {
         };
 
         let ranked = PaperTradingBot::rank_top_six_candidates(vec![
-            result(100.0, 15.01), // Higher PnL, but not a winner.
+            result(100.0, 15.01), // Highest positive PnL wins; drawdown is informational.
             result(25.0, 14.99),
             result(10.0, 1.0),
-            result(30.0, 15.0), // The boundary is excluded.
+            result(30.0, 15.0),
         ]);
 
-        assert_eq!(ranked.len(), 2);
-        assert_eq!(ranked[0].total_return_pct, 25.0);
-        assert!(ranked.iter().all(|candidate| candidate.max_drawdown < 15.0));
+        assert_eq!(ranked.len(), 4);
+        assert_eq!(ranked[0].total_return_pct, 100.0);
     }
 }

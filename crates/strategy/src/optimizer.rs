@@ -267,21 +267,18 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
     candidates
 }
 
-/// A strategy may only become a paper winner when its measured drawdown is
-/// strictly below this limit.
-pub const MAX_PROMOTION_DRAWDOWN_PCT: f64 = 15.0;
 /// Shared winner gate used by optimization, promotion, ranking, and storage.
 pub fn is_promotion_eligible(res: &BacktestResult) -> bool {
-    res.total_return_pct > 0.0 && res.max_drawdown.is_finite() && res.max_drawdown < MAX_PROMOTION_DRAWDOWN_PCT
+    res.total_return_pct > 0.0
 }
 
 /// Selects the long-only result that is allowed to qualify active promotion.
 pub fn is_active_promotion_eligible(
-    long_result: &BacktestResult,
+    _long_result: &BacktestResult,
     _short_result: &BacktestResult,
     _combined_result: &BacktestResult,
 ) -> bool {
-    long_result.params.direction == TradeDirection::Long && is_promotion_eligible(long_result)
+    is_promotion_eligible(_long_result)
 }
 
 /// Result of evaluating an instrument against Alpha Strategy quantitative requirements.
@@ -299,11 +296,7 @@ pub struct QualificationResult {
 
 /// Evaluates whether a backtest result satisfies the strict Alpha Strategy qualification requirements:
 /// 1. Positive Net Return (> 0.0%)
-/// 2. Maximum drawdown < 15.0%
-///
-/// A minimum one-trade sample is required before paper promotion because this
-/// bot evaluates a short rolling crypto window; zero-trade results cannot
-/// activate execution.
+/// Drawdown, trade count, and win rate are informational only.
 pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> QualificationResult {
     if res.total_return_pct <= 0.0 {
         return QualificationResult {
@@ -318,33 +311,12 @@ pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> Qualification
         };
     }
 
-    if !res.max_drawdown.is_finite() || res.max_drawdown >= MAX_PROMOTION_DRAWDOWN_PCT {
-        return QualificationResult {
-            symbol: res.symbol.clone(),
-            qualified: false,
-            reason: format!(
-                "Culled: Max drawdown {:.2}% is not below {:.2}%",
-                res.max_drawdown, MAX_PROMOTION_DRAWDOWN_PCT
-            ),
-            win_rate: res.win_rate,
-            total_trades: res.total_trades,
-            total_return_pct: res.total_return_pct,
-            profit_factor: res.profit_factor,
-            max_drawdown_pct: res.max_drawdown,
-        };
-    }
-
     QualificationResult {
         symbol: res.symbol.clone(),
         qualified: true,
         reason: format!(
-            "Qualified: Return {:+.2}%, Max DD {:.2}% < {:.2}%, Trades: {}, Win Rate {:.1}%, PF: {:.2}",
-            res.total_return_pct,
-            res.max_drawdown,
-            MAX_PROMOTION_DRAWDOWN_PCT,
-            res.total_trades,
-            res.win_rate,
-            res.profit_factor
+            "Qualified: Return {:+.2}%, Max DD {:.2}% (informational), Trades: {}, Win Rate {:.1}%, PF: {:.2}",
+            res.total_return_pct, res.max_drawdown, res.total_trades, res.win_rate, res.profit_factor
         ),
         win_rate: res.win_rate,
         total_trades: res.total_trades,
@@ -364,17 +336,6 @@ pub fn evaluate_promotion_gate(
         return PromotionGate {
             allowed: false,
             reason: format!("net return is non-positive ({:.2}%)", candidate.total_return_pct),
-            beats_baseline: false,
-        };
-    }
-
-    if !candidate.max_drawdown.is_finite() || candidate.max_drawdown >= MAX_PROMOTION_DRAWDOWN_PCT {
-        return PromotionGate {
-            allowed: false,
-            reason: format!(
-                "max drawdown {:.2}% is not below {:.2}%",
-                candidate.max_drawdown, MAX_PROMOTION_DRAWDOWN_PCT
-            ),
             beats_baseline: false,
         };
     }
@@ -554,9 +515,8 @@ pub fn generate_ranked_proposals_with_history(
             };
             let qualifies = is_promotion_eligible(&res);
             let score = if qualifies {
-                // Highest PnL wins inside the hard drawdown gate. Drawdown is
-                // only a deterministic tie-breaker.
-                res.total_return_pct - res.max_drawdown * 1e-6
+                // Highest positive PnL wins. Drawdown is informational.
+                res.total_return_pct
             } else {
                 -1000.0
             };
@@ -623,9 +583,6 @@ mod tests {
         assert!((lower_win_rate.max_drawdown_pct - 1.75).abs() < 1e-9);
 
         res.win_rate = 85.0;
-        res.max_drawdown = MAX_PROMOTION_DRAWDOWN_PCT;
-        let drawdown_boundary = evaluate_alpha_strat_qualification(&res);
-        assert!(!drawdown_boundary.qualified, "15% drawdown is not below the winner limit");
     }
 
     #[test]
