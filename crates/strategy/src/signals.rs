@@ -1,4 +1,4 @@
-use crate::model::{MarketSessionPhase, StrategyParams, StrategySignal};
+use crate::model::{GridRegime, MarketSessionPhase, StrategyParams, StrategySignal};
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, Utc};
 use tr_core::Bar;
 
@@ -43,6 +43,45 @@ pub fn atr_exit_distances(entry_price: f64, bars: &[Bar]) -> Option<(f64, f64)> 
         return None;
     }
     Some((EXIT_STOP_ATR * atr / entry_price, EXIT_TARGET_ATR * atr / entry_price))
+}
+
+/// Classifies the latest completed candle into a symmetric grid regime.
+/// This is a classifier, not an entry signal; callers must omit forming bars.
+pub fn classify_grid_regime(candles: &[Bar], params: &StrategyParams) -> GridRegime {
+    candles.len().checked_sub(1).map(|i| classify_grid_regime_at(candles, i, params)).unwrap_or_default()
+}
+
+/// Causal, indexable form of [`classify_grid_regime`]. No bar after `index` is read.
+pub fn classify_grid_regime_at(candles: &[Bar], index: usize, params: &StrategyParams) -> GridRegime {
+    if index >= candles.len() {
+        return GridRegime::Neutral;
+    }
+    let p = params.validated_for_entry();
+    let slow = p.entry_ema_slow;
+    if index + 1 < slow || slow == 0 || p.entry_ema_fast == 0 {
+        return GridRegime::Neutral;
+    }
+    let ema = |period: usize| {
+        let alpha = 2.0 / (period as f64 + 1.0);
+        let mut value = candles[0].close;
+        for bar in candles.iter().take(index + 1).skip(1) {
+            value = alpha * bar.close + (1.0 - alpha) * value;
+        }
+        value
+    };
+    let fast = ema(p.entry_ema_fast);
+    let slow_value = ema(slow);
+    let close = candles[index].close;
+    if !fast.is_finite() || !slow_value.is_finite() || !close.is_finite() {
+        return GridRegime::Neutral;
+    }
+    if fast > slow_value && close > slow_value {
+        GridRegime::Long
+    } else if fast < slow_value && close < slow_value {
+        GridRegime::Short
+    } else {
+        GridRegime::Neutral
+    }
 }
 
 /// Derives a causal profit target and grid density from completed market bars.
@@ -286,6 +325,53 @@ pub fn strategy_signal_latest(candles: &[Bar], params: &StrategyParams) -> anyho
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grid_regime_is_neutral_without_sufficient_history() {
+        let bars = vec![Bar { ts: 0, open: 100.0, high: 101.0, low: 99.0, close: 100.0, volume: 1.0 }];
+        assert_eq!(classify_grid_regime(&bars, &StrategyParams::default()), GridRegime::Neutral);
+        assert_eq!(classify_grid_regime_at(&bars, 9, &StrategyParams::default()), GridRegime::Neutral);
+    }
+
+    #[test]
+    fn grid_regime_is_symmetric_long_short_or_neutral() {
+        let rising: Vec<Bar> = (0..120)
+            .map(|i| {
+                let close = 100.0 + i as f64;
+                Bar { ts: i, open: close, high: close + 1.0, low: close - 1.0, close, volume: 1.0 }
+            })
+            .collect();
+        let falling: Vec<Bar> = (0..120)
+            .map(|i| {
+                let close = 220.0 - i as f64;
+                Bar { ts: i, open: close, high: close + 1.0, low: close - 1.0, close, volume: 1.0 }
+            })
+            .collect();
+        let mixed: Vec<Bar> = (0..120)
+            .map(|i| {
+                let close = 100.0;
+                Bar { ts: i, open: close, high: close + 1.0, low: close - 1.0, close, volume: 1.0 }
+            })
+            .collect();
+        let params = StrategyParams { entry_ema_fast: 8, entry_ema_slow: 20, ..StrategyParams::default() };
+        assert_eq!(classify_grid_regime(&rising, &params), GridRegime::Long);
+        assert_eq!(classify_grid_regime(&falling, &params), GridRegime::Short);
+        assert_eq!(classify_grid_regime(&mixed, &params), GridRegime::Neutral);
+    }
+
+    #[test]
+    fn grid_regime_is_causal_at_requested_index() {
+        let mut bars: Vec<Bar> = (0..80)
+            .map(|i| {
+                let close = 100.0 + i as f64;
+                Bar { ts: i, open: close, high: close + 1.0, low: close - 1.0, close, volume: 1.0 }
+            })
+            .collect();
+        let params = StrategyParams { entry_ema_fast: 8, entry_ema_slow: 20, ..StrategyParams::default() };
+        let before = classify_grid_regime_at(&bars, 40, &params);
+        bars[79].close = 0.0;
+        assert_eq!(classify_grid_regime_at(&bars, 40, &params), before);
+    }
 
     #[test]
     fn zero_and_low_volume_or_flat_candles_do_not_trigger_buys() {

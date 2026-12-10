@@ -26,6 +26,17 @@ pub enum TradeDirection {
     Short,
 }
 
+/// Directional regime used by grid/risk consumers. Neutral is the safe
+/// default when evidence is incomplete or conflicting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GridRegime {
+    #[default]
+    Neutral,
+    Long,
+    Short,
+}
+
 /// Cash impact of one Bybit funding settlement for the long position.
 pub fn funding_cashflow(notional: f64, rate: f64) -> f64 {
     -(notional.max(0.0) * rate)
