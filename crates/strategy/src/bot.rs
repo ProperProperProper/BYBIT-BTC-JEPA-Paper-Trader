@@ -1683,14 +1683,17 @@ impl PaperTradingBot {
         if result.total_trades > 0 {
             let _ = crate::storage::save_backtest_stats(&self.config_root, symbol, &result);
         }
-        if result.total_return_pct <= 0.0 {
+        // Weak returns or excessive drawdown are JEPA research events, not
+        // promotion candidates. The threshold is deliberately applied after
+        // the complete causal replay and cost model.
+        if result.total_return_pct < 5.0 || result.max_drawdown > 15.0 {
             let request = serde_json::json!({
                 "symbol": symbol,
                 "interval": result.interval,
                 "return_pct": result.total_return_pct,
                 "trades": result.total_trades,
                 "drawdown_pct": result.max_drawdown,
-                "reason": "NO_POSITIVE_WINNER",
+                "reason": if result.total_return_pct < 5.0 { "CUMULATIVE_RETURN_BELOW_5_PCT" } else { "DRAWDOWN_ABOVE_15_PCT" },
                 "action": "JEPA_MUST_REVIEW_AND_PROPOSE_STRATEGY_CHANGE"
             });
             let _ = std::fs::write(
