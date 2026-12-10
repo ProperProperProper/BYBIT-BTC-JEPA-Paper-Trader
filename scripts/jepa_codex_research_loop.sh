@@ -58,21 +58,21 @@ EOF
   researcher_prompt="Act as a JEPA observer only. Inspect the completed five-day replay and crates/strategy/src/jepa.rs. Return a concise, evidence-based report containing the current bounded proposal, parameters, timestamps, data range, trade count, PnL, drawdown, and why it should or should not be researched further. Do not invent a new strategy and do not edit files; your response is captured by the worker."
   auditor_prompt="Act as an independent MCP/agent auditor only. Review the JEPA proposal report supplied in the prompt and audit causality, backtest/paper parity, fees, slippage, and implementation risk. Return concrete findings and required checks in your response. Do not invent or select a strategy and do not edit files; your response is captured by the worker."
   if [[ -n "$MODEL" ]]; then
-    codex -C "$ROOT" -m "$MODEL" -s read-only exec --skip-git-repo-check "$researcher_prompt" > "$RESEARCH_DIR/jepa-research.md"
-    codex -C "$ROOT" -m "$MODEL" -s read-only exec --skip-git-repo-check "$auditor_prompt" > "$RESEARCH_DIR/jepa-audit.md"
+    codex -C "$ROOT" -m "$MODEL" -c model_reasoning_effort=low -s read-only exec --skip-git-repo-check "$researcher_prompt" > "$RESEARCH_DIR/jepa-research.md"
+    codex -C "$ROOT" -m "$MODEL" -c model_reasoning_effort=low -s read-only exec --skip-git-repo-check "$auditor_prompt" > "$RESEARCH_DIR/jepa-audit.md"
   else
-    codex -C "$ROOT" -s read-only exec --skip-git-repo-check "$researcher_prompt" > "$RESEARCH_DIR/jepa-research.md"
-    codex -C "$ROOT" -s read-only exec --skip-git-repo-check "$auditor_prompt" > "$RESEARCH_DIR/jepa-audit.md"
+    codex -C "$ROOT" -c model_reasoning_effort=low -s read-only exec --skip-git-repo-check "$researcher_prompt" > "$RESEARCH_DIR/jepa-research.md"
+    codex -C "$ROOT" -c model_reasoning_effort=low -s read-only exec --skip-git-repo-check "$auditor_prompt" > "$RESEARCH_DIR/jepa-audit.md"
   fi
   research_report="$(cat "$RESEARCH_DIR/jepa-research.md" 2>/dev/null || true)"
   audit_report="$(cat "$RESEARCH_DIR/jepa-audit.md" 2>/dev/null || true)"
   prompt="$prompt\n\nIndependent JEPA research report:\n$research_report\n\nIndependent parity audit:\n$audit_report"
 
   if [[ -n "$MODEL" ]]; then
-    codex -C "$ROOT" -m "$MODEL" -s danger-full-access --dangerously-bypass-approvals-and-sandbox \
+    codex -C "$ROOT" -m "$MODEL" -c model_reasoning_effort=low -s danger-full-access --dangerously-bypass-approvals-and-sandbox \
       exec --skip-git-repo-check "$prompt"
   else
-    codex -C "$ROOT" -s danger-full-access --dangerously-bypass-approvals-and-sandbox \
+    codex -C "$ROOT" -c model_reasoning_effort=low -s danger-full-access --dangerously-bypass-approvals-and-sandbox \
       exec --skip-git-repo-check "$prompt"
   fi
 
