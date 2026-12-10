@@ -209,26 +209,79 @@ fn do_switch_symbol(state: &mut StrategyPaneState, sym: &str, actions: &mut Vec<
 }
 
 fn jepa_research_panel(ui: &mut Ui) {
-    ui.add_space(dp(6.0));
-    ui.group(|ui| {
-        ui.label(RichText::new("🧠 JEPA RESEARCH / CODEX AUDIT").font(ui_font(13.0)).strong().color(amber()));
-        ui.label(RichText::new("Dedicated research telemetry · 7m BTCUSDT · 5-day causal replay").font(mono(10.0)).color(muted()));
-        let data_root = std::env::var_os("BYBIT_BTC_GRID_DATA_DIR")
+    let data_root = std::env::var_os("BYBIT_BTC_GRID_DATA_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| {
+        std::env::var_os("HOME")
             .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from("." )).join("Library/Application Support/Bybit BTC Unified Grid Trader"));
-        let request = std::fs::read_to_string(data_root.join("jepa_change_request.json")).ok();
-        let research = std::fs::read_to_string(data_root.join("jepa-research/jepa-research.md")).ok();
-        let audit = std::fs::read_to_string(data_root.join("jepa-research/jepa-audit.md")).ok();
-        if let Some(raw) = request {
-            let compact = raw.lines().filter(|line| !line.trim().is_empty()).take(8).collect::<Vec<_>>().join(" ");
-            ui.label(RichText::new(format!("JEPA trigger: {compact}")).font(mono(9.5)).color(down()));
-        } else {
-            ui.label(RichText::new("JEPA trigger: none pending").font(mono(9.5)).color(up()));
-        }
-        ui.label(RichText::new(format!("Proposal: {} · Independent audit: {} · Codex implementation: enabled",
-            if research.is_some() { "persisted" } else { "waiting" },
-            if audit.is_some() { "persisted" } else { "waiting" })).font(mono(9.5)).color(text()));
-        ui.label(RichText::new("Promotion failures, <5% cumulative return, or >15% drawdown automatically create the next JEPA research event.").font(mono(9.5)).color(muted()));
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+            .join("Library/Application Support/Bybit BTC Unified Grid Trader")
+    });
+    let research_dir = data_root.join("jepa-research");
+    let request = std::fs::read_to_string(data_root.join("jepa_change_request.json")).ok();
+    let research = std::fs::read_to_string(research_dir.join("jepa-research.md")).ok();
+    let audit = std::fs::read_to_string(research_dir.join("jepa-audit.md")).ok();
+    let worker_active = research_dir.join("worker.lock").is_dir();
+
+    ui.label(RichText::new("JEPA RESEARCH DESK").font(ui_font(16.0)).strong().color(amber()));
+    ui.label(
+        RichText::new("BTCUSDT · 7-minute aggregates · five-day causal replay · paper-only")
+            .font(mono(10.5))
+            .color(muted()),
+    );
+    ui.add_space(dp(8.0));
+    ui.horizontal_wrapped(|ui| {
+        metric_card(
+            ui,
+            "JEPA WORKER",
+            if worker_active { "RUNNING" } else { "IDLE" },
+            if worker_active { up() } else { muted() },
+        );
+        metric_card(
+            ui,
+            "PROPOSAL",
+            if research.is_some() { "AVAILABLE" } else { "WAITING" },
+            if research.is_some() { up() } else { muted() },
+        );
+        metric_card(
+            ui,
+            "AUDIT",
+            if audit.is_some() { "AVAILABLE" } else { "WAITING" },
+            if audit.is_some() { up() } else { muted() },
+        );
+        metric_card(ui, "CODEX", "CONNECTED", up());
+        metric_card(ui, "LIVE ORDERS", "DISABLED", amber());
+    });
+    ui.add_space(dp(8.0));
+    ui.columns(2, |columns| {
+        columns[0].group(|ui| {
+            ui.label(RichText::new("CURRENT DECISION").font(ui_font(11.0)).strong().color(text()));
+            if let Some(raw) = request {
+                let compact = raw.lines().filter(|line| !line.trim().is_empty()).take(8).collect::<Vec<_>>().join(" ");
+                ui.label(RichText::new(compact).font(mono(9.5)).color(down()));
+            } else {
+                ui.label(RichText::new("No change request pending. The current promoted paper strategy remains active.").font(mono(9.5)).color(up()));
+            }
+            ui.add_space(dp(4.0));
+            ui.label(RichText::new("Triggers: no promotion, cumulative return below 5%, or drawdown above 15%.").font(mono(9.5)).color(muted()));
+        });
+        columns[1].group(|ui| {
+            ui.label(RichText::new("PIPELINE").font(ui_font(11.0)).strong().color(text()));
+            ui.label(RichText::new("1  JEPA observes replay\n2  Independent audit checks parity\n3  Codex implements and tests\n4  App rebuilds and restarts hidden").font(mono(9.5)).color(text()));
+        });
+    });
+    ui.add_space(dp(8.0));
+    ui.collapsing("Latest JEPA proposal", |ui| {
+        ui.label(
+            RichText::new(research.unwrap_or_else(|| "Waiting for the next JEPA research report.".into()))
+                .font(mono(9.5))
+                .color(text()),
+        );
+    });
+    ui.collapsing("Latest independent audit", |ui| {
+        ui.label(
+            RichText::new(audit.unwrap_or_else(|| "Waiting for the next independent audit.".into()))
+                .font(mono(9.5))
+                .color(text()),
+        );
     });
 }
 

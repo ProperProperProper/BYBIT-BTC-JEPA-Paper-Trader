@@ -12,10 +12,18 @@ cd "$ROOT"
 mkdir -p "$RESEARCH_DIR"
 LOCK_DIR="$RESEARCH_DIR/worker.lock"
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-  echo "JEPA/Codex worker already running: $LOCK_DIR" >&2
-  exit 0
+  owner_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+  if [[ "$owner_pid" =~ ^[0-9]+$ ]] && kill -0 "$owner_pid" 2>/dev/null; then
+    echo "JEPA/Codex worker already running: $LOCK_DIR (pid $owner_pid)" >&2
+    exit 0
+  fi
+  # No live owner means the process died or the machine restarted. Remove only
+  # this exact abandoned lock, then acquire it normally.
+  rm -rf "$LOCK_DIR"
+  mkdir "$LOCK_DIR"
 fi
-trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM
+printf '%s\n' "$$" > "$LOCK_DIR/pid"
+trap 'rm -rf "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM
 
 for ((round=1; round<=ROUNDS; round++)); do
   change_request="$(cat "$HOME/Library/Application Support/Bybit BTC Unified Grid Trader/jepa_change_request.json" 2>/dev/null || true)"
