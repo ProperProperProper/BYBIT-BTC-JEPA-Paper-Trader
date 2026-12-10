@@ -5,6 +5,7 @@ set -euo pipefail
 # must leave a tested, paper-only build and an auditable git commit.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 RESEARCH_DIR="${BYBIT_BTC_GRID_DATA_DIR:-$HOME/Library/Application Support/Bybit BTC Unified Grid Trader}/jepa-research"
+DATA_ROOT="${BYBIT_BTC_GRID_DATA_DIR:-$HOME/Library/Application Support/Bybit BTC Unified Grid Trader}"
 MODEL="${CODEX_MODEL:-}"
 ROUNDS="${JEPA_CODEX_ROUNDS:-1}"
 PAUSE_SECONDS="${JEPA_CODEX_PAUSE_SECONDS:-900}"
@@ -93,10 +94,12 @@ EOF
   prompt="$prompt\n\nIndependent JEPA research report:\n$research_report\n\nIndependent parity audit:\n$audit_report\n\nOptional NVIDIA second opinion (non-authoritative):\n$nvidia_report"
 
   if [[ -n "$MODEL" ]]; then
-    codex -C "$ROOT" -m "$MODEL" -c model_reasoning_effort=low -s danger-full-access --dangerously-bypass-approvals-and-sandbox \
+    codex -C "$ROOT" -m "$MODEL" -c model_reasoning_effort=low --ask-for-approval never -s workspace-write \
+      --add-dir "$DATA_ROOT" --add-dir "/Applications/Bybit BTC JEPA Paper Trader.app" \
       exec --skip-git-repo-check "$prompt"
   else
-    codex -C "$ROOT" -c model_reasoning_effort=low -s danger-full-access --dangerously-bypass-approvals-and-sandbox \
+    codex -C "$ROOT" -c model_reasoning_effort=low --ask-for-approval never -s workspace-write \
+      --add-dir "$DATA_ROOT" --add-dir "/Applications/Bybit BTC JEPA Paper Trader.app" \
       exec --skip-git-repo-check "$prompt"
   fi
 
