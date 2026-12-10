@@ -324,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn entry_parameters_use_only_the_hard_rule_dimensions() {
+    fn entry_parameters_use_only_the_entry_dimensions() {
         let bars: Vec<Bar> = (0..160)
             .map(|i| {
                 let close = 100.0 + i as f64 * 0.1;
@@ -332,10 +332,13 @@ mod tests {
             })
             .collect();
         let mut altered = StrategyParams::default();
-        altered.donchian_lookback = 22;
-        altered.ema_period = 10;
+        altered.donchian_lookback = 2;
+        altered.entry_ema_fast = 2;
+        altered.entry_ema_slow = 3;
         altered.volume_multiplier = 0.9;
-        assert_eq!(evaluate_signals(&bars, &StrategyParams::default()), evaluate_signals(&bars, &altered));
+        let baseline = evaluate_signals(&bars, &StrategyParams::default());
+        let changed = evaluate_signals(&bars, &altered);
+        assert_ne!(baseline, changed);
     }
 
     #[test]
@@ -382,7 +385,7 @@ mod tests {
             ..StrategyParams::default()
         }
         .validated_for_entry();
-        assert_eq!(params.donchian_lookback, 45);
+        assert_eq!(params.donchian_lookback, 2);
         assert_eq!(params.atr_period, 14);
         assert_eq!(params.atr_regime_period, 20);
         assert_eq!(params.efficiency_period, 20);

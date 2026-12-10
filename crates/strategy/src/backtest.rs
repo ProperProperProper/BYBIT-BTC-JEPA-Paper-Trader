@@ -921,7 +921,8 @@ mod tests {
         let expected_ret = ((stitched.ending_equity - 100.0) / 100.0) * 100.0;
         assert!((stitched.total_return_pct - expected_ret).abs() < 1e-6);
 
-        let duplicated = stitch_walk_forward_results("ANT-USD", 1, &params, 100.0, &[folds[0].clone(), folds[0].clone()]);
+        let duplicated =
+            stitch_walk_forward_results("ANT-USD", 1, &params, 100.0, &[folds[0].clone(), folds[0].clone()]);
         assert_eq!(duplicated.trades.len(), folds[0].trades.len());
         assert_eq!(duplicated.total_trades, folds[0].total_trades);
     }
