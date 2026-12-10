@@ -1731,9 +1731,16 @@ impl ChartState {
             return;
         }
         let data_root = crate::worker::data_dir();
-        // The backtest chart shows the current long-only promoted replay.
-        let Some((_, _, _, result)) = tr_strategy::load_latest_unified_promoted(&data_root, tr_data::BYBIT_SYMBOL)
-        else {
+        // Prefer the promoted winner, but fall back to the latest completed
+        // audit result. A candidate can be chartable before promotion; hiding
+        // it made a completed backtest appear to have no entries or exits.
+        let result = tr_strategy::load_latest_unified_promoted(&data_root, tr_data::BYBIT_SYMBOL)
+            .map(|(_, _, _, result)| result)
+            .or_else(|| {
+                tr_strategy::load_latest_unified_directional_results(&data_root, tr_data::BYBIT_SYMBOL)
+                    .map(|(result, _)| result)
+            });
+        let Some(result) = result else {
             self.strategy_markers.clear();
             self.backtest_markers_loaded = true;
             return;
