@@ -55,26 +55,43 @@ impl PaperOrderEngine {
 
     pub fn fill_tp1(&mut self, qty: f64, price: f64, entry: f64, ts: i64) {
         let mut filled_id = None;
+        let mut filled_qty = 0.0;
         for order in &mut self.orders {
-            if matches!(order.kind, PaperOrderKind::Tp1Limit) && matches!(order.status, PaperOrderStatus::Open) {
-                order.remaining_qty = 0.0;
-                order.status = PaperOrderStatus::Filled;
+            if matches!(order.kind, PaperOrderKind::Tp1Limit)
+                && matches!(order.status, PaperOrderStatus::Open | PaperOrderStatus::Amended)
+            {
+                filled_qty = qty.min(order.remaining_qty).max(0.0);
+                order.remaining_qty -= filled_qty;
+                order.status = if order.remaining_qty <= QTY_STEP / 2.0 {
+                    order.remaining_qty = 0.0;
+                    PaperOrderStatus::Filled
+                } else {
+                    PaperOrderStatus::Amended
+                };
                 order.updated_at = ts;
                 filled_id = Some(order.order_id.clone());
             }
         }
         if let Some(id) = filled_id {
-            self.event(&id, "FILLED_TP1", qty, price, ts);
+            if filled_qty <= 0.0 {
+                return;
+            }
+            self.event(&id, "FILLED_TP1", filled_qty, price, ts);
         }
         let be = round_tick(entry * (1.0 + 2.0 * tr_data::TAKER_FEE_RATE + 0.0005));
         let mut amend = None;
         for order in &mut self.orders {
             if matches!(order.kind, PaperOrderKind::StopMarket) && matches!(order.status, PaperOrderStatus::Open) {
                 order.trigger_or_limit_price = order.trigger_or_limit_price.max(be);
-                order.remaining_qty = (order.remaining_qty - qty).max(MIN_QTY);
-                order.status = PaperOrderStatus::Amended;
-                order.updated_at = ts;
-                amend = Some((order.order_id.clone(), order.remaining_qty, order.trigger_or_limit_price));
+                order.remaining_qty = (order.remaining_qty - filled_qty).max(0.0);
+                if order.remaining_qty > 0.0 {
+                    order.status = PaperOrderStatus::Amended;
+                    order.updated_at = ts;
+                    amend = Some((order.order_id.clone(), order.remaining_qty, order.trigger_or_limit_price));
+                } else {
+                    order.status = PaperOrderStatus::Cancelled;
+                    order.updated_at = ts;
+                }
             }
         }
         if let Some((id, q, p)) = amend {
@@ -251,6 +268,16 @@ pub fn long_trigger_fill_price(trigger_price: f64, slippage_bps: f64) -> f64 {
     trigger_price * (1.0 - slippage_bps.max(0.0) / 10_000.0)
 }
 
+/// A long protective stop is a market order after its trigger. If price has
+/// already traded below the trigger, the first executable price is the worse
+/// of the trigger and the observed market price; never book an optimistic
+/// trigger fill on a gap.
+pub fn long_stop_fill_price(trigger_price: f64, market_price: f64, slippage_bps: f64) -> f64 {
+    let executable =
+        if market_price.is_finite() && market_price > 0.0 { trigger_price.min(market_price) } else { trigger_price };
+    long_trigger_fill_price(executable, slippage_bps)
+}
+
 /// Allocates the original entry fee across a partial fill and returns the
 /// fee-inclusive accounting values used by paper and backtest execution.
 #[allow(clippy::too_many_arguments)]
@@ -358,7 +385,7 @@ impl RiskTracker {
 mod tests {
     use super::{
         AdaptiveExitAction, AdaptiveExitInput, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
-        long_trigger_fill_price, rounded_partial_qty,
+        long_stop_fill_price, long_trigger_fill_price, rounded_partial_qty,
     };
     use crate::model::StrategyParams;
 
@@ -429,6 +456,28 @@ mod tests {
     fn long_trigger_fill_applies_adverse_sell_impact() {
         assert!((long_trigger_fill_price(100.0, 2.0) - 99.98).abs() < 1e-12);
         assert_eq!(long_trigger_fill_price(0.0, 2.0), 0.0);
+    }
+
+    #[test]
+    fn stop_gap_fill_never_improves_on_trigger() {
+        assert_eq!(long_stop_fill_price(100.0, 98.0, 0.0), 98.0);
+        assert_eq!(long_stop_fill_price(100.0, 101.0, 0.0), 100.0);
+    }
+
+    #[test]
+    fn tp_fill_is_quantity_safe_and_preserves_residual() {
+        let mut engine = super::PaperOrderEngine::default();
+        engine.place_long("BTCUSDT", 100.0, 0.010, 2.0, 1);
+        engine.fill_tp1(0.002, 103.0, 100.0, 2);
+        {
+            let tp = engine.orders.iter().find(|o| matches!(o.kind, crate::model::PaperOrderKind::Tp1Limit)).unwrap();
+            assert_eq!(tp.remaining_qty, 0.003);
+            assert!(matches!(tp.status, crate::model::PaperOrderStatus::Amended));
+        }
+        engine.fill_tp1(0.010, 103.0, 100.0, 3);
+        let tp = engine.orders.iter().find(|o| matches!(o.kind, crate::model::PaperOrderKind::Tp1Limit)).unwrap();
+        assert_eq!(tp.remaining_qty, 0.0);
+        assert!(matches!(tp.status, crate::model::PaperOrderStatus::Filled));
     }
 
     #[test]

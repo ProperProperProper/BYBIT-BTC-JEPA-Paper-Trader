@@ -1,5 +1,9 @@
 use crate::backtest::{run_backtest_range, stitch_walk_forward_results};
-use crate::model::{BacktestResult, DEFAULT_TESTING_BALANCE, PromotionGate, StrategyParams, TradeDirection};
+use crate::model::{
+    ATR_PERIOD_BOUNDS, ATR_REGIME_PERIOD_BOUNDS, BacktestResult, DEFAULT_TESTING_BALANCE, DONCHIAN_LOOKBACK_BOUNDS,
+    EFFICIENCY_PERIOD_BOUNDS, EMA_PERIOD_BOUNDS, MIN_REL_VOLUME_BOUNDS, PromotionGate, StrategyParams, TradeDirection,
+    VOLATILITY_BAND_PERIOD_BOUNDS, VOLUME_MULTIPLIER_BOUNDS, VWAP_WINDOW_BOUNDS,
+};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tr_core::{Bar, Timeframe};
@@ -255,7 +259,7 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
         // Keep the search unique for large randomized budgets. The old
         // nine-value table could never produce 200,000 distinct candidates
         // and therefore spun forever before evaluation began.
-        let min_rel_volume = candidate_pct(attempt, 5, 0.1, 2.0);
+        let min_rel_volume = candidate_pct(attempt, 5, MIN_REL_VOLUME_BOUNDS.0, MIN_REL_VOLUME_BOUNDS.1);
         attempt = attempt.wrapping_add(1);
         let candidate = StrategyParams {
             direction: base.direction,
@@ -266,14 +270,21 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
             trailing_activation_pct: trailing_act,
             trailing_stop_pct: trailing_stop,
             min_rel_volume,
-            donchian_lookback: 22 + candidate_index(attempt, 6, 24),
-            atr_period: 4 + candidate_index(attempt, 7, 11),
-            atr_regime_period: 20 + candidate_index(attempt, 8, 31),
-            efficiency_period: 10 + candidate_index(attempt, 9, 11),
-            ema_period: 10 + candidate_index(attempt, 10, 91),
-            vwap_window: 44 + candidate_index(attempt, 11, 53),
-            volatility_band_period: 2 + candidate_index(attempt, 12, 13),
-            volume_multiplier: candidate_pct(attempt, 13, 0.9, 1.5),
+            donchian_lookback: DONCHIAN_LOOKBACK_BOUNDS.0
+                + candidate_index(attempt, 6, DONCHIAN_LOOKBACK_BOUNDS.1 - DONCHIAN_LOOKBACK_BOUNDS.0 + 1),
+            atr_period: ATR_PERIOD_BOUNDS.0
+                + candidate_index(attempt, 7, ATR_PERIOD_BOUNDS.1 - ATR_PERIOD_BOUNDS.0 + 1),
+            atr_regime_period: ATR_REGIME_PERIOD_BOUNDS.0
+                + candidate_index(attempt, 8, ATR_REGIME_PERIOD_BOUNDS.1 - ATR_REGIME_PERIOD_BOUNDS.0 + 1),
+            efficiency_period: EFFICIENCY_PERIOD_BOUNDS.0
+                + candidate_index(attempt, 9, EFFICIENCY_PERIOD_BOUNDS.1 - EFFICIENCY_PERIOD_BOUNDS.0 + 1),
+            ema_period: EMA_PERIOD_BOUNDS.0
+                + candidate_index(attempt, 10, EMA_PERIOD_BOUNDS.1 - EMA_PERIOD_BOUNDS.0 + 1),
+            vwap_window: VWAP_WINDOW_BOUNDS.0
+                + candidate_index(attempt, 11, VWAP_WINDOW_BOUNDS.1 - VWAP_WINDOW_BOUNDS.0 + 1),
+            volatility_band_period: VOLATILITY_BAND_PERIOD_BOUNDS.0
+                + candidate_index(attempt, 12, VOLATILITY_BAND_PERIOD_BOUNDS.1 - VOLATILITY_BAND_PERIOD_BOUNDS.0 + 1),
+            volume_multiplier: candidate_pct(attempt, 13, VOLUME_MULTIPLIER_BOUNDS.0, VOLUME_MULTIPLIER_BOUNDS.1),
         };
         let key = serde_json::to_string(&candidate).unwrap_or_default();
         if seen.insert(key) {
@@ -407,7 +418,7 @@ pub fn generate_technical_informed_candidates(
         // A continuous deterministic sequence gives every requested
         // candidate a distinct volume threshold without an unbounded retry
         // loop once the pool exceeds the old nine-value table.
-        let min_rel_volume = candidate_pct(attempt, 25, 0.1, 2.0);
+        let min_rel_volume = candidate_pct(attempt, 25, MIN_REL_VOLUME_BOUNDS.0, MIN_REL_VOLUME_BOUNDS.1);
         attempt = attempt.wrapping_add(1);
         let candidate = StrategyParams {
             direction: base.direction,
@@ -416,14 +427,21 @@ pub fn generate_technical_informed_candidates(
             trailing_activation_pct,
             trailing_stop_pct,
             min_rel_volume,
-            donchian_lookback: 22 + candidate_index(attempt, 26, 24),
-            atr_period: 4 + candidate_index(attempt, 27, 11),
-            atr_regime_period: 20 + candidate_index(attempt, 28, 31),
-            efficiency_period: 10 + candidate_index(attempt, 29, 11),
-            ema_period: 10 + candidate_index(attempt, 30, 91),
-            vwap_window: 44 + candidate_index(attempt, 31, 53),
-            volatility_band_period: 2 + candidate_index(attempt, 32, 13),
-            volume_multiplier: candidate_pct(attempt, 33, 0.9, 1.5),
+            donchian_lookback: DONCHIAN_LOOKBACK_BOUNDS.0
+                + candidate_index(attempt, 26, DONCHIAN_LOOKBACK_BOUNDS.1 - DONCHIAN_LOOKBACK_BOUNDS.0 + 1),
+            atr_period: ATR_PERIOD_BOUNDS.0
+                + candidate_index(attempt, 27, ATR_PERIOD_BOUNDS.1 - ATR_PERIOD_BOUNDS.0 + 1),
+            atr_regime_period: ATR_REGIME_PERIOD_BOUNDS.0
+                + candidate_index(attempt, 28, ATR_REGIME_PERIOD_BOUNDS.1 - ATR_REGIME_PERIOD_BOUNDS.0 + 1),
+            efficiency_period: EFFICIENCY_PERIOD_BOUNDS.0
+                + candidate_index(attempt, 29, EFFICIENCY_PERIOD_BOUNDS.1 - EFFICIENCY_PERIOD_BOUNDS.0 + 1),
+            ema_period: EMA_PERIOD_BOUNDS.0
+                + candidate_index(attempt, 30, EMA_PERIOD_BOUNDS.1 - EMA_PERIOD_BOUNDS.0 + 1),
+            vwap_window: VWAP_WINDOW_BOUNDS.0
+                + candidate_index(attempt, 31, VWAP_WINDOW_BOUNDS.1 - VWAP_WINDOW_BOUNDS.0 + 1),
+            volatility_band_period: VOLATILITY_BAND_PERIOD_BOUNDS.0
+                + candidate_index(attempt, 32, VOLATILITY_BAND_PERIOD_BOUNDS.1 - VOLATILITY_BAND_PERIOD_BOUNDS.0 + 1),
+            volume_multiplier: candidate_pct(attempt, 33, VOLUME_MULTIPLIER_BOUNDS.0, VOLUME_MULTIPLIER_BOUNDS.1),
         };
         let key = serde_json::to_string(&candidate).unwrap_or_default();
         if seen.insert(key) {

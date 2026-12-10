@@ -1,6 +1,6 @@
 use crate::exits::{
     AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
-    rounded_partial_qty,
+    long_stop_fill_price, rounded_partial_qty,
 };
 use crate::model::{BacktestResult, StrategyMarker, StrategyParams, Trade};
 use crate::signals::evaluate_signals;
@@ -309,13 +309,18 @@ pub fn run_backtest_range(
                 } else if full_exit {
                     paper_orders.fill_stop(exit_qty, hard_exit_price.unwrap_or(candle.close), candle.ts);
                 }
-                // Every exit is a protective ATR14 event. Apply the adverse
-                // market impact to the causal trigger instead of substituting
-                // a later candle quote.
+                // Stops are marketable protective exits and must account for
+                // gaps. TP1 is a resting maker limit and fills at its limit.
                 let base_exit = hard_exit_price.unwrap_or(candle.close);
-                let exit_p = base_exit * (1.0 - slip);
+                let exit_p = if reason == "STOP_LOSS" {
+                    long_stop_fill_price(base_exit, candle.low, slippage_bps)
+                } else if reason == "TAKE_PROFIT" {
+                    base_exit
+                } else {
+                    base_exit * (1.0 - slip)
+                };
                 let exit_comm = if commission > 0.0 {
-                    commission
+                    exit_p * exit_qty * commission
                 } else {
                     tr_data::calculate_bybit_execution_fee(exit_p * exit_qty, false)
                 };
@@ -415,8 +420,8 @@ pub fn run_backtest_range(
         // TECHNICAL is predictive/vetting telemetry and a protective-exit input. It
         // is not an unconditional entry veto; paper and backtest must share the
         // same core-signal entry contract.
-        let _technical_vetting = mask_allows(entry_mask, candle_index);
-        if position_qty == 0.0 && !exit_occurred && sig.is_some_and(|signal| signal.long_signal) {
+        let technical_vetting = mask_allows(entry_mask, candle_index);
+        if position_qty == 0.0 && !exit_occurred && technical_vetting && sig.is_some_and(|signal| signal.long_signal) {
             pending_entry = true;
         }
 
@@ -443,7 +448,7 @@ pub fn run_backtest_range(
         paper_orders.end_of_data(position_qty, last_candle.close, last_candle.ts);
         let exit_p = last_candle.close * (1.0 - slip);
         let exit_comm = if commission > 0.0 {
-            commission
+            exit_p * position_qty * commission
         } else {
             tr_data::calculate_bybit_execution_fee(exit_p * position_qty, false)
         };
@@ -500,22 +505,35 @@ pub fn run_backtest_range(
     trades = unique_trades;
     let ending_equity = capital + trades.iter().map(|trade| trade.net_pnl).sum::<f64>() + funding_pnl;
     let total_return_pct = if capital > 0.0 { ((ending_equity - capital) / capital) * 100.0 } else { 0.0 };
-    let total_trades = trades.len();
-    let wins = trades.iter().filter(|t| t.net_pnl > 0.0).count();
-    let win_rate = if total_trades > 0 { (wins as f64 / total_trades as f64) * 100.0 } else { 0.0 };
-
-    let gross_profit: f64 = trades.iter().filter(|t| t.net_pnl > 0.0).map(|t| t.net_pnl).sum();
-    let gross_loss: f64 = trades.iter().filter(|t| t.net_pnl < 0.0).map(|t| t.net_pnl.abs()).sum();
-    let profit_factor = if gross_loss > 0.0 {
-        gross_profit / gross_loss
-    } else if gross_profit > 0.0 {
-        99.9
-    } else {
-        0.0
+    let summary = BacktestResult {
+        symbol: symbol.to_string(),
+        interval,
+        params: params.clone(),
+        trades: trades.clone(),
+        total_return_pct: 0.0,
+        win_rate: 0.0,
+        profit_factor: 0.0,
+        max_drawdown: 0.0,
+        total_trades: 0,
+        sharpe: 0.0,
+        ending_equity: 0.0,
+        funding_pnl: 0.0,
     };
+    let (total_trades, win_rate, profit_factor) = summary.campaign_metrics();
 
     // Sharpe approximation
-    let returns: Vec<f64> = trades.iter().map(|t| t.return_pct).collect();
+    let mut returns = Vec::new();
+    for entry in trades.iter().map(|t| (&t.entry_time, t.entry_price)).collect::<Vec<_>>() {
+        if !returns.iter().any(|(key, _): &(String, f64)| key == entry.0) {
+            let pnl: f64 = trades
+                .iter()
+                .filter(|t| &t.entry_time == entry.0 && t.entry_price.to_bits() == entry.1.to_bits())
+                .map(|t| t.return_pct)
+                .sum();
+            returns.push((entry.0.clone(), pnl));
+        }
+    }
+    let returns: Vec<f64> = returns.into_iter().map(|(_, value)| value).collect();
     let mean_ret = if !returns.is_empty() { returns.iter().sum::<f64>() / returns.len() as f64 } else { 0.0 };
     let var = if returns.len() > 1 {
         returns.iter().map(|r| (r - mean_ret).powi(2)).sum::<f64>() / (returns.len() - 1) as f64
@@ -665,18 +683,21 @@ pub fn stitch_walk_forward_results(
     let ending_equity = initial_capital + all_trades.iter().map(|trade| trade.net_pnl).sum::<f64>() + funding_pnl;
     let total_return_pct =
         if initial_capital > 0.0 { ((ending_equity - initial_capital) / initial_capital) * 100.0 } else { 0.0 };
-    let total_trades = all_trades.len();
-    let wins = all_trades.iter().filter(|t| t.net_pnl > 0.0).count();
-    let win_rate = if total_trades > 0 { (wins as f64 / total_trades as f64) * 100.0 } else { 0.0 };
-    let gross_profit: f64 = all_trades.iter().filter(|t| t.net_pnl > 0.0).map(|t| t.net_pnl).sum();
-    let gross_loss: f64 = all_trades.iter().filter(|t| t.net_pnl < 0.0).map(|t| t.net_pnl.abs()).sum();
-    let profit_factor = if gross_loss > 0.0 {
-        gross_profit / gross_loss
-    } else if gross_profit > 0.0 {
-        99.9
-    } else {
-        0.0
+    let summary = BacktestResult {
+        symbol: symbol.to_string(),
+        interval,
+        params: latest_params.clone(),
+        trades: all_trades.clone(),
+        total_return_pct: 0.0,
+        win_rate: 0.0,
+        profit_factor: 0.0,
+        max_drawdown: 0.0,
+        total_trades: 0,
+        sharpe: 0.0,
+        ending_equity: 0.0,
+        funding_pnl: 0.0,
     };
+    let (total_trades, win_rate, profit_factor) = summary.campaign_metrics();
     let returns: Vec<f64> = all_trades.iter().map(|t| t.return_pct).collect();
     let mean_ret = if !returns.is_empty() { returns.iter().sum::<f64>() / returns.len() as f64 } else { 0.0 };
     let var = if returns.len() > 1 {

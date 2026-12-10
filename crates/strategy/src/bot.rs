@@ -1,7 +1,7 @@
 use crate::backtest::{run_backtest_range, stitch_walk_forward_results};
 use crate::exits::{
     AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
-    long_trigger_fill_price, rounded_partial_qty,
+    long_stop_fill_price, long_trigger_fill_price, rounded_partial_qty,
 };
 use crate::model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, MarketSessionPhase, PaperOrder, PaperOrderEvent, PaperPosition,
@@ -2406,7 +2406,11 @@ impl PaperTradingBot {
                             // Backtest and paper use the same marketable long-exit
                             // impact for an intrabar trigger. Previously paper used
                             // the raw trigger, overstating take-profit fills.
-                            long_trigger_fill_price(trigger, tr_data::PAPER_SLIPPAGE_BPS)
+                            if risk_reason == Some("STOP_LOSS") {
+                                long_stop_fill_price(trigger, current_price, tr_data::PAPER_SLIPPAGE_BPS)
+                            } else {
+                                long_trigger_fill_price(trigger, tr_data::PAPER_SLIPPAGE_BPS)
+                            }
                         })
                         .unwrap_or_else(|| {
                             live_bbo.map(|(bid, _ask)| bid).unwrap_or_else(|| {

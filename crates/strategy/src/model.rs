@@ -1,6 +1,17 @@
 use crate::optimizer::STRATEGY_INTERVALS;
 use serde::{Deserialize, Serialize};
 
+/// Single source of truth for the 4-minute long-entry search space.
+pub const DONCHIAN_LOOKBACK_BOUNDS: (usize, usize) = (22, 45);
+pub const ATR_PERIOD_BOUNDS: (usize, usize) = (4, 14);
+pub const ATR_REGIME_PERIOD_BOUNDS: (usize, usize) = (20, 50);
+pub const EFFICIENCY_PERIOD_BOUNDS: (usize, usize) = (10, 20);
+pub const EMA_PERIOD_BOUNDS: (usize, usize) = (10, 100);
+pub const VWAP_WINDOW_BOUNDS: (usize, usize) = (44, 96);
+pub const VOLATILITY_BAND_PERIOD_BOUNDS: (usize, usize) = (2, 14);
+pub const VOLUME_MULTIPLIER_BOUNDS: (f64, f64) = (0.9, 1.5);
+pub const MIN_REL_VOLUME_BOUNDS: (f64, f64) = (0.1, 2.0);
+
 /// Direction is retained as an explicit model invariant while the long and
 /// short applications migrate their shared callers to direction-specific
 /// projects. It is not an entry trigger.
@@ -177,6 +188,25 @@ impl Default for StrategyParams {
 }
 
 impl StrategyParams {}
+
+impl StrategyParams {
+    /// Clamp persisted or generated parameters to the one supported search space.
+    /// This is deliberately shared by optimizer and signal evaluation callers.
+    pub fn validated_for_entry(&self) -> Self {
+        let mut out = self.clone();
+        out.donchian_lookback = out.donchian_lookback.clamp(DONCHIAN_LOOKBACK_BOUNDS.0, DONCHIAN_LOOKBACK_BOUNDS.1);
+        out.atr_period = out.atr_period.clamp(ATR_PERIOD_BOUNDS.0, ATR_PERIOD_BOUNDS.1);
+        out.atr_regime_period = out.atr_regime_period.clamp(ATR_REGIME_PERIOD_BOUNDS.0, ATR_REGIME_PERIOD_BOUNDS.1);
+        out.efficiency_period = out.efficiency_period.clamp(EFFICIENCY_PERIOD_BOUNDS.0, EFFICIENCY_PERIOD_BOUNDS.1);
+        out.ema_period = out.ema_period.clamp(EMA_PERIOD_BOUNDS.0, EMA_PERIOD_BOUNDS.1);
+        out.vwap_window = out.vwap_window.clamp(VWAP_WINDOW_BOUNDS.0, VWAP_WINDOW_BOUNDS.1);
+        out.volatility_band_period =
+            out.volatility_band_period.clamp(VOLATILITY_BAND_PERIOD_BOUNDS.0, VOLATILITY_BAND_PERIOD_BOUNDS.1);
+        out.volume_multiplier = out.volume_multiplier.clamp(VOLUME_MULTIPLIER_BOUNDS.0, VOLUME_MULTIPLIER_BOUNDS.1);
+        out.min_rel_volume = out.min_rel_volume.clamp(MIN_REL_VOLUME_BOUNDS.0, MIN_REL_VOLUME_BOUNDS.1);
+        out
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::{PendingPaperEntry, StrategyParams, StrategySignal, funding_cashflow};
@@ -454,6 +484,77 @@ impl BacktestResult {
     /// Number of persisted execution fills, including partial exits.
     pub fn exit_fill_count(&self) -> usize {
         self.trades.len()
+    }
+
+    /// Campaign-level performance. All fills sharing an entry timestamp and
+    /// entry price belong to one position campaign, even when the exit is
+    /// split into multiple fills.
+    pub fn campaign_metrics(&self) -> (usize, f64, f64) {
+        let mut campaigns: Vec<(String, u64, f64)> = Vec::new();
+        for trade in &self.trades {
+            let key = (trade.entry_time.clone(), trade.entry_price.to_bits());
+            if let Some(campaign) = campaigns.iter_mut().find(|(time, price, _)| *time == key.0 && *price == key.1) {
+                campaign.2 += trade.net_pnl;
+            } else {
+                campaigns.push((key.0, key.1, trade.net_pnl));
+            }
+        }
+        let count = campaigns.len();
+        let wins = campaigns.iter().filter(|(_, _, pnl)| *pnl > 0.0).count();
+        let gross_profit: f64 = campaigns.iter().filter(|(_, _, pnl)| *pnl > 0.0).map(|(_, _, pnl)| *pnl).sum();
+        let gross_loss: f64 = campaigns.iter().filter(|(_, _, pnl)| *pnl < 0.0).map(|(_, _, pnl)| pnl.abs()).sum();
+        let win_rate = if count > 0 { wins as f64 * 100.0 / count as f64 } else { 0.0 };
+        let profit_factor = if gross_loss > 0.0 {
+            gross_profit / gross_loss
+        } else if gross_profit > 0.0 {
+            99.9
+        } else {
+            0.0
+        };
+        (count, win_rate, profit_factor)
+    }
+}
+
+#[cfg(test)]
+mod backtest_result_tests {
+    use super::*;
+
+    #[test]
+    fn partial_fills_are_one_campaign_for_metrics() {
+        let mut result = BacktestResult {
+            symbol: "BTCUSDT".into(),
+            interval: 4,
+            params: StrategyParams::default(),
+            trades: vec![],
+            total_return_pct: 0.0,
+            win_rate: 0.0,
+            profit_factor: 0.0,
+            max_drawdown: 0.0,
+            total_trades: 0,
+            sharpe: 0.0,
+            ending_equity: 0.0,
+            funding_pnl: 0.0,
+        };
+        for (qty, pnl) in [(0.5, 2.0), (0.5, -0.5)] {
+            result.trades.push(Trade {
+                entry_time: "100".into(),
+                exit_time: "200".into(),
+                entry_price: 100.0,
+                exit_price: 101.0,
+                qty,
+                gross_pnl: pnl,
+                costs: 0.0,
+                net_pnl: pnl,
+                return_pct: pnl,
+                reason: "TP".into(),
+                strategy_snapshot: None,
+            });
+        }
+        let (campaigns, win_rate, pf) = result.campaign_metrics();
+        assert_eq!(campaigns, 1);
+        assert_eq!(win_rate, 100.0);
+        assert!(pf > 1.0);
+        assert_eq!(result.exit_fill_count(), 2);
     }
 }
 

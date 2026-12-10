@@ -3,6 +3,7 @@ use crate::optimizer::STRATEGY_INTERVALS;
 use anyhow::{Context, Result};
 use rusqlite::params;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -15,6 +16,25 @@ pub struct BacktestStatsRecord {
     pub profit_factor: f64,
     pub total_trades: usize,
     pub cum_pnl_usd: f64,
+    #[serde(default)]
+    pub campaign_count: usize,
+    #[serde(default)]
+    pub fill_count: usize,
+    #[serde(default)]
+    pub build_hash: String,
+    #[serde(default)]
+    pub config_hash: String,
+    #[serde(default)]
+    pub recorded_at: i64,
+}
+
+fn result_metadata(res: &BacktestResult) -> (String, String) {
+    let build_hash = option_env!("GIT_COMMIT_HASH").unwrap_or(env!("CARGO_PKG_VERSION")).to_string();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(&res.params).unwrap_or_default().hash(&mut hasher);
+    res.interval.hash(&mut hasher);
+    let config_hash = format!("{:016x}", hasher.finish());
+    (build_hash, config_hash)
 }
 
 /// A profitable parameter set retained for warm-starting future optimization runs.
@@ -509,6 +529,11 @@ pub fn load_promoted_stats(root: &Path, _symbol: &str) -> Option<BacktestStatsRe
             profit_factor: result.profit_factor,
             total_trades: result.entry_campaign_count(),
             cum_pnl_usd: result.ending_equity - DEFAULT_TESTING_BALANCE,
+            campaign_count: result.entry_campaign_count(),
+            fill_count: result.exit_fill_count(),
+            build_hash: option_env!("GIT_COMMIT_HASH").unwrap_or(env!("CARGO_PKG_VERSION")).to_string(),
+            config_hash: String::new(),
+            recorded_at: created_at,
         };
         let replace = best.as_ref().is_none_or(|current| {
             record.return_pct > current.return_pct
@@ -611,8 +636,29 @@ pub fn save_backtest_stats(root: &Path, symbol: &str, res: &BacktestResult) -> R
         profit_factor: res.profit_factor,
         total_trades: res.total_trades,
         cum_pnl_usd,
+        campaign_count: res.entry_campaign_count(),
+        fill_count: res.exit_fill_count(),
+        build_hash: result_metadata(res).0,
+        config_hash: result_metadata(res).1,
+        recorded_at: chrono::Utc::now().timestamp(),
     };
     std::fs::write(dir.join("backtest_stats.json"), serde_json::to_string_pretty(&rec)?)?;
+    std::fs::write(
+        dir.join("backtest_result_metadata.json"),
+        serde_json::json!({
+            "symbol": symbol,
+            "interval": res.interval,
+            "campaign_count": res.entry_campaign_count(),
+            "fill_count": res.exit_fill_count(),
+            "total_return_pct": res.total_return_pct,
+            "win_rate": res.win_rate,
+            "profit_factor": res.profit_factor,
+            "build_hash": rec.build_hash,
+            "config_hash": rec.config_hash,
+            "recorded_at": rec.recorded_at,
+        })
+        .to_string(),
+    )?;
     let conn = open_param_db(root)?;
     conn.execute(
         "INSERT INTO best_interval_evidence(symbol,interval,return_pct,win_rate,profit_factor,total_trades,updated_at)
