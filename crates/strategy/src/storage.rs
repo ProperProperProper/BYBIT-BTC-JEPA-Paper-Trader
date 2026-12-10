@@ -518,6 +518,13 @@ pub fn load_promoted_stats(root: &Path, _symbol: &str) -> Option<BacktestStatsRe
     let mut latest_batch: Option<i64> = None;
     for (created_at, raw) in rows.flatten() {
         let Ok(result) = serde_json::from_str::<BacktestResult>(&raw) else { continue };
+        // Never reinterpret legacy evidence as current production evidence.
+        // Normalizing a historical 7m/other-interval row to 4m makes the
+        // dashboard display stale results as if they belonged to the active
+        // paper strategy. The raw persisted interval must match exactly.
+        if result.interval != crate::optimizer::STRATEGY_INTERVALS[0] {
+            continue;
+        }
         latest_batch.get_or_insert(created_at);
         if Some(created_at) != latest_batch {
             break;
