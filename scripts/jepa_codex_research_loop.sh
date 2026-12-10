@@ -55,8 +55,8 @@ $evidence
 EOF
 )
 
-  researcher_prompt="Act as a JEPA observer only. Inspect the completed five-day replay and crates/strategy/src/jepa.rs. Record JEPA's current bounded proposal and its evidence in $RESEARCH_DIR/jepa-research.md. Do not invent a new strategy or edit files."
-  auditor_prompt="Act as an independent MCP/agent auditor only. Review JEPA's proposal in $RESEARCH_DIR/jepa-research.md and audit causality, backtest/paper parity, fees, slippage, and implementation risk. Do not invent or select a strategy and do not edit files. Write requirements to $RESEARCH_DIR/jepa-audit.md."
+  researcher_prompt="Act as a JEPA observer only. Inspect the completed five-day replay and crates/strategy/src/jepa.rs. Return a concise, evidence-based report containing the current bounded proposal, parameters, timestamps, data range, trade count, PnL, drawdown, and why it should or should not be researched further. Do not invent a new strategy and do not edit files; your response is captured by the worker."
+  auditor_prompt="Act as an independent MCP/agent auditor only. Review the JEPA proposal report supplied in the prompt and audit causality, backtest/paper parity, fees, slippage, and implementation risk. Return concrete findings and required checks in your response. Do not invent or select a strategy and do not edit files; your response is captured by the worker."
   if [[ -n "$MODEL" ]]; then
     codex -C "$ROOT" -m "$MODEL" -s read-only exec --skip-git-repo-check "$researcher_prompt" > "$RESEARCH_DIR/jepa-research.md"
     codex -C "$ROOT" -m "$MODEL" -s read-only exec --skip-git-repo-check "$auditor_prompt" > "$RESEARCH_DIR/jepa-audit.md"
