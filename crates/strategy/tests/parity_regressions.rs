@@ -160,3 +160,19 @@ fn backtest_closes_an_open_position_when_the_tail_has_no_new_signal() {
     let result = run_backtest("BTCUSDT", 1, &bars, &params, 100.0, 0.95, 0.0, 0.0);
     assert_eq!(result.trades.last().map(|trade| trade.reason.as_str()), Some("END_OF_DATA"));
 }
+
+#[test]
+fn source_integrity_fails_closed_on_duplicates_and_gaps() {
+    let report = tr_strategy::inspect_one_minute_source(&[60, 120, 120, 300], Some(0), Some(120), Some(300));
+    assert!(!report.valid);
+    assert_eq!(report.duplicate_timestamps, vec![120]);
+    assert_eq!(report.missing_minutes, vec![180, 240]);
+    assert!(report.forming_bucket_excluded);
+}
+
+#[test]
+fn source_integrity_accepts_continuous_one_minute_data() {
+    let report = tr_strategy::inspect_one_minute_source(&[60, 120, 180, 240], None, Some(120), Some(240));
+    assert!(report.valid);
+    assert_eq!(report.interval_seconds, 60);
+}

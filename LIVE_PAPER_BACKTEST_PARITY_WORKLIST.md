@@ -53,6 +53,21 @@ profitability claim or a live-trading approval.
 - Keep historical audit rows, but ensure legacy short rows can never be loaded
   into active config, charts, paper state, or promotion.
 
+## Audit artifact APIs
+
+The shared strategy crate now exposes `ExecutionLedgerRow` and
+`execution_ledger()` for deterministic JSON/SQLite export of every canonical
+trade fill, including signal/eligible-fill timestamps, quote-side fields,
+quantity, fee allocation, funding, exit reason, balance, and remaining
+position. It also exposes `DataIntegrityReport` and
+`inspect_one_minute_source()`, which fail closed on duplicate or missing
+one-minute timestamps and record warmup/scored boundaries and forming-bucket
+exclusion. These APIs are intentionally shared by paper and replay callers;
+they do not authorize promotion or live execution.
+
+The canonical model default is now 4 minutes. Legacy persisted values are still
+normalized and rejected from active production evidence.
+
 ## Safety conclusion
 
 The application is paper-only and the live order adapter remains hard-disabled.

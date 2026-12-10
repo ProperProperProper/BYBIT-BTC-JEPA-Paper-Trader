@@ -109,7 +109,7 @@ fn default_max_cpu() -> f64 {
     78.0
 }
 fn default_interval() -> usize {
-    7
+    4
 }
 fn default_min_rel_volume() -> f64 {
     0.25
