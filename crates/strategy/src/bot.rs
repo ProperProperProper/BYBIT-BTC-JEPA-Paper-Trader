@@ -1,4 +1,4 @@
-use crate::backtest::{run_backtest_range, stitch_walk_forward_results};
+use crate::backtest::run_backtest_range;
 use crate::exits::{
     AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
     long_stop_fill_price, long_trigger_fill_price, rounded_partial_qty,
@@ -1180,7 +1180,6 @@ impl PaperTradingBot {
                 let mut running_cap = capital;
                 let mut long_running_cap = capital;
                 let mut short_running_cap = capital;
-                let mut latest_fold_params = self.active_params.clone();
 
                 // One blind walk-forward evaluation per candidate: train on the
                 // available prefix and score only the final unseen window. Do
@@ -1267,10 +1266,6 @@ impl PaperTradingBot {
                         _ => continue,
                     };
                     running_cap = fold_oos.ending_equity.max(0.01);
-                    latest_fold_params = long_best
-                        .as_ref()
-                        .map(|(params, _, _, _)| params.clone())
-                        .unwrap_or_else(|| self.active_params.clone());
                     fold_results.push(fold_oos);
 
                     // Validate both directions independently on every OOS fold. A long
