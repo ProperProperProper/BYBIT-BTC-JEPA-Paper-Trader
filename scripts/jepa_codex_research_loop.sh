@@ -39,10 +39,13 @@ $evidence
 EOF
 )
 
-  model_args=()
-  if [[ -n "$MODEL" ]]; then model_args+=(--model "$MODEL"); fi
-  codex -C "$ROOT" -s danger-full-access --dangerously-bypass-approvals-and-sandbox \
-    exec "${model_args[@]}" --skip-git-repo-check "$prompt"
+  if [[ -n "$MODEL" ]]; then
+    codex -C "$ROOT" -m "$MODEL" -s danger-full-access --dangerously-bypass-approvals-and-sandbox \
+      exec --skip-git-repo-check "$prompt"
+  else
+    codex -C "$ROOT" -s danger-full-access --dangerously-bypass-approvals-and-sandbox \
+      exec --skip-git-repo-check "$prompt"
+  fi
 
   cargo fmt --all
   cargo test --workspace
