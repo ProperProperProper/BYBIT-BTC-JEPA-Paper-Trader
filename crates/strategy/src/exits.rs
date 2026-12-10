@@ -76,6 +76,10 @@ impl PaperOrderEngine {
     }
 
     pub fn fill_tp1(&mut self, qty: f64, price: f64, entry: f64, ts: i64) {
+        self.fill_tp1_signed(TradeDirection::Long, qty, price, entry, ts);
+    }
+
+    pub fn fill_tp1_signed(&mut self, direction: TradeDirection, qty: f64, price: f64, entry: f64, ts: i64) {
         let mut filled_id = None;
         let mut filled_qty = 0.0;
         for order in &mut self.orders {
@@ -100,11 +104,18 @@ impl PaperOrderEngine {
             }
             self.event(&id, "FILLED_TP1", filled_qty, price, ts);
         }
-        let be = round_tick(entry * (1.0 + 2.0 * tr_data::TAKER_FEE_RATE + 0.0005));
+        let fee_buffer = 2.0 * tr_data::TAKER_FEE_RATE + 0.0005;
+        let be = round_tick(match direction {
+            TradeDirection::Long => entry * (1.0 + fee_buffer),
+            TradeDirection::Short => entry * (1.0 - fee_buffer),
+        });
         let mut amend = None;
         for order in &mut self.orders {
             if matches!(order.kind, PaperOrderKind::StopMarket) && matches!(order.status, PaperOrderStatus::Open) {
-                order.trigger_or_limit_price = order.trigger_or_limit_price.max(be);
+                order.trigger_or_limit_price = match direction {
+                    TradeDirection::Long => order.trigger_or_limit_price.max(be),
+                    TradeDirection::Short => order.trigger_or_limit_price.min(be),
+                };
                 order.remaining_qty = (order.remaining_qty - filled_qty).max(0.0);
                 if order.remaining_qty > 0.0 {
                     order.status = PaperOrderStatus::Amended;

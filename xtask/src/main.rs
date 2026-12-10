@@ -174,7 +174,7 @@ fn bundle_macos(root: &Path, bin_opt: Option<PathBuf>) -> Result<()> {
 
     let bin_dir = bin.parent().unwrap_or(Path::new("."));
     let app = bin_dir.join("Bybit BTC JEPA Paper Trader.app");
-    let bundle_id = "com.bybit.btc-long-alpha-momentum-trader";
+    let bundle_id = "com.properproper.bybit-btc-jepa-paper-trader";
     let version = workspace_version(root)?;
 
     println!("Creating macOS bundle: {}", app.display());

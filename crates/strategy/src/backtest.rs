@@ -257,7 +257,11 @@ pub fn run_backtest_range(
         while funding_index < funding_events.len() && funding_events[funding_index].ts <= candle.ts {
             if position_qty > 0.0 {
                 let event = funding_events[funding_index];
-                let signed = crate::model::funding_cashflow(candle.close * position_qty, event.rate);
+                let signed = if is_short {
+                    -crate::model::funding_cashflow(candle.close * position_qty, event.rate)
+                } else {
+                    crate::model::funding_cashflow(candle.close * position_qty, event.rate)
+                };
                 cash += signed;
                 funding_pnl += signed;
             }
@@ -278,7 +282,11 @@ pub fn run_backtest_range(
             if exit_stage >= 1
                 && let Some(tracker) = risk_tracker.as_ref()
             {
-                paper_orders.amend_trailing(candle.close, tracker.entry_atr, candle.ts);
+                if is_short {
+                    paper_orders.amend_trailing_short(candle.close, tracker.entry_atr, candle.ts);
+                } else {
+                    paper_orders.amend_trailing(candle.close, tracker.entry_atr, candle.ts);
+                }
             }
             let mut risk_reason = None;
             let mut hard_exit_price = None;
@@ -342,7 +350,13 @@ pub fn run_backtest_range(
 
             if exit_qty > 0.0 {
                 if reason == "TAKE_PROFIT" {
-                    paper_orders.fill_tp1(exit_qty, hard_exit_price.unwrap_or(candle.close), entry_price, candle.ts);
+                    paper_orders.fill_tp1_signed(
+                        params.direction,
+                        exit_qty,
+                        hard_exit_price.unwrap_or(candle.close),
+                        entry_price,
+                        candle.ts,
+                    );
                 } else if full_exit {
                     paper_orders.fill_stop(exit_qty, hard_exit_price.unwrap_or(candle.close), candle.ts);
                 }
@@ -454,7 +468,23 @@ pub fn run_backtest_range(
                 entry_time = candle.ts.to_string();
                 favorable_extreme = fill_p;
                 risk_tracker = Some(RiskTracker::new(symbol.to_string(), fill_p, qty, effective_params));
-                paper_orders.place_long(symbol, fill_p, qty, fill_p * position_params.stop_loss_pct / 1.5, candle.ts);
+                if is_short {
+                    paper_orders.place_short(
+                        symbol,
+                        fill_p,
+                        qty,
+                        fill_p * position_params.stop_loss_pct / 1.5,
+                        candle.ts,
+                    );
+                } else {
+                    paper_orders.place_long(
+                        symbol,
+                        fill_p,
+                        qty,
+                        fill_p * position_params.stop_loss_pct / 1.5,
+                        candle.ts,
+                    );
+                }
             }
         }
 
@@ -473,7 +503,7 @@ pub fn run_backtest_range(
         }
 
         // Track running equity and drawdown
-        let unrealized = (candle.close - entry_price) * position_qty;
+        let unrealized = signed_gross_pnl(params.direction, entry_price, candle.close, position_qty);
         let current_equity = cash + (entry_price * position_qty / tr_data::ISOLATED_LEVERAGE as f64) + unrealized;
         if current_equity > peak_equity {
             peak_equity = current_equity;

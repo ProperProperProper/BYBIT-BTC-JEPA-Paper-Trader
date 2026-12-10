@@ -4,8 +4,12 @@ set -euo pipefail
 # Autonomous research worker. It may change strategy/code, but every iteration
 # must leave a tested, paper-only build and an auditable git commit.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-RESEARCH_DIR="${BYBIT_BTC_GRID_DATA_DIR:-$HOME/Library/Application Support/Bybit BTC Unified Grid Trader}/jepa-research"
-DATA_ROOT="${BYBIT_BTC_GRID_DATA_DIR:-$HOME/Library/Application Support/Bybit BTC Unified Grid Trader}"
+DATA_ROOT="$HOME/Library/Application Support/Bybit BTC Unified Grid Trader"
+if [[ -n "${BYBIT_BTC_GRID_DATA_DIR:-}" && "${BYBIT_BTC_GRID_DATA_DIR}" != "$DATA_ROOT" ]]; then
+  echo "Refusing unsafe data root override: $BYBIT_BTC_GRID_DATA_DIR" >&2
+  exit 1
+fi
+RESEARCH_DIR="$DATA_ROOT/jepa-research"
 MODEL="${CODEX_MODEL:-}"
 ROUNDS="${JEPA_CODEX_ROUNDS:-1}"
 PAUSE_SECONDS="${JEPA_CODEX_PAUSE_SECONDS:-900}"

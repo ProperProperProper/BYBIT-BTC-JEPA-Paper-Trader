@@ -6,7 +6,7 @@ use crate::exits::{
 use crate::model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, GridRegime, MarketSessionPhase, PaperOrder, PaperOrderEvent,
     PaperPosition, PendingPaperEntry, SignalAlert, SignalAlertType, StrategyParams, SymbolPaperConfig, Trade,
-    TradeStrategySnapshot,
+    TradeDirection, TradeStrategySnapshot,
 };
 use crate::optimizer::{
     STRATEGY_INTERVALS, aggregate_bars, format_interval_label, generate_technical_informed_candidates,
@@ -734,17 +734,11 @@ impl PaperTradingBot {
     ) {
         let mut engine = PaperOrderEngine { orders: self.paper_orders.clone(), events: Vec::new() };
         match action {
-            "TP1" => engine.fill_tp1(qty, -price, -entry, ts),
-            "STOP" => engine.fill_stop(qty, -price, ts),
-            "TRAIL" => engine.amend_trailing(-close, atr, ts),
-            "EOD" => engine.end_of_data(qty, -price, ts),
+            "TP1" => engine.fill_tp1_signed(TradeDirection::Short, qty, price, entry, ts),
+            "STOP" => engine.fill_stop(qty, price, ts),
+            "TRAIL" => engine.amend_trailing_short(close, atr, ts),
+            "EOD" => engine.end_of_data(qty, price, ts),
             _ => {}
-        }
-        for order in &mut engine.orders {
-            order.trigger_or_limit_price = -order.trigger_or_limit_price;
-        }
-        for event in &mut engine.events {
-            event.price = -event.price;
         }
         self.paper_orders = engine.orders;
         self.paper_order_events.extend(engine.events);
@@ -1559,7 +1553,7 @@ impl PaperTradingBot {
         }
 
         // JEPA research loop: observe the completed replay, propose bounded
-        // parameter changes, and immediately run another full five-day causal
+        // parameter changes, and immediately run another full 12-hour causal
         // pass. This loop is independent of paper fills. Only a replay that
         // improves the current result is retained; promotion still uses the
         // normal safety checks below.
@@ -1573,7 +1567,7 @@ impl PaperTradingBot {
                     "JEPA proposed parameter refinement; replaying full testing window");
                 let candidates = generate_technical_informed_candidates(refinement_count, &seed, None, &[]);
                 // Keep warmup bars available for indicators, but prohibit any
-                // trade before the five-day scoring boundary.
+                // trade before the 12-hour scoring boundary.
                 let mask: Vec<bool> = baseline_eval_bars.iter().map(|bar| bar.ts >= score_start_ts).collect();
                 if let Some((params, _, _, replay)) = best_in_sample_candidate(
                     symbol,
@@ -2554,6 +2548,10 @@ impl PaperTradingBot {
 
             // A. Check exit if this symbol currently holds an open position
             if let Some(mut pos) = self.positions.get(&sym).cloned() {
+                let position_is_short = pos
+                    .strategy_snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| matches!(snapshot.params.direction, TradeDirection::Short));
                 // Apply each persisted Bybit funding settlement exactly once.
                 // The timestamp list is part of the position snapshot, so a
                 // restart or repeated quote cannot double-charge funding.
@@ -2567,7 +2565,11 @@ impl PaperTradingBot {
                         if pos.applied_funding_ts.contains(&event.ts) {
                             continue;
                         }
-                        let signed = crate::model::funding_cashflow(current_price * pos.qty, event.rate);
+                        let signed = if position_is_short {
+                            -crate::model::funding_cashflow(current_price * pos.qty, event.rate)
+                        } else {
+                            crate::model::funding_cashflow(current_price * pos.qty, event.rate)
+                        };
                         self.paper_balance += signed;
                         pos.funding_pnl += signed;
                         pos.applied_funding_ts.push(event.ts);
@@ -2575,13 +2577,27 @@ impl PaperTradingBot {
                 }
                 let position_params =
                     pos.strategy_snapshot.as_ref().map(|s| s.params.clone()).unwrap_or_else(|| strat_params.clone());
-                let position_is_short = matches!(position_params.direction, crate::model::TradeDirection::Short);
+                let position_is_short = matches!(position_params.direction, TradeDirection::Short);
                 // Exit levels are immutable once the position opens. ATR14 is
                 // measured at entry and is not recomputed on each quote.
-                let mut risk_tracker = RiskTracker::new(sym.clone(), pos.entry_price, pos.qty, position_params.clone());
+                let mut risk_tracker = RiskTracker::new_signed(
+                    if position_is_short {
+                        crate::model::TradeDirection::Short
+                    } else {
+                        crate::model::TradeDirection::Long
+                    },
+                    sym.clone(),
+                    pos.entry_price,
+                    pos.qty,
+                    position_params.clone(),
+                );
                 risk_tracker.exit_stage = pos.exit_stage;
                 let completed_close = rolling_signal_bars.last().map(|bar| bar.close).unwrap_or(current_price);
-                risk_tracker.peak_price = pos.peak_price.max(completed_close);
+                risk_tracker.peak_price = if position_is_short {
+                    if pos.peak_price > 0.0 { pos.peak_price.min(completed_close) } else { completed_close }
+                } else {
+                    pos.peak_price.max(completed_close)
+                };
                 pos.peak_price = risk_tracker.peak_price;
                 pos.trailing_armed = risk_tracker.is_trailing_armed();
                 pos.trailing_stop_price = risk_tracker.trailing_stop_price();
