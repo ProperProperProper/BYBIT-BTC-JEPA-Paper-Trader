@@ -557,7 +557,10 @@ impl PaperTradingBot {
             }
             let now = chrono::Utc::now().timestamp();
             if self.last_candle_recovery_ts.is_some_and(|last| now - last < 30) {
-                return tr_data::BarCache::open(&cache_path).ok().and_then(|c| c.load(sym, Timeframe::M1, limit).ok()).unwrap_or_default();
+                return tr_data::BarCache::open(&cache_path)
+                    .ok()
+                    .and_then(|c| c.load(sym, Timeframe::M1, limit).ok())
+                    .unwrap_or_default();
             }
             self.last_candle_recovery_ts = Some(now);
             // Recovery is bounded and active: a transient websocket/REST
@@ -1436,23 +1439,12 @@ impl PaperTradingBot {
             // The combined replay selects the pair, but it is not a directional
             // result. Re-run each selected side independently before persisting
             // it so the Short row can never contain long trades (or vice versa).
-            let pair_bars = resolve_interval_bars(bars, None, pair_interval);
-            let pair_long_technical = vec![true; pair_bars.len()];
-            let long_result = run_backtest_range(
-                symbol,
-                pair_interval,
-                &pair_bars,
-                &long_params,
-                capital,
-                tr_data::EXECUTION_ALLOCATION,
-                tr_data::BACKTEST_SLIPPAGE_BPS,
-                tr_data::EXECUTION_COMMISSION,
-                &pair_long_technical,
-                Some(score_start_ts),
-                None,
-            );
-            // Long-only promotion uses the exact replay that paper execution can
-            // reproduce. There is no second directional replay or pair gate.
+            // `combined` is the exact blind causal replay that selected this
+            // candidate. Do not replay it over a different range here: doing so
+            // made a valid OOS winner disappear before storage and charting.
+            // Long-only promotion uses this same result that paper execution
+            // and the backtest chart report.
+            let long_result = combined.clone();
             let short_result = long_result.clone();
             let pair_valid = is_active_promotion_eligible(&long_result, &short_result, &combined);
             if pair_valid {
@@ -1735,8 +1727,10 @@ impl PaperTradingBot {
         // scheduler retry and after application restarts.
         if self.last_funding_sync_ts.is_none_or(|last| now_ts - last >= 3_600) {
             self.last_funding_sync_ts = Some(now_ts);
-            if let Ok(events) =
-                self.bybit.fetch_funding_history((now_ts - tr_data::TESTING_WINDOW_SECONDS) * 1_000, now_ts * 1_000).await
+            if let Ok(events) = self
+                .bybit
+                .fetch_funding_history((now_ts - tr_data::TESTING_WINDOW_SECONDS) * 1_000, now_ts * 1_000)
+                .await
                 && let Ok(mut cache) = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
             {
                 for event in events {

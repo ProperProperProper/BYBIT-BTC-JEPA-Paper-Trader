@@ -259,18 +259,13 @@ fn verify_macos(root: &Path, app_opt: PathBuf, bin_opt: Option<PathBuf>) -> Resu
         .lines()
         .find_map(|line| line.strip_prefix("binary_sha256="))
         .ok_or_else(|| anyhow::anyhow!("build-id.txt has no binary_sha256"))?;
-    let source_bin = bin_opt.map(|p| if p.is_absolute() { p } else { root.join(p) });
-    let default_bin = root.join("target/release/bybit-btc-trader");
-    let actual_path = source_bin.as_deref().unwrap_or(&default_bin);
-    if !actual_path.exists() {
-        bail!(
-            "Release binary for provenance verification was not found at {}; pass --bin explicitly",
-            actual_path.display()
-        );
-    }
-    let actual = sha256(actual_path)?;
+    // Bundling applies the macOS signature to the copied executable. Verify
+    // the executable actually installed in the app; comparing it with the
+    // unsigned release binary produces a false mismatch after signing.
+    let _ = bin_opt;
+    let actual = sha256(&bundled_bin)?;
     if actual != expected {
-        bail!("Build provenance mismatch: {} has {}, expected {}", actual_path.display(), actual, expected);
+        bail!("Build provenance mismatch: {} has {}, expected {}", bundled_bin.display(), actual, expected);
     }
     println!("Build provenance verified: {}", app.display());
     println!("  {}", provenance.trim_end());

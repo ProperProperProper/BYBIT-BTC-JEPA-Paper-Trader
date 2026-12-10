@@ -78,7 +78,11 @@ impl PaperOrderEngine {
             }
         }
         if let Some((id, remaining, status)) = stop_event {
-            let event = if matches!(status, PaperOrderStatus::Cancelled) { "CANCELLED_STOP_MARKET" } else { "AMENDED_BREAKEVEN" };
+            let event = if matches!(status, PaperOrderStatus::Cancelled) {
+                "CANCELLED_STOP_MARKET"
+            } else {
+                "AMENDED_BREAKEVEN"
+            };
             self.event(&id, event, remaining, price, ts);
         }
     }
@@ -164,7 +168,9 @@ fn round_tick(price: f64) -> f64 {
 }
 
 pub fn rounded_partial_qty(qty: f64, fraction: f64) -> f64 {
-    if qty < 0.002 { return 0.0; }
+    if qty < 0.002 {
+        return 0.0;
+    }
     let q = ((qty * fraction).min(qty - 0.001) / 0.001).floor() * 0.001;
     if q >= 0.001 { q } else { 0.0 }
 }
