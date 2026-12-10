@@ -18,7 +18,8 @@ fi
 trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM
 
 for ((round=1; round<=ROUNDS; round++)); do
-  evidence="$(git log -8 --oneline; git status --short; cat "$HOME/Library/Application Support/Bybit BTC Unified Grid Trader/jepa_change_request.json" 2>/dev/null || true)"
+  change_request="$(cat "$HOME/Library/Application Support/Bybit BTC Unified Grid Trader/jepa_change_request.json" 2>/dev/null || true)"
+  evidence="$(git log -8 --oneline; git status --short; printf '%s' "$change_request")"
   prompt=$(cat <<EOF
 You are the implementation and release engineer for this repository.
 Work only in $ROOT. This is BTCUSDT paper research; never enable live order
@@ -37,7 +38,7 @@ Required for every hypothesis:
 - run nearby-parameter and cost-sensitivity checks;
 - add or update tests for every changed behavior.
 
-If JEPA's proposal passes validation, implement it in the shared strategy module,
+If the JEPA proposal passes validation, implement it in the shared strategy module,
 wire all backtest/paper paths to it, update documentation, run the full test
 suite, and commit the change. Do not merely report a suggestion.
 
@@ -55,7 +56,9 @@ EOF
     codex -C "$ROOT" -s read-only exec --skip-git-repo-check "$researcher_prompt" > "$RESEARCH_DIR/jepa-research.md"
     codex -C "$ROOT" -s read-only exec --skip-git-repo-check "$auditor_prompt" > "$RESEARCH_DIR/jepa-audit.md"
   fi
-  prompt="$prompt\n\nIndependent JEPA research report:\n$(cat "$RESEARCH_DIR/jepa-research.md" 2>/dev/null || true)\n\nIndependent parity audit:\n$(cat "$RESEARCH_DIR/jepa-audit.md" 2>/dev/null || true)"
+  research_report="$(cat "$RESEARCH_DIR/jepa-research.md" 2>/dev/null || true)"
+  audit_report="$(cat "$RESEARCH_DIR/jepa-audit.md" 2>/dev/null || true)"
+  prompt="$prompt\n\nIndependent JEPA research report:\n$research_report\n\nIndependent parity audit:\n$audit_report"
 
   if [[ -n "$MODEL" ]]; then
     codex -C "$ROOT" -m "$MODEL" -s danger-full-access --dangerously-bypass-approvals-and-sandbox \

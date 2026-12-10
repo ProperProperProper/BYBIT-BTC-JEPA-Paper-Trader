@@ -543,7 +543,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
 
         // --- 4. Backtesting and configured aggregate walk-forward evaluation ---
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("RESEARCH ENGINE · 4m WALK-FORWARD EVALUATION").font(ui_font(12.0)).strong());
+        ui.label(RichText::new("JEPA / CODEX RESEARCH · 5-DAY CAUSAL REPLAY").font(ui_font(12.0)).strong());
             ui.add_space(dp(12.0));
 
             if ui.button(RichText::new("🤖 RUN BOT BACKTEST & OPTIMIZATION").color(up()).strong()).on_hover_text(format!("Autonomous Bot: tests {INTERVALS_LABEL} from 1m data and auto-promotes the highest positive-PnL result")).clicked() {
