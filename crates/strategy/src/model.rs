@@ -1,11 +1,11 @@
 use crate::optimizer::STRATEGY_INTERVALS;
 use serde::{Deserialize, Serialize};
 
-/// Single source of truth for the 4-minute long-entry search space.
+/// Single source of truth for the original long-entry contract.
 pub const DONCHIAN_LOOKBACK_BOUNDS: (usize, usize) = (22, 45);
-pub const ENTRY_DONCHIAN_LOOKBACK_BOUNDS: (usize, usize) = (2, 45);
-pub const ENTRY_EMA_FAST_BOUNDS: (usize, usize) = (2, 8);
-pub const ENTRY_EMA_SLOW_BOUNDS: (usize, usize) = (3, 33);
+pub const ORIGINAL_DONCHIAN_LOOKBACK: usize = 45;
+pub const ORIGINAL_EMA_FAST: usize = 8;
+pub const ORIGINAL_EMA_SLOW: usize = 89;
 pub const ATR_PERIOD_BOUNDS: (usize, usize) = (4, 14);
 pub const ATR_REGIME_PERIOD_BOUNDS: (usize, usize) = (20, 50);
 pub const EFFICIENCY_PERIOD_BOUNDS: (usize, usize) = (10, 20);
@@ -119,7 +119,7 @@ fn default_entry_ema_fast() -> usize {
     8
 }
 fn default_entry_ema_slow() -> usize {
-    33
+    ORIGINAL_EMA_SLOW
 }
 fn default_atr_period() -> usize {
     14
@@ -209,14 +209,9 @@ impl StrategyParams {
     /// This is deliberately shared by optimizer and signal evaluation callers.
     pub fn validated_for_entry(&self) -> Self {
         let mut out = self.clone();
-        out.donchian_lookback =
-            out.donchian_lookback.clamp(ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0, ENTRY_DONCHIAN_LOOKBACK_BOUNDS.1);
-        out.entry_ema_fast = out.entry_ema_fast.clamp(ENTRY_EMA_FAST_BOUNDS.0, ENTRY_EMA_FAST_BOUNDS.1);
-        out.entry_ema_slow = out.entry_ema_slow.clamp(ENTRY_EMA_SLOW_BOUNDS.0, ENTRY_EMA_SLOW_BOUNDS.1);
-        if out.entry_ema_slow <= out.entry_ema_fast {
-            out.entry_ema_slow = (out.entry_ema_fast + 1).min(ENTRY_EMA_SLOW_BOUNDS.1);
-            out.entry_ema_fast = out.entry_ema_slow.saturating_sub(1).max(ENTRY_EMA_FAST_BOUNDS.0);
-        }
+        out.donchian_lookback = ORIGINAL_DONCHIAN_LOOKBACK;
+        out.entry_ema_fast = ORIGINAL_EMA_FAST;
+        out.entry_ema_slow = ORIGINAL_EMA_SLOW;
         out.atr_period = out.atr_period.clamp(ATR_PERIOD_BOUNDS.0, ATR_PERIOD_BOUNDS.1);
         out.atr_regime_period = out.atr_regime_period.clamp(ATR_REGIME_PERIOD_BOUNDS.0, ATR_REGIME_PERIOD_BOUNDS.1);
         out.efficiency_period = out.efficiency_period.clamp(EFFICIENCY_PERIOD_BOUNDS.0, EFFICIENCY_PERIOD_BOUNDS.1);

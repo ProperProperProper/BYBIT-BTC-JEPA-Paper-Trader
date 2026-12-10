@@ -1,9 +1,9 @@
 use crate::backtest::{run_backtest_range, stitch_walk_forward_results};
 use crate::model::{
     ATR_PERIOD_BOUNDS, ATR_REGIME_PERIOD_BOUNDS, BacktestResult, DEFAULT_TESTING_BALANCE, EFFICIENCY_PERIOD_BOUNDS,
-    EMA_PERIOD_BOUNDS, ENTRY_DONCHIAN_LOOKBACK_BOUNDS, ENTRY_EMA_FAST_BOUNDS, ENTRY_EMA_SLOW_BOUNDS,
-    MIN_REL_VOLUME_BOUNDS, PromotionGate, StrategyParams, TradeDirection, VOLATILITY_BAND_PERIOD_BOUNDS,
-    VOLUME_MULTIPLIER_BOUNDS, VWAP_WINDOW_BOUNDS,
+    EMA_PERIOD_BOUNDS, MIN_REL_VOLUME_BOUNDS, ORIGINAL_DONCHIAN_LOOKBACK, ORIGINAL_EMA_FAST, ORIGINAL_EMA_SLOW,
+    PromotionGate, StrategyParams, TradeDirection, VOLATILITY_BAND_PERIOD_BOUNDS, VOLUME_MULTIPLIER_BOUNDS,
+    VWAP_WINDOW_BOUNDS,
 };
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -87,7 +87,7 @@ pub fn aggregate_bars(bars_1m: &[Bar], interval_minutes: usize) -> Vec<Bar> {
 /// The single BTCUSDT research/live timeframe, aggregated from canonical
 /// 1-minute candles. Backtesting, optimization, and paper execution are all
 /// deliberately locked to 4 minutes.
-pub const STRATEGY_INTERVALS: [usize; 1] = [4];
+pub const STRATEGY_INTERVALS: [usize; 1] = [7];
 // Four-minute BTCUSDT research bounds. The lower bound is one candle (the
 // one-candle warmup); the upper bounds cover
 // the full 12-hour decision window without allowing multi-day stale context.
@@ -281,12 +281,9 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
             trailing_activation_pct: trailing_act,
             trailing_stop_pct: trailing_stop,
             min_rel_volume,
-            donchian_lookback: ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0
-                + candidate_index(attempt, 6, ENTRY_DONCHIAN_LOOKBACK_BOUNDS.1 - ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0 + 1),
-            entry_ema_fast: ENTRY_EMA_FAST_BOUNDS.0
-                + candidate_index(attempt, 14, ENTRY_EMA_FAST_BOUNDS.1 - ENTRY_EMA_FAST_BOUNDS.0 + 1),
-            entry_ema_slow: ENTRY_EMA_SLOW_BOUNDS.0
-                + candidate_index(attempt, 15, ENTRY_EMA_SLOW_BOUNDS.1 - ENTRY_EMA_SLOW_BOUNDS.0 + 1),
+            donchian_lookback: ORIGINAL_DONCHIAN_LOOKBACK,
+            entry_ema_fast: ORIGINAL_EMA_FAST,
+            entry_ema_slow: ORIGINAL_EMA_SLOW,
             atr_period: ATR_PERIOD_BOUNDS.0
                 + candidate_index(attempt, 7, ATR_PERIOD_BOUNDS.1 - ATR_PERIOD_BOUNDS.0 + 1),
             atr_regime_period: ATR_REGIME_PERIOD_BOUNDS.0
@@ -442,12 +439,9 @@ pub fn generate_technical_informed_candidates(
             trailing_activation_pct,
             trailing_stop_pct,
             min_rel_volume,
-            donchian_lookback: ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0
-                + candidate_index(attempt, 26, ENTRY_DONCHIAN_LOOKBACK_BOUNDS.1 - ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0 + 1),
-            entry_ema_fast: ENTRY_EMA_FAST_BOUNDS.0
-                + candidate_index(attempt, 34, ENTRY_EMA_FAST_BOUNDS.1 - ENTRY_EMA_FAST_BOUNDS.0 + 1),
-            entry_ema_slow: ENTRY_EMA_SLOW_BOUNDS.0
-                + candidate_index(attempt, 35, ENTRY_EMA_SLOW_BOUNDS.1 - ENTRY_EMA_SLOW_BOUNDS.0 + 1),
+            donchian_lookback: ORIGINAL_DONCHIAN_LOOKBACK,
+            entry_ema_fast: ORIGINAL_EMA_FAST,
+            entry_ema_slow: ORIGINAL_EMA_SLOW,
             atr_period: ATR_PERIOD_BOUNDS.0
                 + candidate_index(attempt, 27, ATR_PERIOD_BOUNDS.1 - ATR_PERIOD_BOUNDS.0 + 1),
             atr_regime_period: ATR_REGIME_PERIOD_BOUNDS.0
@@ -678,7 +672,6 @@ mod tests {
         let candidates = generate_technical_informed_candidates(512, &base, None, &[]);
         let distinct = |values: Vec<String>| values.into_iter().collect::<HashSet<_>>().len();
         assert!(distinct(candidates.iter().map(|p| p.stop_loss_pct.to_bits().to_string()).collect()) > 1);
-        assert!(distinct(candidates.iter().map(|p| p.donchian_lookback.to_string()).collect()) > 1);
         assert!(distinct(candidates.iter().map(|p| p.atr_period.to_string()).collect()) > 1);
         assert!(distinct(candidates.iter().map(|p| p.volume_multiplier.to_bits().to_string()).collect()) > 1);
     }
@@ -704,9 +697,9 @@ mod tests {
         let bars = (0..8)
             .map(|i| Bar::new(i * 60, 100.0 + i as f64, 101.0 + i as f64, 99.0 + i as f64, 100.5 + i as f64, 1.0))
             .collect::<Vec<_>>();
-        let completed = resolve_interval_bars(&bars, None, 4);
+        let completed = resolve_interval_bars(&bars, None, 7);
         assert_eq!(completed.len(), 1);
         assert_eq!(completed[0].ts, 0);
-        assert_eq!(completed[0].close, 103.5);
+        assert_eq!(completed[0].close, 106.5);
     }
 }
