@@ -326,7 +326,7 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
 
 /// Shared winner gate used by optimization, promotion, ranking, and storage.
 pub fn is_promotion_eligible(res: &BacktestResult) -> bool {
-    res.total_return_pct > 0.0
+    res.total_return_pct > 0.0 && res.total_trades >= crate::model::MIN_BACKTEST_TRADES
 }
 
 /// Selects the long-only result that is allowed to qualify active promotion.
@@ -631,7 +631,7 @@ mod tests {
             win_rate: 50.0,
             profit_factor: 1.0,
             max_drawdown: 5.0,
-            total_trades: 4,
+            total_trades: 20,
             sharpe: 0.0,
             ending_equity: 100.0 + return_pct,
             funding_pnl: 0.0,

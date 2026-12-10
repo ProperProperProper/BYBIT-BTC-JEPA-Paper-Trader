@@ -499,7 +499,8 @@ pub struct TradeStrategySnapshot {
 
 /// Historical compatibility constant. Rolling crypto backtests do not gate,
 /// erase, or hide results based on campaign count.
-pub const MIN_BACKTEST_TRADES: usize = 0;
+/// Fewer trades is weak evidence and cannot qualify a paper promotion.
+pub const MIN_BACKTEST_TRADES: usize = 20;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BacktestResult {

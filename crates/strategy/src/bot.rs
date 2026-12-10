@@ -1195,8 +1195,8 @@ impl PaperTradingBot {
         // window and supplies a bounded seed for the candidate search. It can
         // influence values, never the execution or promotion gates.
         let mut jepa_state = crate::jepa::JepaState::default();
-        for window in baseline_eval_bars.windows(3) {
-            crate::jepa::observe(&mut jepa_state, &window[0], &window[1], &window[2]);
+        for window in baseline_eval_bars.windows(2) {
+            crate::jepa::observe(&mut jepa_state, &window[0], &window[1]);
         }
         best_params = crate::jepa::propose(&jepa_state, &best_params);
         let baseline_wf_bounds = Self::compute_wf_bounds_ts(baseline_eval_bars, Some(score_start_ts));
@@ -3802,7 +3802,7 @@ mod tests {
             win_rate: 100.0,
             profit_factor: 10.0,
             max_drawdown: drawdown,
-            total_trades: 4,
+            total_trades: 20,
             sharpe: 1.0,
             ending_equity: 100.0 + pnl,
             funding_pnl: 0.0,

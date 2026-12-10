@@ -13,11 +13,15 @@ pub struct JepaState {
     pub samples: u64,
     pub mean_error: f64,
     pub regime_bias: f64,
+    /// Last completed transition retained for the next causal comparison.
+    /// This is deliberately not a future candle or label.
+    #[serde(default)]
+    last_embedding: Option<[f64; 4]>,
 }
 
 impl Default for JepaState {
     fn default() -> Self {
-        Self { samples: 0, mean_error: 0.0, regime_bias: 0.0 }
+        Self { samples: 0, mean_error: 0.0, regime_bias: 0.0, last_embedding: None }
     }
 }
 
@@ -31,15 +35,19 @@ fn embedding(prev: &Bar, bar: &Bar) -> [f64; 4] {
     ]
 }
 
-/// Learn from one completed candle transition. No forming or future candle is read.
-pub fn observe(state: &mut JepaState, previous: &Bar, current: &Bar, next: &Bar) {
-    let context = embedding(previous, current);
-    let target = embedding(current, next);
-    let error = context.iter().zip(target).map(|(a, b)| (a - b).abs()).sum::<f64>() / 4.0;
-    state.samples += 1;
-    let n = state.samples as f64;
-    state.mean_error += (error - state.mean_error) / n;
-    state.regime_bias += ((target[0] - context[0]) - state.regime_bias) / n;
+/// Learn from one completed candle transition. The caller must invoke this
+/// only after `current` closes. No next/future candle is accepted, preventing
+/// online replay from using a target before its decision time.
+pub fn observe(state: &mut JepaState, previous: &Bar, current: &Bar) {
+    let completed = embedding(previous, current);
+    if let Some(prior) = state.last_embedding {
+        let error = prior.iter().zip(completed).map(|(a, b)| (a - b).abs()).sum::<f64>() / 4.0;
+        let n = state.samples as f64 + 1.0;
+        state.mean_error += (error - state.mean_error) / n;
+        state.regime_bias += ((completed[0] - prior[0]) - state.regime_bias) / n;
+        state.samples += 1;
+    }
+    state.last_embedding = Some(completed);
 }
 
 /// Produce a bounded parameter proposal. This never bypasses validation or promotion.
@@ -89,8 +97,8 @@ mod tests {
     fn learner_is_causal_and_bounded() {
         let b = |i: i64, c: f64| Bar::new(i, c, c + 1.0, c - 1.0, c, 100.0);
         let mut state = JepaState::default();
-        for i in 0..25 {
-            observe(&mut state, &b(i, 100.0), &b(i + 1, 100.1), &b(i + 2, 100.2));
+        for i in 0..26 {
+            observe(&mut state, &b(i, 100.0), &b(i + 1, 100.1));
         }
         let p = propose(&state, &StrategyParams::default());
         assert_eq!(state.samples, 25);
