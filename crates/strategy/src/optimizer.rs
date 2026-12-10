@@ -114,7 +114,7 @@ pub fn active_intervals_for_ts(ts: i64) -> &'static [usize] {
     &STRATEGY_INTERVALS
 }
 
-/// Normalizes every legacy or user-provided interval to the single 4-minute strategy interval.
+/// Normalizes every legacy or user-provided interval to the single 7-minute strategy interval.
 pub fn normalize_strategy_interval(interval: usize) -> usize {
     STRATEGY_INTERVALS
         .iter()

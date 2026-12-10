@@ -424,7 +424,7 @@ impl PaperTradingBot {
             bybit: tr_data::BybitClient::new(),
             config_root,
             active_symbol: tr_data::BYBIT_SYMBOL.to_string(),
-            active_interval: 4,
+            active_interval: STRATEGY_INTERVALS[0],
             active_params: StrategyParams::default(),
             session_phase: MarketSessionPhase::OpenSessionActive,
             running: true,

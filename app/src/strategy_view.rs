@@ -1,4 +1,4 @@
-//! Quantitative trading bot and 4m research from canonical 1m data.
+//! Quantitative trading bot and 7m research from canonical 1m data.
 
 use chrono::Timelike;
 use egui::{Color32, RichText, Stroke, Ui};
