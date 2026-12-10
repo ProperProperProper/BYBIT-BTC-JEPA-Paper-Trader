@@ -758,6 +758,24 @@ mod tests {
     }
 
     #[test]
+    fn five_hundred_candle_replay_is_deterministic_for_parity_fixture() {
+        let bars = mk_bars(500);
+        let params = StrategyParams::default();
+        let first = run_backtest("BTCUSDT", 4, &bars, &params, 1000.0, 0.95, 0.0, 0.0);
+        let second = run_backtest("BTCUSDT", 4, &bars, &params, 1000.0, 0.95, 0.0, 0.0);
+        assert_eq!(first.trades.len(), second.trades.len());
+        assert_eq!(first.total_trades, second.total_trades);
+        assert_eq!(first.ending_equity.to_bits(), second.ending_equity.to_bits());
+        assert_eq!(first.total_return_pct.to_bits(), second.total_return_pct.to_bits());
+        for (a, b) in first.trades.iter().zip(second.trades.iter()) {
+            assert_eq!(a.entry_time, b.entry_time);
+            assert_eq!(a.exit_time, b.exit_time);
+            assert_eq!(a.entry_price.to_bits(), b.entry_price.to_bits());
+            assert_eq!(a.exit_price.to_bits(), b.exit_price.to_bits());
+        }
+    }
+
+    #[test]
     fn bbo_fill_uses_last_snapshot_at_or_before_execution_time() {
         let snapshots = vec![HistoricalBboSnapshot { ts: 100, bid: 99.0, ask: 101.0 }];
         assert_eq!(causal_bbo_fill(&snapshots, 100, true, 110.0, 0.01), 101.0);
