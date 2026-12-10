@@ -12,8 +12,8 @@ cat > "$AGENTS/com.properproper.bybit-btc-app.plist" <<EOF
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>com.properproper.bybit-btc-app</string>
-<key>ProgramArguments</key><array><string>$ROOT/scripts/launch_app_background.sh</string></array>
-<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ProcessType</key><string>Interactive</string>
+<key>ProgramArguments</key><array><string>$ROOT/scripts/app_supervisor.sh</string></array>
+<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ProcessType</key><string>Background</string>
 </dict></plist>
 EOF
 
@@ -42,7 +42,6 @@ cat > "$AGENTS/com.properproper.bybit-btc-app.plist" <<EOF
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ProcessType</key><string>Background</string>
 </dict></plist>
 EOF
-launchctl bootstrap "gui/$UID_NOW" "$AGENTS/com.properproper.bybit-btc-app.plist"
 launchctl kickstart -k "gui/$UID_NOW/com.properproper.bybit-jepa-worker"
 launchctl kickstart -k "gui/$UID_NOW/com.properproper.bybit-btc-app"
 echo "Autonomous app and JEPA/Codex agents installed and started."
