@@ -39,6 +39,17 @@ $evidence
 EOF
 )
 
+  researcher_prompt="Inspect the five-day BTCUSDT backtest evidence and propose materially different entry/exit hypotheses. Do not edit files. Write a concise research report to /tmp/bybit-jepa-research.md. Include causal indicators, expected failure modes, and tests required."
+  auditor_prompt="Audit this repository's strategy, backtest/paper parity, fees, slippage, and causality for the current research cycle. Do not edit files. Write concrete findings and required fixes to /tmp/bybit-jepa-audit.md."
+  if [[ -n "$MODEL" ]]; then
+    codex -C "$ROOT" -m "$MODEL" -s read-only exec --skip-git-repo-check "$researcher_prompt" > /tmp/bybit-jepa-research.md
+    codex -C "$ROOT" -m "$MODEL" -s read-only exec --skip-git-repo-check "$auditor_prompt" > /tmp/bybit-jepa-audit.md
+  else
+    codex -C "$ROOT" -s read-only exec --skip-git-repo-check "$researcher_prompt" > /tmp/bybit-jepa-research.md
+    codex -C "$ROOT" -s read-only exec --skip-git-repo-check "$auditor_prompt" > /tmp/bybit-jepa-audit.md
+  fi
+  prompt="$prompt\n\nIndependent JEPA research report:\n$(cat /tmp/bybit-jepa-research.md 2>/dev/null || true)\n\nIndependent parity audit:\n$(cat /tmp/bybit-jepa-audit.md 2>/dev/null || true)"
+
   if [[ -n "$MODEL" ]]; then
     codex -C "$ROOT" -m "$MODEL" -s danger-full-access --dangerously-bypass-approvals-and-sandbox \
       exec --skip-git-repo-check "$prompt"
