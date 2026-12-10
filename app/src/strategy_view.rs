@@ -27,6 +27,7 @@ pub struct StrategyPaneState {
     pub cull_report: Option<tr_strategy::PortfolioCullReport>,
     pub loaded_bars_count: usize,
     pub status_message: String,
+    pub jepa_tab: bool,
 }
 
 impl StrategyPaneState {
@@ -80,6 +81,7 @@ impl StrategyPaneState {
             cull_report: None,
             loaded_bars_count,
             status_message: format!("Strategy Lab Active · {INTERVALS_LABEL} from Bybit 1m for {active_symbol}"),
+            jepa_tab: false,
         }
     }
 }
@@ -206,6 +208,30 @@ fn do_switch_symbol(state: &mut StrategyPaneState, sym: &str, actions: &mut Vec<
     actions.push(Action::OpenChart(bybit_sym.to_string()));
 }
 
+fn jepa_research_panel(ui: &mut Ui) {
+    ui.add_space(dp(6.0));
+    ui.group(|ui| {
+        ui.label(RichText::new("🧠 JEPA RESEARCH / CODEX AUDIT").font(ui_font(13.0)).strong().color(amber()));
+        ui.label(RichText::new("Dedicated research telemetry · 7m BTCUSDT · 5-day causal replay").font(mono(10.0)).color(muted()));
+        let data_root = std::env::var_os("BYBIT_BTC_GRID_DATA_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from("." )).join("Library/Application Support/Bybit BTC Unified Grid Trader"));
+        let request = std::fs::read_to_string(data_root.join("jepa_change_request.json")).ok();
+        let research = std::fs::read_to_string(data_root.join("jepa-research/jepa-research.md")).ok();
+        let audit = std::fs::read_to_string(data_root.join("jepa-research/jepa-audit.md")).ok();
+        if let Some(raw) = request {
+            let compact = raw.lines().filter(|line| !line.trim().is_empty()).take(8).collect::<Vec<_>>().join(" ");
+            ui.label(RichText::new(format!("JEPA trigger: {compact}")).font(mono(9.5)).color(down()));
+        } else {
+            ui.label(RichText::new("JEPA trigger: none pending").font(mono(9.5)).color(up()));
+        }
+        ui.label(RichText::new(format!("Proposal: {} · Independent audit: {} · Codex implementation: enabled",
+            if research.is_some() { "persisted" } else { "waiting" },
+            if audit.is_some() { "persisted" } else { "waiting" })).font(mono(9.5)).color(text()));
+        ui.label(RichText::new("Promotion failures, <5% cumulative return, or >15% drawdown automatically create the next JEPA research event.").font(mono(9.5)).color(muted()));
+    });
+}
+
 pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action> {
     let mut actions = Vec::new();
 
@@ -247,6 +273,25 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(1000));
 
     let filtered_symbols = state.available_symbols.clone();
+
+    // Keep JEPA isolated from execution controls.  The engine remains autonomous;
+    // this is a read-only research view of persisted proposals, audits and requests.
+    ui.horizontal(|ui| {
+        let engine = ui.selectable_label(!state.jepa_tab, "ENGINE");
+        if engine.clicked() {
+            state.jepa_tab = false;
+        }
+        let jepa = ui.selectable_label(state.jepa_tab, "🧠 JEPA");
+        if jepa.clicked() {
+            state.jepa_tab = true;
+        }
+    });
+    if state.jepa_tab {
+        jepa_research_panel(ui);
+        ui.add_space(dp(8.0));
+        ui.label(RichText::new("JEPA is observation-only here. Research cycles, implementation, rebuilds and paper restart run unattended.").font(mono(10.0)).color(muted()));
+        return actions;
+    }
 
     egui::ScrollArea::vertical().show(ui, |ui| {
         // --- 1. Header & Active Bot Status ---
@@ -380,24 +425,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
         // why promotion was withheld; it never represents paper fills as AI
         // evidence.
         ui.add_space(dp(6.0));
-        ui.group(|ui| {
-            ui.label(RichText::new("🧠 JEPA RESEARCH / CODEX AUDIT").font(mono(11.0)).strong().color(amber()));
-            let data_root = std::env::var_os("BYBIT_BTC_GRID_DATA_DIR")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from("." )).join("Library/Application Support/Bybit BTC Unified Grid Trader"));
-            let request = std::fs::read_to_string(data_root.join("jepa_change_request.json")).ok();
-            let research = std::fs::read_to_string(data_root.join("jepa-research/jepa-research.md")).ok();
-            let audit = std::fs::read_to_string(data_root.join("jepa-research/jepa-audit.md")).ok();
-            if let Some(raw) = request {
-                let compact = raw.lines().filter(|line| !line.trim().is_empty()).take(8).collect::<Vec<_>>().join(" ");
-                ui.label(RichText::new(format!("JEPA trigger: {compact}")).font(mono(9.5)).color(down()));
-            } else {
-                ui.label(RichText::new("JEPA trigger: none pending").font(mono(9.5)).color(up()));
-            }
-            ui.label(RichText::new(format!("JEPA proposal: {} · Agent audit: {} · Codex implementation: enabled",
-                if research.is_some() { "persisted" } else { "waiting" },
-                if audit.is_some() { "persisted" } else { "waiting" })).font(mono(9.5)).color(text()));
-        });
+        jepa_research_panel(ui);
 
         ui.add_space(dp(4.0));
 
@@ -473,12 +501,12 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
 
         // --- 3. Active Strategy Parameters & Controls ---
         ui.label(RichText::new("STRATEGY PARAMETERS & RISK EXITS").font(ui_font(12.0)).strong());
-        ui.label(RichText::new("ACTIVE ENGINE: LONG-ONLY · 4m").font(mono(10.5)).color(up()));
+        ui.label(RichText::new("ACTIVE ENGINE: LONG-ONLY · 7m").font(mono(10.5)).color(up()));
         ui.add_space(dp(4.0));
 
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.label("Entry: OriginalBreakout (Donchian + ATR + efficiency + EMA + VWAP + volume)");
+                ui.label("Entry: registered JEPA hypothesis · causal breakout family");
             });
 
             ui.add_space(dp(20.0));
