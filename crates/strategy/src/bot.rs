@@ -1305,8 +1305,12 @@ impl PaperTradingBot {
                 }
 
                 if !fold_results.is_empty() {
-                    let stitched = stitch_walk_forward_results(symbol, iv, &latest_fold_params, capital, &fold_results);
-                    let _ = crate::storage::save_interval_evidence(&self.config_root, symbol, &stitched);
+                    // Production uses exactly one blind walk-forward pass.
+                    // Do not stitch overlapping fold ledgers or replay the
+                    // candidate: the selected OOS result is already the
+                    // continuous execution ledger from start to finish.
+                    let continuous = fold_results[0].clone();
+                    let _ = crate::storage::save_interval_evidence(&self.config_root, symbol, &continuous);
                     let observed_long = long_fold_results
                         .last()
                         .map(|result| result.params.clone())
@@ -1316,17 +1320,17 @@ impl PaperTradingBot {
                             StrategyParams { direction: crate::model::TradeDirection::Short, ..observed_long.clone() }
                         });
                     if best_observed.as_ref().is_none_or(|(_, _, _, current)| {
-                        stitched.total_return_pct > current.total_return_pct
-                            || (stitched.total_return_pct == current.total_return_pct
-                                && stitched.total_trades > current.total_trades)
+                        continuous.total_return_pct > current.total_return_pct
+                            || (continuous.total_return_pct == current.total_return_pct
+                                && continuous.total_trades > current.total_trades)
                     }) {
-                        best_observed = Some((observed_long, observed_short, iv, stitched.clone()));
+                        best_observed = Some((observed_long, observed_short, iv, continuous.clone()));
                     }
-                    if stitched.total_trades > 0
+                    if continuous.total_trades > 0
                         && (best_pair.is_none()
-                            || stitched.total_return_pct > best_result.total_return_pct
-                            || (stitched.total_return_pct == best_result.total_return_pct
-                                && stitched.max_drawdown < best_result.max_drawdown))
+                            || continuous.total_return_pct > best_result.total_return_pct
+                            || (continuous.total_return_pct == best_result.total_return_pct
+                                && continuous.max_drawdown < best_result.max_drawdown))
                     {
                         best_interval = iv;
                         let long_params = long_fold_results
@@ -1338,7 +1342,7 @@ impl PaperTradingBot {
                             .map(|result| result.params.clone())
                             .unwrap_or_else(|| self.active_params.clone());
                         best_params = long_params.clone();
-                        best_result = stitched;
+                        best_result = continuous;
                         best_pair = Some((long_params, short_params, iv, best_result.clone()));
                     }
                     continue;
