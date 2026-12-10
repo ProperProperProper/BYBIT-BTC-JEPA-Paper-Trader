@@ -23,6 +23,10 @@ pub struct HistoricalBboSnapshot {
     pub ask: f64,
 }
 
+/// Historical quotes older than this cannot represent the execution quote.
+/// Replay falls back to the explicit slippage model when the book is stale.
+pub const MAX_HISTORICAL_BBO_AGE_SECONDS: i64 = 60;
+
 #[derive(Debug, Deserialize)]
 struct RawBboSnapshot {
     bid: f64,
@@ -62,7 +66,7 @@ fn causal_bbo_fill(
 ) -> f64 {
     let bbo =
         snapshots.partition_point(|snapshot| snapshot.ts <= ts).checked_sub(1).and_then(|index| snapshots.get(index));
-    match bbo {
+    match bbo.filter(|snapshot| ts.saturating_sub(snapshot.ts) <= MAX_HISTORICAL_BBO_AGE_SECONDS) {
         Some(snapshot) if is_buy => snapshot.ask,
         Some(snapshot) => snapshot.bid,
         None if is_buy => fallback * (1.0 + fallback_slip),
@@ -72,6 +76,14 @@ fn causal_bbo_fill(
 
 fn signed_gross_pnl(direction: crate::model::TradeDirection, entry: f64, exit: f64, qty: f64) -> f64 {
     if matches!(direction, crate::model::TradeDirection::Short) { (entry - exit) * qty } else { (exit - entry) * qty }
+}
+
+fn execution_fee(notional: f64, commission_rate: f64) -> f64 {
+    if commission_rate > 0.0 {
+        notional * commission_rate
+    } else {
+        tr_data::calculate_bybit_execution_fee(notional, false)
+    }
 }
 
 fn entry_risk_params(
@@ -222,14 +234,10 @@ pub fn run_backtest_range(
     let first_ts = oos_start_ts.unwrap_or_else(|| candles.first().map(|bar| bar.ts).unwrap_or(0));
     let last_ts = oos_end_ts.unwrap_or_else(|| candles.last().map(|bar| bar.ts).unwrap_or(first_ts));
     let funding_events = persisted_funding_events(first_ts, last_ts);
-    let bbo_events = if !cfg!(test) {
-        tr_data::BarCache::open(tr_data::runtime_dir().join("bars.sqlite3"))
-            .ok()
-            .and_then(|cache| cache.load_market_events("bbo", first_ts, last_ts).ok())
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    let bbo_events = tr_data::BarCache::open(tr_data::runtime_dir().join("bars.sqlite3"))
+        .ok()
+        .and_then(|cache| cache.load_market_events("bbo", first_ts, last_ts).ok())
+        .unwrap_or_default();
     let bbo_snapshots = parse_causal_bbo_snapshots(&bbo_events);
     let mut funding_index = 0usize;
     let mut funding_pnl = 0.0;
@@ -372,11 +380,7 @@ pub fn run_backtest_range(
                 } else {
                     base_exit * (1.0 - slip)
                 };
-                let exit_comm = if commission > 0.0 {
-                    exit_p * exit_qty * commission
-                } else {
-                    tr_data::calculate_bybit_execution_fee(exit_p * exit_qty, false)
-                };
+                let exit_comm = execution_fee(exit_p * exit_qty, commission);
                 let (_gross, costs, _net, released_margin, _) = exit_fill_accounting(
                     entry_price,
                     exit_p,
@@ -435,10 +439,13 @@ pub fn run_backtest_range(
             // and short sells hit the bid. The fixed impact is the fallback
             // when historical BBO snapshots are unavailable.
             let fill_p = causal_bbo_fill(&bbo_snapshots, candle.ts, !is_short, execution_open, slip);
-            let fee_rate = if commission > 0.0 { 0.0 } else { tr_data::TAKER_FEE_RATE };
+            let fee_rate = if commission > 0.0 { commission } else { tr_data::TAKER_FEE_RATE };
             let leverage = tr_data::ISOLATED_LEVERAGE as f64;
+            // `commission` is a fee rate per fill. The default zero selects
+            // the configured Bybit taker rate; custom values are rates too,
+            // never absolute cash deductions.
             let unit_cost = fill_p * (1.0 / leverage + fee_rate);
-            let spend = if commission > 0.0 { (cash * allocation - commission).max(0.0) } else { cash * allocation };
+            let spend = cash * allocation;
             // Bybit BTCUSDT perpetual lot size is 0.001 with isolated 11x sizing.
             let qty = if unit_cost > 0.0 {
                 (spend / unit_cost / tr_data::EXECUTION_QTY_STEP).floor() * tr_data::EXECUTION_QTY_STEP
@@ -456,8 +463,7 @@ pub fn run_backtest_range(
                 let effective_params = entry_risk_params(params, &candles[..candle_index], fill_p, None, None);
                 position_params = effective_params.clone();
                 let notional = qty * fill_p;
-                let entry_comm =
-                    if commission > 0.0 { commission } else { tr_data::calculate_bybit_execution_fee(notional, false) };
+                let entry_comm = execution_fee(notional, commission);
                 cash -= notional / leverage + entry_comm;
                 position_qty = qty;
                 initial_qty = qty;
@@ -524,11 +530,7 @@ pub fn run_backtest_range(
     {
         paper_orders.end_of_data(position_qty, last_candle.close, last_candle.ts);
         let exit_p = if is_short { last_candle.close * (1.0 + slip) } else { last_candle.close * (1.0 - slip) };
-        let exit_comm = if commission > 0.0 {
-            exit_p * position_qty * commission
-        } else {
-            tr_data::calculate_bybit_execution_fee(exit_p * position_qty, false)
-        };
+        let exit_comm = execution_fee(exit_p * position_qty, commission);
         let (_gross, costs, _net, released_margin, _) = exit_fill_accounting(
             entry_price,
             exit_p,
@@ -864,11 +866,18 @@ mod tests {
     }
 
     #[test]
+    fn custom_commission_is_a_rate_on_each_fill() {
+        assert_eq!(execution_fee(10_000.0, 0.00055), 5.5);
+        assert_eq!(execution_fee(10_000.0, 0.0), tr_data::calculate_bybit_execution_fee(10_000.0, false));
+    }
+
+    #[test]
     fn bbo_fill_uses_last_snapshot_at_or_before_execution_time() {
         let snapshots = vec![HistoricalBboSnapshot { ts: 100, bid: 99.0, ask: 101.0 }];
         assert_eq!(causal_bbo_fill(&snapshots, 100, true, 110.0, 0.01), 101.0);
         assert_eq!(causal_bbo_fill(&snapshots, 100, false, 110.0, 0.01), 99.0);
         assert_eq!(causal_bbo_fill(&snapshots, 99, true, 110.0, 0.01), 111.1);
+        assert_eq!(causal_bbo_fill(&snapshots, 100 + MAX_HISTORICAL_BBO_AGE_SECONDS + 1, true, 110.0, 0.01), 111.1);
     }
 
     #[test]
