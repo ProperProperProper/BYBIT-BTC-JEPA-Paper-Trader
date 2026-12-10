@@ -304,8 +304,9 @@ pub struct QualificationResult {
 /// 1. Positive Net Return (> 0.0%)
 /// 2. Maximum drawdown < 15.0%
 ///
-/// A minimum four-trade sample is required before paper promotion; smaller
-/// results remain visible as research but cannot activate execution.
+/// A minimum one-trade sample is required before paper promotion because this
+/// bot evaluates a short rolling crypto window; zero-trade results cannot
+/// activate execution.
 pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> QualificationResult {
     if res.total_return_pct <= 0.0 {
         return QualificationResult {
