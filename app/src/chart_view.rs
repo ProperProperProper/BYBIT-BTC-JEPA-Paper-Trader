@@ -1763,9 +1763,6 @@ impl ChartState {
         let mut last_label_x = None;
 
         for (mi, m) in self.strategy_markers.iter().enumerate() {
-            if !self.long_indicators_visible {
-                continue;
-            }
             let idx = self.index_of_ts(m.ts).floor();
             if idx < lo as f64 || idx >= hi as f64 || idx < 0.0 || idx >= len as f64 {
                 continue;
@@ -1797,12 +1794,19 @@ impl ChartState {
             // Entries show price only; exits show realized PnL.  This must use
             // Use the persisted PnL marker rather than inferring trade state
             // from the exchange-side action.
-            let show_label = marker_label_allowed(v.bar_px, x, last_label_x, is_exit);
+            // Backtest trade markers are the audit trail for the winning
+            // result: every entry and exit remains visible, even at dense
+            // zoom levels and when indicator overlays are hidden.
+            let show_label = self.is_backtest_chart || marker_label_allowed(v.bar_px, x, last_label_x, is_exit);
             if show_label {
                 last_label_x = Some(x);
             }
             if show_label && !is_exit {
-                let text_label = format!("LONG ENTRY ${:.2}", m.price);
+                let text_label = format!(
+                    "{} ${:.2}",
+                    if m.label.starts_with("SHORT") { "SHORT ENTRY" } else { "LONG ENTRY" },
+                    m.price
+                );
                 let galley = ui.painter().layout_no_wrap(text_label, mono(10.0), Color32::WHITE);
                 let badge_center = Pos2::new(x, y + full_r + 3.0 + galley.size().y * 0.5);
                 let badge_rect = Rect::from_center_size(badge_center, galley.size() + vec2(8.0, 4.0));
@@ -1811,16 +1815,17 @@ impl ChartState {
             } else if show_label {
                 let pnl = m.pnl_pct.expect("exit markers carry realized PnL");
                 let pnl_col = theme::cyan();
+                let side = if m.label.starts_with("SHORT") { "SHORT" } else { "LONG" };
                 let exit_kind = if m.label.contains("PARTIAL") || m.label.contains("TAKE_PROFIT") {
-                    "LONG TP"
+                    if side == "SHORT" { "SHORT TP" } else { "LONG TP" }
                 } else if m.label.contains("STOP_LOSS") {
-                    "LONG STOP"
+                    if side == "SHORT" { "SHORT STOP" } else { "LONG STOP" }
                 } else if m.label.contains("TRAILING_STOP") {
-                    "LONG TRAIL"
+                    if side == "SHORT" { "SHORT TRAIL" } else { "LONG TRAIL" }
                 } else if m.label.contains("END_OF_DATA") {
-                    "LONG EOD"
+                    if side == "SHORT" { "SHORT EOD" } else { "LONG EOD" }
                 } else {
-                    "LONG EXIT"
+                    if side == "SHORT" { "SHORT EXIT" } else { "LONG EXIT" }
                 };
                 let text_label = format!("{exit_kind} ${:.2} 11x margin {:+.1}%", m.price, pnl);
                 let galley = ui.painter().layout_no_wrap(text_label, mono(10.0), Color32::WHITE);
