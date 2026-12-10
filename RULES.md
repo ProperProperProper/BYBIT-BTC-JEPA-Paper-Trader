@@ -55,9 +55,10 @@
 - The only exit authority is the shared pure `PaperOrderEngine`: STOP_MARKET, TP1 LIMIT, breakeven amend, completed-close trailing amend, cancellation, EOD, and restart reconciliation.
 
 ### 9.2 Paper-Execution Rule
-- Paper is long-only and paper-only. No reversal or opposite-direction path exists.
-- Grid crossings, SMA crossings, pivots, mean reversion, and alternate signal paths cannot create or close a position.
-- **Hard Long-Only Promotion Rule:** Optimize long candidates only and promote only a profitable long result within the drawdown limit. No short candidates, parameters, positions, labels, or reversal paths are part of the product.
+- Paper is paper-only and supports one unified BTCUSDT grid position at a time: Neutral, Long, or Short.
+- The regime classifier selects a mode only on completed candles. It cannot change mode or direction while a position or pending order exists.
+- **Hard Unified Grid Rule:** Neutral mode places passive buy limits below and sell limits above price inside a confirmed range. Long mode may open long and buy dips only in a confirmed higher-high/higher-low regime. Short mode may open short and sell rallies only in a confirmed lower-high/lower-low regime.
+- Raw grid touches cannot bypass the regime, causality, fee, slippage, or one-position gates. SMA crosses, pivots, mean-reversion overrides, and after-the-fact signals cannot create a position or change mode.
 - **Hard Risk Exits:** ATR14 sets a 1.5 ATR stop and first target. A valid position takes one guarded 50% scale-out, then moves the remainder to fee-covered breakeven plus 0.05% and trails from the highest completed 4m close by 1.5 ATR. Invalidation always closes 100%. Profit-lock and dynamic exit-grid rules do not exist.
 
 ## 9.1 Continuous Operation & Adaptive Interval Rule
