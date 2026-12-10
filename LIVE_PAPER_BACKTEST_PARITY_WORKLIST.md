@@ -56,5 +56,10 @@ profitability claim or a live-trading approval.
 ## Safety conclusion
 
 The application is paper-only and the live order adapter remains hard-disabled.
+
+JEPA audit safeguard: its online learner is updated only with completed
+transitions `(previous, current)`; it receives no next-candle target at signal
+time. Promotion also requires at least 20 completed trades, so positive
+low-sample replays remain research-only.
 Backtest results are research evidence until the ledger/restart/data-integrity
 checks above are complete. No result is a live-trading authorization.
