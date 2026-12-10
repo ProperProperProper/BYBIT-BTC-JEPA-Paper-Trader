@@ -85,7 +85,12 @@ EOF
   fi
   research_report="$(cat "$RESEARCH_DIR/jepa-research.md" 2>/dev/null || true)"
   audit_report="$(cat "$RESEARCH_DIR/jepa-audit.md" 2>/dev/null || true)"
-  prompt="$prompt\n\nIndependent JEPA research report:\n$research_report\n\nIndependent parity audit:\n$audit_report"
+  if [[ -x "$ROOT/scripts/nvidia_jepa_observer.sh" ]]; then
+    printf '%s\n\nJEPA proposal:\n%s\n\nAudit:\n%s' "$evidence" "$research_report" "$audit_report" \
+      | "$ROOT/scripts/nvidia_jepa_observer.sh" > "$RESEARCH_DIR/nvidia-jepa-observer.md" 2> "$RESEARCH_DIR/nvidia-jepa-error.log" || true
+  fi
+  nvidia_report="$(cat "$RESEARCH_DIR/nvidia-jepa-observer.md" 2>/dev/null || true)"
+  prompt="$prompt\n\nIndependent JEPA research report:\n$research_report\n\nIndependent parity audit:\n$audit_report\n\nOptional NVIDIA second opinion (non-authoritative):\n$nvidia_report"
 
   if [[ -n "$MODEL" ]]; then
     codex -C "$ROOT" -m "$MODEL" -c model_reasoning_effort=low -s danger-full-access --dangerously-bypass-approvals-and-sandbox \
@@ -101,7 +106,7 @@ EOF
   git diff --check
   git push origin "$(git branch --show-current)"
   pkill -f '/Applications/Bybit BTC Unified Grid Trader.app/Contents/MacOS/bybit-btc-trader' || true
-  ditto 'target/release/Bybit BTC Unified Grid Trader.app' '/Applications/Bybit BTC Unified Grid Trader.app'
+  ditto 'target/release/Bybit BTC JEPA Paper Trader.app' '/Applications/Bybit BTC JEPA Paper Trader.app'
   "$ROOT/scripts/launch_app_background.sh"
   git status --short
 done
