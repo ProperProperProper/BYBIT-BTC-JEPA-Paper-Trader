@@ -1123,6 +1123,7 @@ impl PaperTradingBot {
         // one interval, replayed as one account. Never retain a standalone
         // directional winner for paper execution.
         let mut best_pair: Option<(StrategyParams, StrategyParams, usize, BacktestResult)> = None;
+        let mut best_observed: Option<(StrategyParams, StrategyParams, usize, BacktestResult)> = None;
 
         let count = candidate_count.clamp(16, 200_000);
         crate::optimizer::reset_optimizer_progress(count);
@@ -1306,6 +1307,21 @@ impl PaperTradingBot {
                 if !fold_results.is_empty() {
                     let stitched = stitch_walk_forward_results(symbol, iv, &latest_fold_params, capital, &fold_results);
                     let _ = crate::storage::save_interval_evidence(&self.config_root, symbol, &stitched);
+                    let observed_long = long_fold_results
+                        .last()
+                        .map(|result| result.params.clone())
+                        .unwrap_or_else(|| self.active_params.clone());
+                    let observed_short =
+                        short_fold_results.last().map(|result| result.params.clone()).unwrap_or_else(|| {
+                            StrategyParams { direction: crate::model::TradeDirection::Short, ..observed_long.clone() }
+                        });
+                    if best_observed.as_ref().is_none_or(|(_, _, _, current)| {
+                        stitched.total_return_pct > current.total_return_pct
+                            || (stitched.total_return_pct == current.total_return_pct
+                                && stitched.total_trades > current.total_trades)
+                    }) {
+                        best_observed = Some((observed_long, observed_short, iv, stitched.clone()));
+                    }
                     if stitched.total_trades > 0
                         && (best_pair.is_none()
                             || stitched.total_return_pct > best_result.total_return_pct
@@ -1422,6 +1438,17 @@ impl PaperTradingBot {
                     best_result = long_result.clone();
                     best_pair = Some((long_params, short_params, best_interval, long_result));
                 }
+            }
+        }
+
+        // Preserve a completed no-trade replay for audit/charting. The
+        // positive-return promotion gate below still prevents activation.
+        if best_pair.is_none() {
+            if let Some(observed) = best_observed {
+                best_result = observed.3.clone();
+                best_params = observed.0.clone();
+                best_interval = observed.2;
+                best_pair = Some(observed);
             }
         }
 
@@ -1908,7 +1935,12 @@ impl PaperTradingBot {
                     best_by_sym.insert(norm_sym, (params, res.clone()));
                     results.push(res);
                 }
-                Ok(_) => {}
+                Ok((_params, res)) => {
+                    // Keep zero-trade cycles visible in the audit/chart data;
+                    // this does not change promotion or paper activation.
+                    let _ = crate::storage::save_backtest_stats(&self.config_root, sym, &res);
+                    results.push(res);
+                }
                 Err(error) => {
                     self.backtest_cycle_status = format!("Pending: {error}");
                     bail!("BTCUSDT research cycle pending: {error}");

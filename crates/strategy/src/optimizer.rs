@@ -9,7 +9,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tr_core::{Bar, Timeframe};
 
 fn candidate_index(attempt: u64, salt: u64, span: usize) -> usize {
-    ((attempt.wrapping_mul(1_000_003).wrapping_add(salt * 97)) % span as u64) as usize
+    if span == 0 {
+        return 0;
+    }
+    // Mix the attempt and dimension independently. The previous affine modulo
+    // sequence made adjacent candidates highly correlated across dimensions,
+    // so a large nominal budget did not explore the space effectively.
+    let mut z = attempt.wrapping_add(0x9e37_79b9_7f4a_7c15u64.wrapping_mul(salt.wrapping_add(1)));
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11ebu64);
+    z = z ^ (z >> 31);
+    (z % span as u64) as usize
 }
 
 fn candidate_pct(attempt: u64, salt: u64, min: f64, max: f64) -> f64 {
@@ -651,6 +661,17 @@ mod tests {
         let informed = generate_technical_informed_candidates(2_000, &base, None, &[]);
         let informed_keys: HashSet<String> = informed.iter().map(|p| serde_json::to_string(p).unwrap()).collect();
         assert_eq!(informed.len(), informed_keys.len());
+    }
+
+    #[test]
+    fn randomized_candidates_vary_across_search_dimensions() {
+        let base = StrategyParams::default();
+        let candidates = generate_technical_informed_candidates(512, &base, None, &[]);
+        let distinct = |values: Vec<String>| values.into_iter().collect::<HashSet<_>>().len();
+        assert!(distinct(candidates.iter().map(|p| p.stop_loss_pct.to_bits().to_string()).collect()) > 1);
+        assert!(distinct(candidates.iter().map(|p| p.donchian_lookback.to_string()).collect()) > 1);
+        assert!(distinct(candidates.iter().map(|p| p.atr_period.to_string()).collect()) > 1);
+        assert!(distinct(candidates.iter().map(|p| p.volume_multiplier.to_bits().to_string()).collect()) > 1);
     }
 
     #[test]
