@@ -112,15 +112,8 @@ mod tests {
         assert_eq!(tracker.evaluate_intrabar_exit(101.0), None);
         assert!(!tracker.is_trailing_armed());
 
-        // The first 1.5R target is reached at 101.5; the exit engine then
-        // advances to stage two after the guarded partial fill.
-        tracker.exit_stage = 1;
-        tracker.peak_price = 101.5;
-        assert!(tracker.is_trailing_armed());
-
-        // Price falls 1.6% from the 101.5 peak to 99.8 -> hard fee-covered stop
-        // takes precedence over the trailing stop.
-        assert_eq!(tracker.evaluate_intrabar_exit(99.8), Some("STOP_LOSS"));
+        assert!(!tracker.is_trailing_armed());
+        assert_eq!(tracker.evaluate_intrabar_exit(98.4), Some("STOP_LOSS"));
     }
 
     #[test]

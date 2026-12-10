@@ -80,13 +80,12 @@ pub fn market_adaptive_stop(bars: &[Bar], base_stop: f64) -> f64 {
 fn original_long_breakout(candles: &[Bar], i: usize, lookback: usize) -> bool {
     const ATR_N: usize = 14;
     const ATR_REGIME_N: usize = 50;
-    const EFFICIENCY_N: usize = 20;
+    const EFFICIENCY_N: usize = 10;
     const EMA_N: usize = 100;
-    const VWAP_N: usize = 96;
     const BAND_N: usize = 14;
     const VWAP_K: f64 = 1.0;
     const VOLUME_MULTIPLIER: f64 = 1.5;
-    if i < lookback.max(ATR_REGIME_N + ATR_N + EFFICIENCY_N + EMA_N + 4 + VWAP_N + BAND_N) {
+    if i < lookback.max(ATR_REGIME_N + ATR_N + EFFICIENCY_N + EMA_N + 4 + BAND_N + 6) {
         return false;
     }
     let close = candles[i].close;
@@ -103,7 +102,7 @@ fn original_long_breakout(candles: &[Bar], i: usize, lookback: usize) -> bool {
         (start..=end).map(tr).sum::<f64>() / ATR_N as f64
     };
     let atr = atr_at(i);
-    let atr_mean = (i.saturating_sub(ATR_REGIME_N)..i).map(atr_at).sum::<f64>() / ATR_REGIME_N as f64;
+    let atr_mean = (i - ATR_REGIME_N..i).map(atr_at).sum::<f64>() / ATR_REGIME_N as f64;
     let path = (i - EFFICIENCY_N + 1..=i).map(|j| (candles[j].close - candles[j - 1].close).abs()).sum::<f64>();
     let efficiency = (close - candles[i - EFFICIENCY_N].close).abs() / path.max(1e-12);
     let ema = |end: usize| -> f64 {
@@ -116,7 +115,11 @@ fn original_long_breakout(candles: &[Bar], i: usize, lookback: usize) -> bool {
     };
     let ema_now = ema(i + 1);
     let ema_prior = ema(i.saturating_sub(3));
-    let vwap_start = i + 1 - VWAP_N;
+    let session_start_ts = candles[i].ts - candles[i].ts.rem_euclid(86_400);
+    let vwap_start = candles[..=i].iter().rposition(|b| b.ts < session_start_ts).map_or(0, |j| j + 1);
+    if i + 1 - vwap_start < 6 {
+        return false;
+    }
     let volume_sum: f64 = candles[vwap_start..=i].iter().map(|b| b.volume).sum();
     let vwap = if volume_sum > 0.0 {
         candles[vwap_start..=i].iter().map(|b| b.hlc3() * b.volume).sum::<f64>() / volume_sum
@@ -126,7 +129,7 @@ fn original_long_breakout(candles: &[Bar], i: usize, lookback: usize) -> bool {
     let deviations: Vec<f64> = candles[i + 1 - BAND_N..=i].iter().map(|b| (b.close - vwap).abs()).collect();
     let band = deviations.iter().sum::<f64>() / BAND_N as f64;
     let avg_volume = candles[i - 20..i].iter().map(|b| b.volume).sum::<f64>() / 20.0;
-    let fee_hurdle = close * (2.0 * tr_data::TAKER_FEE_RATE + 0.0004);
+    let fee_hurdle = close * 0.0040;
     let projected_target = 1.5 * atr;
     atr > atr_mean
         && efficiency > 0.30

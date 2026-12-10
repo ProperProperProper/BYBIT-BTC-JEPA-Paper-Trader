@@ -242,7 +242,7 @@ pub fn exit_fill_accounting(
     (gross, costs, net, released_margin, entry_fee)
 }
 
-/// Evaluates intrabar ATR14 hard-stop, target, and trailing exits.
+/// Evaluates the fixed all-in/all-out ATR14 bracket.
 #[derive(Debug, Clone)]
 pub struct RiskTracker {
     pub symbol: String,
@@ -270,26 +270,13 @@ impl RiskTracker {
         }
 
         // The hard stop always remains active.
-        let stop = if self.exit_stage >= 1 {
-            round_tick(self.entry_price * (1.0 + 2.0 * tr_data::TAKER_FEE_RATE + 0.0005))
-        } else {
-            round_tick(self.entry_price - 1.5 * self.entry_atr)
-        };
+        let stop = round_tick(self.entry_price - 1.5 * self.entry_atr);
         if current_price <= stop {
             return Some("STOP_LOSS");
         }
 
-        // The first ATR target is the only fixed target. After its partial
-        // fill, the runner is managed by the fee-covered floor and trail.
-        if self.exit_stage == 0
-            && self.params.take_profit_pct > 0.0
-            && current_price >= round_tick(self.entry_price + 1.5 * self.entry_atr)
-        {
+        if self.params.take_profit_pct > 0.0 && current_price >= round_tick(self.entry_price + 1.5 * self.entry_atr) {
             return Some("TAKE_PROFIT");
-        }
-
-        if self.exit_stage >= 1 && current_price <= round_tick(self.peak_price - 1.5 * self.entry_atr) {
-            return Some("TRAILING_STOP");
         }
 
         None
@@ -297,18 +284,12 @@ impl RiskTracker {
 
     /// Returns whether the trailing stop is currently armed.
     pub fn is_trailing_armed(&self) -> bool {
-        self.exit_stage >= 1 && self.params.trailing_stop_pct > 0.0
+        false
     }
 
     /// Returns the current stop level if trailing is armed.
     pub fn trailing_stop_price(&self) -> Option<f64> {
-        if self.is_trailing_armed() {
-            Some(round_tick(self.peak_price - 1.5 * self.entry_atr))
-        } else if self.exit_stage >= 1 {
-            Some(round_tick(self.entry_price * (1.0 + 2.0 * tr_data::TAKER_FEE_RATE + 0.0005)))
-        } else {
-            None
-        }
+        None
     }
 
     /// Returns the executable underlying price for an intrabar risk trigger.
@@ -319,7 +300,7 @@ impl RiskTracker {
         match reason {
             "STOP_LOSS" => round_tick(self.entry_price - 1.5 * self.entry_atr),
             "TAKE_PROFIT" => round_tick(self.entry_price + 1.5 * self.entry_atr),
-            "TRAILING_STOP" => self.trailing_stop_price().unwrap_or(trigger_price),
+            "TRAILING_STOP" => trigger_price,
             _ => trigger_price,
         }
     }
@@ -401,12 +382,12 @@ mod tests {
     }
 
     #[test]
-    fn second_stage_uses_fee_covered_stop_and_trailing_only() {
+    fn bracket_remains_fixed_after_target_state() {
         let params = StrategyParams::default();
         let mut tracker = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, params);
-        tracker.exit_stage = 1;
         assert_eq!(tracker.evaluate_intrabar_exit(100.5), None);
-        assert_eq!(tracker.evaluate_intrabar_exit(100.0), Some("STOP_LOSS"));
+        assert_eq!(tracker.evaluate_intrabar_exit(97.9), Some("STOP_LOSS"));
+        assert!(!tracker.is_trailing_armed());
     }
 
     #[test]
