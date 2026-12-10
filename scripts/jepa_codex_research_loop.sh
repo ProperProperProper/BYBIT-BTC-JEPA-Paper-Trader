@@ -46,7 +46,7 @@ future live execution must share the same causal state machine and cost model.
 
 Required for every hypothesis:
 - no lookahead; signal only on completed candles, fill next candle;
-- full continuous five-day replay with warmup, fees and slippage;
+- full continuous trailing-12-hour replay with real warmup, fees and slippage;
 - compare in-sample, validation, and untouched final results;
 - reject weak/unstable candidates (fewer than 20 trades is weak evidence);
 - run nearby-parameter and cost-sensitivity checks;
@@ -67,7 +67,7 @@ $evidence
 EOF
 )
 
-  researcher_prompt="Act as a JEPA observer only. Inspect the completed five-day replay and crates/strategy/src/jepa.rs. Return a concise, evidence-based report containing the current bounded proposal, parameters, timestamps, data range, trade count, PnL, drawdown, and why it should or should not be researched further. Do not invent a new strategy and do not edit files; your response is captured by the worker."
+  researcher_prompt="Act as a JEPA observer only. Inspect the completed trailing-12-hour replay and crates/strategy/src/jepa.rs. Return a concise, evidence-based report containing the current bounded proposal, parameters, timestamps, data range, trade count, PnL, drawdown, and why it should or should not be researched further. Do not invent a new strategy and do not edit files; your response is captured by the worker."
   auditor_prompt="Act as an independent MCP/agent auditor only. Review the JEPA proposal report supplied in the prompt and audit causality, backtest/paper parity, fees, slippage, and implementation risk. Return concrete findings and required checks in your response. Do not invent or select a strategy and do not edit files; your response is captured by the worker."
   if [[ -n "$MODEL" ]]; then
     if ! codex -C "$ROOT" -m "$MODEL" -c model_reasoning_effort=low -s read-only exec --skip-git-repo-check "$researcher_prompt" > "$RESEARCH_DIR/jepa-research.md"; then
@@ -110,9 +110,10 @@ EOF
   cargo fmt --all
   cargo test --workspace
   cargo build --release --bin bybit-btc-trader
+  cargo run -p xtask -- bundle-macos --bin target/release/bybit-btc-trader
   git diff --check
   git push origin "$(git branch --show-current)"
-  pkill -f '/Applications/Bybit BTC Unified Grid Trader.app/Contents/MacOS/bybit-btc-trader' || true
+  pkill -f '/Applications/Bybit BTC JEPA Paper Trader.app/Contents/MacOS/bybit-btc-trader' || true
   ditto 'target/release/Bybit BTC JEPA Paper Trader.app' '/Applications/Bybit BTC JEPA Paper Trader.app'
   "$ROOT/scripts/launch_app_background.sh"
   git status --short
