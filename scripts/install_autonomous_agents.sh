@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+AGENTS="$HOME/Library/LaunchAgents"
+mkdir -p "$AGENTS"
+UID_NOW="$(id -u)"
+
+cat > "$AGENTS/com.properproper.bybit-btc-app.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.properproper.bybit-btc-app</string>
+<key>ProgramArguments</key><array><string>/usr/bin/open</string><string>-a</string><string>/Applications/Bybit BTC Unified Grid Trader.app</string></array>
+<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ProcessType</key><string>Interactive</string>
+</dict></plist>
+EOF
+
+cat > "$AGENTS/com.properproper.bybit-jepa-worker.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.properproper.bybit-jepa-worker</string>
+<key>ProgramArguments</key><array><string>/bin/zsh</string><string>-lc</string><string>cd '$ROOT' &amp;&amp; JEPA_CODEX_ROUNDS=999999 ./scripts/jepa_codex_research_loop.sh</string></array>
+<key>WorkingDirectory</key><string>$ROOT</string>
+<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ProcessType</key><string>Background</string>
+<key>StandardOutPath</key><string>$HOME/Library/Application Support/Bybit BTC Unified Grid Trader/jepa-research/launchd.out.log</string>
+<key>StandardErrorPath</key><string>$HOME/Library/Application Support/Bybit BTC Unified Grid Trader/jepa-research/launchd.err.log</string>
+</dict></plist>
+EOF
+
+launchctl bootout "gui/$UID_NOW/com.properproper.bybit-jepa-worker" 2>/dev/null || true
+launchctl bootout "gui/$UID_NOW/com.properproper.bybit-btc-app" 2>/dev/null || true
+launchctl bootstrap "gui/$UID_NOW" "$AGENTS/com.properproper.bybit-jepa-worker.plist"
+launchctl bootstrap "gui/$UID_NOW" "$AGENTS/com.properproper.bybit-btc-app.plist"
+launchctl kickstart -k "gui/$UID_NOW/com.properproper.bybit-jepa-worker"
+launchctl kickstart -k "gui/$UID_NOW/com.properproper.bybit-btc-app"
+echo "Autonomous app and JEPA/Codex agents installed and started."

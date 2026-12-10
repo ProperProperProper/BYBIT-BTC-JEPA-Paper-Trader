@@ -10,6 +10,12 @@ ROUNDS="${JEPA_CODEX_ROUNDS:-1}"
 
 cd "$ROOT"
 mkdir -p "$RESEARCH_DIR"
+LOCK_DIR="$RESEARCH_DIR/worker.lock"
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+  echo "JEPA/Codex worker already running: $LOCK_DIR" >&2
+  exit 0
+fi
+trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM
 
 for ((round=1; round<=ROUNDS; round++)); do
   evidence="$(git log -8 --oneline; git status --short; cat "$HOME/Library/Application Support/Bybit BTC Unified Grid Trader/jepa_change_request.json" 2>/dev/null || true)"
