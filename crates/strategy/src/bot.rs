@@ -1558,6 +1558,56 @@ impl PaperTradingBot {
             }
         }
 
+        // JEPA research loop: observe the completed replay, propose bounded
+        // parameter changes, and immediately run another full five-day causal
+        // pass. This loop is independent of paper fills. Only a replay that
+        // improves the current result is retained; promotion still uses the
+        // normal safety checks below.
+        if !baseline_eval_bars.is_empty() {
+            let refinement_rounds = 3usize;
+            let refinement_count = count.min(20_000).max(16);
+            for round in 0..refinement_rounds {
+                let seed = crate::jepa::refine_from_backtest(&jepa_state, &best_result, &best_params);
+                tracing::info!(target: "tr_strategy::jepa", round = round + 1, rounds = refinement_rounds,
+                    pnl_pct = best_result.total_return_pct, trades = best_result.total_trades,
+                    "JEPA proposed parameter refinement; replaying full testing window");
+                let candidates = generate_technical_informed_candidates(refinement_count, &seed, None, &[]);
+                // Keep warmup bars available for indicators, but prohibit any
+                // trade before the five-day scoring boundary.
+                let mask: Vec<bool> = baseline_eval_bars.iter().map(|bar| bar.ts >= score_start_ts).collect();
+                if let Some((params, _, _, replay)) = best_in_sample_candidate(
+                    symbol,
+                    best_interval,
+                    baseline_eval_bars,
+                    Some(bars),
+                    &mask,
+                    &mask,
+                    capital,
+                    candidates,
+                    crate::governor::preferred_research_workers(),
+                ) {
+                    let improves = replay.total_return_pct > best_result.total_return_pct
+                        || (replay.total_return_pct == best_result.total_return_pct
+                            && replay.max_drawdown < best_result.max_drawdown);
+                    if improves || best_result.total_trades == 0 {
+                        best_params = params.clone();
+                        best_result = replay.clone();
+                        if let Some((long, short, interval, _)) = best_pair.as_mut() {
+                            *long = params;
+                            *interval = best_interval;
+                            *short = StrategyParams { direction: crate::model::TradeDirection::Short, ..long.clone() };
+                        }
+                        if let Some((_, _, _, combined)) = best_pair.as_mut() {
+                            *combined = replay.clone();
+                        }
+                        tracing::info!(target: "tr_strategy::jepa", round = round + 1,
+                            pnl_pct = best_result.total_return_pct, trades = best_result.total_trades,
+                            "JEPA refinement improved replay; applying as next research baseline");
+                    }
+                }
+            }
+        }
+
         if let Some((long_params, short_params, pair_interval, combined)) = best_pair {
             // The combined replay selects the pair, but it is not a directional
             // result. Re-run each selected side independently before persisting
