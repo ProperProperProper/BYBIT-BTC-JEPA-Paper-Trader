@@ -39,7 +39,7 @@ pub mod rt;
 /// compile-time source checkout path.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn runtime_dir() -> std::path::PathBuf {
-    if let Some(path) = std::env::var_os("BYBIT_BTC_LONG_DATA_DIR") {
+    if let Some(path) = std::env::var_os("BYBIT_BTC_GRID_DATA_DIR") {
         return std::path::PathBuf::from(path);
     }
     #[cfg(target_os = "macos")]

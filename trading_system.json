@@ -5,7 +5,7 @@
   ],
   "market": "BYBIT_LINEAR",
   "minute_intervals": [
-    4
+    7
   ],
   "mode": "PAPER",
   "portfolio_allocation": 0.95,

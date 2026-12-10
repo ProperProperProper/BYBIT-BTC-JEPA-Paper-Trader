@@ -38,7 +38,7 @@
 
 ### 6.2 Persistent-Data Hard Rule
 - **Database Is Authoritative:** All market data and trading state must be persistently stored in SQLite databases under the resolved portable runtime directory.
-- **No Memory-Only State:** In-memory values may be used only as short-lived processing buffers or caches. Candles, quotes/BBO, order books, trades, funding, paper orders, fills, positions, balances, strategy state, and logs must survive process restart through database persistence. Runtime state uses `BYBIT_BTC_LONG_DATA_DIR` when set, otherwise the long-only platform application-data directory; no shared or short-project runtime path is used.
+- **No Memory-Only State:** In-memory values may be used only as short-lived processing buffers or caches. Candles, quotes/BBO, order books, trades, funding, paper orders, fills, positions, balances, strategy state, and logs must survive process restart through database persistence. Runtime state uses `BYBIT_BTC_GRID_DATA_DIR` when set, otherwise the long-only platform application-data directory; no shared or short-project runtime path is used.
 - **Write Before Decision:** WebSocket events must be persisted before they are eligible to drive strategy decisions or paper fills. On restart, state must be restored from SQLite; missing or corrupt state must fail closed.
 
 ## 7. Backtest & Optimization Window Hard Rule (Past 12 Hours Only)
@@ -86,7 +86,7 @@
 ## 14. Workspace Isolation
 - All development, builds, tests, and config changes for this bot live strictly inside `BYBIT-BTC-Long-Alpha-Momentum-Trader`.
 - Never modify another project or application bundle from this project.
-- Runtime state, SQLite bar cache, and logs must use `BYBIT_BTC_LONG_DATA_DIR` when set, otherwise `~/Library/Application Support/Bybit BTC Long Alpha Momentum Trader` on macOS, so they never collide with the short project.
+- Runtime state, SQLite bar cache, and logs must use `BYBIT_BTC_GRID_DATA_DIR` when set, otherwise `~/Library/Application Support/Bybit BTC Long Alpha Momentum Trader` on macOS, so they never collide with the short project.
 
 ## 15. Exchange, Market & Fees
 - **Exchange:** Bybit v5 Unified Trading Account (`api.bybit.com` / `stream.bybit.com`).

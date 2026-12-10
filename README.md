@@ -1,4 +1,4 @@
-# Bybit BTC Long Alpha Momentum Trader
+# Bybit BTC Unified Grid Trader
 
 Rust/macOS desktop terminal and research engine for BTCUSDT USDT-margined linear perpetuals on Bybit.
 
@@ -39,7 +39,7 @@ The canonical market series is persisted Bybit 1m BTCUSDT data. Bybit-native fee
 
 Live WebSocket events are persisted before they can drive decisions. REST is used for initial history, reconnect recovery, and read-only account snapshots. Sample and synthetic providers remain available only for generic UI/unit-test/demo paths; they are forbidden in the BTCUSDT production paper, backtest, and optimization paths. Production BTC execution fails closed when real Bybit data is unavailable.
 
-Runtime data is stored under `BYBIT_BTC_LONG_DATA_DIR` when set. On macOS the
+Runtime data is stored under `BYBIT_BTC_GRID_DATA_DIR` when set. On macOS the
 default is:
 
     ~/Library/Application Support/Bybit BTC Long Alpha Momentum Trader/
@@ -116,7 +116,7 @@ signature. A bundle must not be deployed if this verification fails.
 
 ## Diagnostics
 
-    DATA="${BYBIT_BTC_LONG_DATA_DIR:-$HOME/Library/Application Support/Bybit BTC Long Alpha Momentum Trader}"
+    DATA="${BYBIT_BTC_GRID_DATA_DIR:-$HOME/Library/Application Support/Bybit BTC Long Alpha Momentum Trader}"
     ps -axo pid,command | rg 'bybit-btc-trader' | rg -v rg
 
     sqlite3 "$DATA/state.sqlite3" "select json_extract(payload,'$.paper_balance'), json_array_length(json_extract(payload,'$.positions')), json_array_length(json_extract(payload,'$.trade_history')) from paper_state where id=1;"
@@ -127,4 +127,4 @@ Reset the local paper account using Settings, Trading, Reset Bybit BTCUSDT Paper
 
 ## Safety
 
-Backtests and paper results are research outputs, not financial advice or a performance guarantee. Live mirroring is hard-disabled (`PAPER_ONLY = true`, `LIVE_MIRROR_ENABLED = false`); the current application places paper orders only. Runtime state, bars, learning data, strategies, and logs use `BYBIT_BTC_LONG_DATA_DIR` when set, otherwise macOS Application Support (`~/Library/Application Support/Bybit BTC Long Alpha Momentum Trader`). The desktop production provider fails closed on Bybit outages and does not substitute synthetic BTC data.
+Backtests and paper results are research outputs, not financial advice or a performance guarantee. Live mirroring is hard-disabled (`PAPER_ONLY = true`, `LIVE_MIRROR_ENABLED = false`); the current application places paper orders only. Runtime state, bars, learning data, strategies, and logs use `BYBIT_BTC_GRID_DATA_DIR` when set, otherwise macOS Application Support (`~/Library/Application Support/Bybit BTC Long Alpha Momentum Trader`). The desktop production provider fails closed on Bybit outages and does not substitute synthetic BTC data.
