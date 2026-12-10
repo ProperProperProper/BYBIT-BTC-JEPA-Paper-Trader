@@ -75,6 +75,6 @@ EOF
   git push origin "$(git branch --show-current)"
   pkill -f '/Applications/Bybit BTC Unified Grid Trader.app/Contents/MacOS/bybit-btc-trader' || true
   ditto 'target/release/Bybit BTC Unified Grid Trader.app' '/Applications/Bybit BTC Unified Grid Trader.app'
-  open '/Applications/Bybit BTC Unified Grid Trader.app'
+  "$ROOT/scripts/launch_app_background.sh"
   git status --short
 done
