@@ -10,6 +10,7 @@ if [[ -n "${BYBIT_BTC_GRID_DATA_DIR:-}" && "${BYBIT_BTC_GRID_DATA_DIR}" != "$DAT
   exit 1
 fi
 RESEARCH_DIR="$DATA_ROOT/jepa-research"
+REPORT_ARCHIVE_DIR="$RESEARCH_DIR/archive"
 MODEL="${CODEX_MODEL:-}"
 ROUNDS="${JEPA_CODEX_ROUNDS:-1}"
 PAUSE_SECONDS="${JEPA_CODEX_PAUSE_SECONDS:-900}"
@@ -31,7 +32,34 @@ fi
 printf '%s\n' "$$" > "$LOCK_DIR/pid"
 trap 'rm -rf "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM
 
+archive_previous_reports() {
+  local stamp archive_dir
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  archive_dir="$REPORT_ARCHIVE_DIR/$stamp"
+  mkdir -p "$REPORT_ARCHIVE_DIR"
+  local moved=0
+  for report in jepa-research.md jepa-audit.md nvidia-jepa-observer.md nvidia-jepa-error.log; do
+    if [[ -f "$RESEARCH_DIR/$report" ]]; then
+      mkdir -p "$archive_dir"
+      mv "$RESEARCH_DIR/$report" "$archive_dir/$report"
+      moved=1
+    fi
+  done
+  if [[ "$moved" -eq 0 ]]; then
+    rmdir "$archive_dir" 2>/dev/null || true
+  fi
+  # Keep bounded audit history; the live report slots are always current-cycle only.
+  local archives
+  archives=$(find "$REPORT_ARCHIVE_DIR" -mindepth 1 -maxdepth 1 -type d -print | sort -r | tail -n +51)
+  if [[ -n "$archives" ]]; then
+    while IFS= read -r old_archive; do
+      [[ -n "$old_archive" ]] && rm -rf "$old_archive"
+    done <<< "$archives"
+  fi
+}
+
 for ((round=1; round<=ROUNDS; round++)); do
+  archive_previous_reports
   change_request="$(cat "$HOME/Library/Application Support/Bybit BTC Unified Grid Trader/jepa_change_request.json" 2>/dev/null || true)"
   evidence="$(git log -8 --oneline; git status --short; printf '%s' "$change_request"; printf '\n--- JEPA report ---\n'; cat "$RESEARCH_DIR/jepa-research.md" 2>/dev/null || true; printf '\n--- audit report ---\n'; cat "$RESEARCH_DIR/jepa-audit.md" 2>/dev/null || true; printf '\n--- worker errors ---\n'; tail -80 "$RESEARCH_DIR/launchd.err.log" 2>/dev/null || true)"
   prompt=$(cat <<EOF
