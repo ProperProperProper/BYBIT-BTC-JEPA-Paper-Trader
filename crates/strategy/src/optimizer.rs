@@ -326,7 +326,9 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
 
 /// Shared winner gate used by optimization, promotion, ranking, and storage.
 pub fn is_promotion_eligible(res: &BacktestResult) -> bool {
-    res.total_return_pct > 0.0 && res.total_trades >= crate::model::MIN_BACKTEST_TRADES
+    res.total_return_pct > 0.0
+        && res.total_trades >= crate::model::MIN_BACKTEST_TRADES
+        && res.max_drawdown <= 15.0
 }
 
 /// Selects the long-only result that is allowed to qualify active promotion.
@@ -351,15 +353,20 @@ pub struct QualificationResult {
     pub max_drawdown_pct: f64,
 }
 
-/// Evaluates whether a backtest result satisfies the strict Alpha Strategy qualification requirements:
-/// 1. Positive Net Return (> 0.0%)
-/// Drawdown, trade count, and win rate are informational only.
+/// Evaluates whether a backtest result satisfies the shared promotion gates.
 pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> QualificationResult {
-    if res.total_return_pct <= 0.0 {
+    if !is_promotion_eligible(res) {
+        let reason = if res.total_return_pct <= 0.0 {
+            format!("Culled: Net return {:+.2}% <= 0.0%", res.total_return_pct)
+        } else if res.total_trades < crate::model::MIN_BACKTEST_TRADES {
+            format!("Culled: only {} trades; {} required", res.total_trades, crate::model::MIN_BACKTEST_TRADES)
+        } else {
+            format!("Culled: Max DD {:.2}% > 15.0%", res.max_drawdown)
+        };
         return QualificationResult {
             symbol: res.symbol.clone(),
             qualified: false,
-            reason: format!("Culled: Net return {:+.2}% <= 0.0%", res.total_return_pct),
+            reason,
             win_rate: res.win_rate,
             total_trades: res.total_trades,
             total_return_pct: res.total_return_pct,
@@ -372,7 +379,7 @@ pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> Qualification
         symbol: res.symbol.clone(),
         qualified: true,
         reason: format!(
-            "Qualified: Return {:+.2}%, Max DD {:.2}% (informational), Trades: {}, Win Rate {:.1}%, PF: {:.2}",
+            "Qualified: Return {:+.2}%, Max DD {:.2}%, Trades: {}, Win Rate {:.1}%, PF: {:.2}",
             res.total_return_pct, res.max_drawdown, res.total_trades, res.win_rate, res.profit_factor
         ),
         win_rate: res.win_rate,
@@ -389,10 +396,17 @@ pub fn evaluate_promotion_gate(
     baseline: &BacktestResult,
     completed_sessions: usize,
 ) -> PromotionGate {
-    if candidate.total_return_pct <= 0.0 {
+    if !is_promotion_eligible(candidate) {
+        let reason = if candidate.total_return_pct <= 0.0 {
+            format!("net return is non-positive ({:.2}%)", candidate.total_return_pct)
+        } else if candidate.total_trades < crate::model::MIN_BACKTEST_TRADES {
+            format!("insufficient trades ({}; {} required)", candidate.total_trades, crate::model::MIN_BACKTEST_TRADES)
+        } else {
+            format!("drawdown exceeds 15.0% ({:.2}%)", candidate.max_drawdown)
+        };
         return PromotionGate {
             allowed: false,
-            reason: format!("net return is non-positive ({:.2}%)", candidate.total_return_pct),
+            reason,
             beats_baseline: false,
         };
     }
