@@ -1,8 +1,9 @@
 use crate::backtest::{run_backtest_range, stitch_walk_forward_results};
 use crate::model::{
-    ATR_PERIOD_BOUNDS, ATR_REGIME_PERIOD_BOUNDS, BacktestResult, DEFAULT_TESTING_BALANCE, DONCHIAN_LOOKBACK_BOUNDS,
-    EFFICIENCY_PERIOD_BOUNDS, EMA_PERIOD_BOUNDS, MIN_REL_VOLUME_BOUNDS, PromotionGate, StrategyParams, TradeDirection,
-    VOLATILITY_BAND_PERIOD_BOUNDS, VOLUME_MULTIPLIER_BOUNDS, VWAP_WINDOW_BOUNDS,
+    ATR_PERIOD_BOUNDS, ATR_REGIME_PERIOD_BOUNDS, BacktestResult, DEFAULT_TESTING_BALANCE, EFFICIENCY_PERIOD_BOUNDS,
+    EMA_PERIOD_BOUNDS, ENTRY_DONCHIAN_LOOKBACK_BOUNDS, ENTRY_EMA_FAST_BOUNDS, ENTRY_EMA_SLOW_BOUNDS,
+    MIN_REL_VOLUME_BOUNDS, PromotionGate, StrategyParams, TradeDirection, VOLATILITY_BAND_PERIOD_BOUNDS,
+    VOLUME_MULTIPLIER_BOUNDS, VWAP_WINDOW_BOUNDS,
 };
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -280,8 +281,12 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
             trailing_activation_pct: trailing_act,
             trailing_stop_pct: trailing_stop,
             min_rel_volume,
-            donchian_lookback: DONCHIAN_LOOKBACK_BOUNDS.0
-                + candidate_index(attempt, 6, DONCHIAN_LOOKBACK_BOUNDS.1 - DONCHIAN_LOOKBACK_BOUNDS.0 + 1),
+            donchian_lookback: ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0
+                + candidate_index(attempt, 6, ENTRY_DONCHIAN_LOOKBACK_BOUNDS.1 - ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0 + 1),
+            entry_ema_fast: ENTRY_EMA_FAST_BOUNDS.0
+                + candidate_index(attempt, 14, ENTRY_EMA_FAST_BOUNDS.1 - ENTRY_EMA_FAST_BOUNDS.0 + 1),
+            entry_ema_slow: ENTRY_EMA_SLOW_BOUNDS.0
+                + candidate_index(attempt, 15, ENTRY_EMA_SLOW_BOUNDS.1 - ENTRY_EMA_SLOW_BOUNDS.0 + 1),
             atr_period: ATR_PERIOD_BOUNDS.0
                 + candidate_index(attempt, 7, ATR_PERIOD_BOUNDS.1 - ATR_PERIOD_BOUNDS.0 + 1),
             atr_regime_period: ATR_REGIME_PERIOD_BOUNDS.0
@@ -437,8 +442,12 @@ pub fn generate_technical_informed_candidates(
             trailing_activation_pct,
             trailing_stop_pct,
             min_rel_volume,
-            donchian_lookback: DONCHIAN_LOOKBACK_BOUNDS.0
-                + candidate_index(attempt, 26, DONCHIAN_LOOKBACK_BOUNDS.1 - DONCHIAN_LOOKBACK_BOUNDS.0 + 1),
+            donchian_lookback: ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0
+                + candidate_index(attempt, 26, ENTRY_DONCHIAN_LOOKBACK_BOUNDS.1 - ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0 + 1),
+            entry_ema_fast: ENTRY_EMA_FAST_BOUNDS.0
+                + candidate_index(attempt, 34, ENTRY_EMA_FAST_BOUNDS.1 - ENTRY_EMA_FAST_BOUNDS.0 + 1),
+            entry_ema_slow: ENTRY_EMA_SLOW_BOUNDS.0
+                + candidate_index(attempt, 35, ENTRY_EMA_SLOW_BOUNDS.1 - ENTRY_EMA_SLOW_BOUNDS.0 + 1),
             atr_period: ATR_PERIOD_BOUNDS.0
                 + candidate_index(attempt, 27, ATR_PERIOD_BOUNDS.1 - ATR_PERIOD_BOUNDS.0 + 1),
             atr_regime_period: ATR_REGIME_PERIOD_BOUNDS.0
@@ -647,7 +656,7 @@ mod tests {
         assert!(candidates.iter().all(|c| (0.0014..=0.126).contains(&c.take_profit_pct)));
         assert!(candidates.iter().all(|c| (0.002..=0.100).contains(&c.trailing_stop_pct)));
         assert!(candidates.iter().all(|c| (0.1..=2.0).contains(&c.min_rel_volume)));
-        assert!(candidates.iter().all(|c| (22..=45).contains(&c.donchian_lookback)));
+        assert!(candidates.iter().all(|c| (2..=45).contains(&c.donchian_lookback)));
         assert!(candidates.iter().all(|c| (4..=14).contains(&c.atr_period)));
     }
 

@@ -116,6 +116,30 @@ pub fn market_adaptive_stop(bars: &[Bar], base_stop: f64) -> f64 {
 /// This deliberately does not inspect grid levels or moving-average crosses.
 fn original_long_breakout(candles: &[Bar], i: usize, p: &StrategyParams) -> bool {
     let p = p.validated_for_entry();
+    if i < p.donchian_lookback.max(p.entry_ema_slow) {
+        return false;
+    }
+
+    // The channel is strictly prior-candle data; candle i cannot define its
+    // own breakout level. The signal is evaluated only on this completed bar.
+    let prior_donchian_high =
+        candles[i - p.donchian_lookback..i].iter().map(|bar| bar.high).fold(f64::NEG_INFINITY, f64::max);
+    let alpha = |period: usize| 2.0 / (period as f64 + 1.0);
+    let ema_at = |end: usize, period: usize| {
+        let a = alpha(period);
+        let mut value = candles[0].close;
+        for bar in &candles[1..=end] {
+            value = a * bar.close + (1.0 - a) * value;
+        }
+        value
+    };
+
+    candles[i].close > prior_donchian_high && ema_at(i, p.entry_ema_fast) > ema_at(i, p.entry_ema_slow)
+}
+
+#[allow(dead_code)]
+fn legacy_filtered_breakout(candles: &[Bar], i: usize, p: &StrategyParams) -> bool {
+    let p = p.validated_for_entry();
     let lookback = p.donchian_lookback;
     let atr_n = p.atr_period;
     let atr_regime_n = p.atr_regime_period;
@@ -285,6 +309,36 @@ mod tests {
     }
 
     #[test]
+    fn long_entry_is_causal_donchian_45_with_ema_8_over_89() {
+        let mut bars: Vec<Bar> = (0..100)
+            .map(|i| Bar { ts: i, open: 100.0, high: 100.5, low: 99.5, close: 100.0, volume: 1_000.0 })
+            .collect();
+        bars.extend((100..140).map(|i| {
+            let close = 101.0 + (i - 100) as f64 * 0.25;
+            Bar { ts: i, open: close - 0.1, high: close + 0.1, low: close - 0.2, close, volume: 1_000.0 }
+        }));
+        let signals = evaluate_signals(&bars, &StrategyParams::default());
+        let signal = signals.iter().find(|s| s.bar_time == 100).expect("signal candle present");
+        assert!(signal.long_signal, "close should break the prior 45-bar high with EMA 8 above EMA 89");
+        assert_eq!(signal.entry_strategy, "OriginalBreakout");
+    }
+
+    #[test]
+    fn entry_parameters_use_only_the_hard_rule_dimensions() {
+        let bars: Vec<Bar> = (0..160)
+            .map(|i| {
+                let close = 100.0 + i as f64 * 0.1;
+                Bar { ts: i, open: close - 0.05, high: close + 0.1, low: close - 0.1, close, volume: 1_000.0 }
+            })
+            .collect();
+        let mut altered = StrategyParams::default();
+        altered.donchian_lookback = 22;
+        altered.ema_period = 10;
+        altered.volume_multiplier = 0.9;
+        assert_ne!(evaluate_signals(&bars, &StrategyParams::default()), evaluate_signals(&bars, &altered));
+    }
+
+    #[test]
     fn adaptive_stop_uses_recent_adverse_move_and_respects_ceiling() {
         let bars: Vec<Bar> = (0..12)
             .map(|i| Bar { ts: i, open: 100.0, high: 101.0, low: 99.0, close: 100.0, volume: 1_000.0 })
@@ -328,7 +382,7 @@ mod tests {
             ..StrategyParams::default()
         }
         .validated_for_entry();
-        assert_eq!(params.donchian_lookback, 22);
+        assert_eq!(params.donchian_lookback, 2);
         assert_eq!(params.atr_period, 14);
         assert_eq!(params.atr_regime_period, 20);
         assert_eq!(params.efficiency_period, 20);

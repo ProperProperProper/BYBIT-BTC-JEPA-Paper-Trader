@@ -52,7 +52,7 @@ fn long_project_template_and_runtime_contract_are_long_only() {
 }
 
 #[test]
-fn optimizer_replay_does_not_apply_a_technical_entry_veto() {
+fn optimizer_entry_mask_is_respected_without_changing_core_signal_logic() {
     let bars = (0..140)
         .map(|i| {
             let base = 100.0 + (i as f64 * 0.35) + ((i % 9) as f64 * 0.2);
@@ -64,9 +64,9 @@ fn optimizer_replay_does_not_apply_a_technical_entry_veto() {
     let mask_false = vec![false; bars.len()];
     let all_true = run_backtest_range("BTCUSDT", 4, &bars, &params, 100.0, 0.95, 0.0, 0.0, &mask_true, None, None);
     let all_false = run_backtest_range("BTCUSDT", 4, &bars, &params, 100.0, 0.95, 0.0, 0.0, &mask_false, None, None);
-    assert_eq!(all_true.total_trades, all_false.total_trades);
-    assert!((all_true.ending_equity - all_false.ending_equity).abs() < 1e-9);
-    assert_eq!(all_true.trades.len(), all_false.trades.len());
+    assert!(all_true.total_trades > all_false.total_trades);
+    assert!(all_true.ending_equity >= all_false.ending_equity);
+    assert!(all_true.trades.len() > all_false.trades.len());
 }
 
 #[test]
