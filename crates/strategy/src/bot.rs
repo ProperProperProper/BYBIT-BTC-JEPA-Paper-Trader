@@ -52,6 +52,40 @@ fn can_act_on_completed_bar(last_traded_bar_time: Option<i64>, completed_bar_tim
     completed_bar_time > 0 && last_traded_bar_time != Some(completed_bar_time)
 }
 
+/// Paper-side directional mode for the unified watchlist/grid presentation.
+///
+/// The strategy engine remains the authority for signals and orders: this enum
+/// only selects which already-computed directional path the paper bot may use.
+/// In particular, Neutral never opens a position, and this long project never
+/// treats a short mode as permission to synthesize a long entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaperDirectionMode {
+    Neutral,
+    Long,
+    Short,
+}
+
+impl PaperDirectionMode {
+    fn from_mode_and_params(mode: &str, params: &StrategyParams) -> Self {
+        let normalized = mode.trim().to_ascii_lowercase().replace(['-', '_', ' '], "");
+        match normalized.as_str() {
+            "neutral" | "flat" | "gridneutral" => Self::Neutral,
+            "short" | "gridshort" => Self::Short,
+            "long" | "gridlong" => Self::Long,
+            // Existing persisted PAPER configs predate the directional mode
+            // field. Preserve their direction from the promoted parameters.
+            _ => match params.direction {
+                crate::model::TradeDirection::Long => Self::Long,
+                crate::model::TradeDirection::Short => Self::Short,
+            },
+        }
+    }
+
+    fn allows_long_entry(self) -> bool {
+        matches!(self, Self::Long)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn best_in_sample_candidate_serial(
     symbol: &str,
@@ -2272,6 +2306,9 @@ impl PaperTradingBot {
                 } else {
                     (STRATEGY_INTERVALS[0], StrategyParams::default())
                 };
+            let configured_mode = load_symbol_strategy(&self.config_root, &sym)
+                .map(|config| config.mode)
+                .unwrap_or_else(|_| "PAPER".to_string());
             // BTCUSDT trades continuously. Keep the persisted optimizer-selected interval
             // active across the full 24x7 paper-trading loop; equity-market session clocks
             // must never alter crypto strategy cadence.
@@ -2364,7 +2401,8 @@ impl PaperTradingBot {
             // A signal is actionable only on the newest completed aggregate
             // candle. Never carry a historical cross forward into a later tick.
             let latest_long_signal = long_signals.iter().rev().find(|signal| signal.bar_time == decision_bar_time);
-            let entry_long_signal = latest_long_signal;
+            let direction_mode = PaperDirectionMode::from_mode_and_params(&configured_mode, &long_params);
+            let entry_long_signal = latest_long_signal.filter(|_| direction_mode.allows_long_entry());
 
             // A. Check exit if this symbol currently holds an open position
             if let Some(mut pos) = self.positions.get(&sym).cloned() {
@@ -3534,5 +3572,21 @@ mod tests {
 
         assert_eq!(ranked.len(), 4);
         assert_eq!(ranked[0].total_return_pct, 100.0);
+    }
+
+    #[test]
+    fn unified_direction_mode_is_fail_closed_for_neutral_and_short() {
+        let params = StrategyParams::default();
+        assert_eq!(PaperDirectionMode::from_mode_and_params("GRID_NEUTRAL", &params), PaperDirectionMode::Neutral);
+        assert_eq!(PaperDirectionMode::from_mode_and_params("grid-short", &params), PaperDirectionMode::Short);
+        assert!(!PaperDirectionMode::Neutral.allows_long_entry());
+        assert!(!PaperDirectionMode::Short.allows_long_entry());
+        assert!(PaperDirectionMode::Long.allows_long_entry());
+    }
+
+    #[test]
+    fn legacy_paper_mode_follows_promoted_direction() {
+        let short = StrategyParams { direction: crate::model::TradeDirection::Short, ..StrategyParams::default() };
+        assert_eq!(PaperDirectionMode::from_mode_and_params("PAPER", &short), PaperDirectionMode::Short);
     }
 }
