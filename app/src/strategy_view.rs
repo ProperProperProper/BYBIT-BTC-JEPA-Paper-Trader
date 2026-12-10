@@ -375,6 +375,30 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
     ui.label(RichText::new("BYBIT BTCUSDT PERPETUAL (24x7 · 11x Isolated · Local Paper):").font(ui_font(11.0)).color(muted()));
         });
 
+        // JEPA/Codex research audit: these files are persisted by the local
+        // research worker so the AI panel explains why a strategy changed or
+        // why promotion was withheld; it never represents paper fills as AI
+        // evidence.
+        ui.add_space(dp(6.0));
+        ui.group(|ui| {
+            ui.label(RichText::new("🧠 JEPA RESEARCH / CODEX AUDIT").font(mono(11.0)).strong().color(amber()));
+            let data_root = std::env::var_os("BYBIT_BTC_GRID_DATA_DIR")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from("." )).join("Library/Application Support/Bybit BTC Unified Grid Trader"));
+            let request = std::fs::read_to_string(data_root.join("jepa_change_request.json")).ok();
+            let research = std::fs::read_to_string(data_root.join("jepa-research/jepa-research.md")).ok();
+            let audit = std::fs::read_to_string(data_root.join("jepa-research/jepa-audit.md")).ok();
+            if let Some(raw) = request {
+                let compact = raw.lines().filter(|line| !line.trim().is_empty()).take(8).collect::<Vec<_>>().join(" ");
+                ui.label(RichText::new(format!("JEPA trigger: {compact}")).font(mono(9.5)).color(down()));
+            } else {
+                ui.label(RichText::new("JEPA trigger: none pending").font(mono(9.5)).color(up()));
+            }
+            ui.label(RichText::new(format!("JEPA proposal: {} · Agent audit: {} · Codex implementation: enabled",
+                if research.is_some() { "persisted" } else { "waiting" },
+                if audit.is_some() { "persisted" } else { "waiting" })).font(mono(9.5)).color(text()));
+        });
+
         ui.add_space(dp(4.0));
 
         let mut to_switch: Option<String> = None;
