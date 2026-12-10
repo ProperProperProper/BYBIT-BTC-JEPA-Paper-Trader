@@ -52,7 +52,6 @@ Important stores:
 | state.sqlite3 | Paper balance, positions, trades, alerts, active strategy, scheduler state |
 | bars.sqlite3 / state.sqlite3 | Persistent Bybit market data, paper orders, fills, and promoted long-strategy state |
 | strategies/US-BTCUSDT/ | Bundled default paper-strategy template; active state is generated in the runtime directory |
-| reference/pybit/ | Local reference copy of Bybit's official `bybit-exchange/pybit` v5 SDK |
 
 ## Backtesting and optimization
 
