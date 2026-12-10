@@ -4,8 +4,9 @@ use crate::exits::{
     long_stop_fill_price, long_trigger_fill_price, rounded_partial_qty,
 };
 use crate::model::{
-    BacktestResult, DEFAULT_TESTING_BALANCE, MarketSessionPhase, PaperOrder, PaperOrderEvent, PaperPosition,
-    PendingPaperEntry, SignalAlert, SignalAlertType, StrategyParams, SymbolPaperConfig, Trade, TradeStrategySnapshot,
+    BacktestResult, DEFAULT_TESTING_BALANCE, GridRegime, MarketSessionPhase, PaperOrder, PaperOrderEvent,
+    PaperPosition, PendingPaperEntry, SignalAlert, SignalAlertType, StrategyParams, SymbolPaperConfig, Trade,
+    TradeStrategySnapshot,
 };
 use crate::optimizer::{
     STRATEGY_INTERVALS, aggregate_bars, format_interval_label, generate_technical_informed_candidates,
@@ -81,8 +82,8 @@ impl PaperDirectionMode {
         }
     }
 
-    fn allows_long_entry(self) -> bool {
-        matches!(self, Self::Long)
+    fn allows_long_entry(self, regime: GridRegime, signal: bool) -> bool {
+        matches!((self, regime), (Self::Long, GridRegime::Long)) && signal
     }
 }
 
@@ -2402,7 +2403,13 @@ impl PaperTradingBot {
             // candle. Never carry a historical cross forward into a later tick.
             let latest_long_signal = long_signals.iter().rev().find(|signal| signal.bar_time == decision_bar_time);
             let direction_mode = PaperDirectionMode::from_mode_and_params(&configured_mode, &long_params);
-            let entry_long_signal = latest_long_signal.filter(|_| direction_mode.allows_long_entry());
+            let grid_regime = rolling_signal_bars
+                .len()
+                .checked_sub(1)
+                .map(|index| crate::signals::classify_grid_regime_at(&rolling_signal_bars, index, &long_params))
+                .unwrap_or(GridRegime::Neutral);
+            let entry_long_signal =
+                latest_long_signal.filter(|signal| direction_mode.allows_long_entry(grid_regime, signal.long_signal));
 
             // A. Check exit if this symbol currently holds an open position
             if let Some(mut pos) = self.positions.get(&sym).cloned() {
@@ -2696,7 +2703,7 @@ impl PaperTradingBot {
                 if !self.has_any_open_position()
                     && !already_traded_bar
                     && let Some(sig) = entry_signal
-                    && sig.long_signal
+                    && direction_mode.allows_long_entry(grid_regime, sig.long_signal)
                 {
                     if !tr_data::PAPER_ONLY && sym == tr_data::BYBIT_SYMBOL && self.bybit.has_read_credentials() {
                         match self.bybit.live_wallet_balance().await {
@@ -3075,6 +3082,34 @@ mod tests {
         let mut first = PaperTradingBot::new(temp_dir.clone());
         first.active_symbol = tr_data::BYBIT_SYMBOL.to_string();
         first.paper_balance = 42.15;
+        let pending_signal = crate::model::StrategySignal {
+            bar_time: 1_796_016_600,
+            open: 151.0,
+            high: 152.0,
+            low: 150.0,
+            close: 151.5,
+            buy_signal: true,
+            close_signal: false,
+            long_signal: true,
+            short_signal: false,
+            grid_regime: GridRegime::Long,
+            grid_long_cross: true,
+            grid_short_cross: false,
+            reverse_signal: false,
+            exit_signal: false,
+            entry_strategy: "SharedGridLong".to_string(),
+            exit_mode: "ATR14_STATE_MACHINE".to_string(),
+        };
+        first.pending_entries.insert(
+            tr_data::BYBIT_SYMBOL.to_string(),
+            PendingPaperEntry {
+                symbol: tr_data::BYBIT_SYMBOL.to_string(),
+                signal_bar_time: pending_signal.bar_time,
+                execution_bucket: pending_signal.bar_time + 4 * 60,
+                params: StrategyParams::default(),
+                signal: pending_signal,
+            },
+        );
         first.positions.insert(
             tr_data::BYBIT_SYMBOL.to_string(),
             PaperPosition {
@@ -3125,6 +3160,7 @@ mod tests {
         assert_eq!(restored.positions[tr_data::BYBIT_SYMBOL].last_exit_bar_time, Some(1_796_016_540));
         assert_eq!(restored.last_traded_bar_time[tr_data::BYBIT_SYMBOL], 1_796_016_600);
         assert_eq!(restored.last_alerted_bar_time[tr_data::BYBIT_SYMBOL], 1_796_016_600);
+        assert!(restored.pending_entries.is_empty(), "an open position must suppress a restored queued entry");
         assert!(!restored.running);
         let chart_state = load_paper_chart_state(&temp_dir).unwrap();
         assert_eq!(chart_state.positions[tr_data::BYBIT_SYMBOL].qty, 0.375);
@@ -3579,9 +3615,11 @@ mod tests {
         let params = StrategyParams::default();
         assert_eq!(PaperDirectionMode::from_mode_and_params("GRID_NEUTRAL", &params), PaperDirectionMode::Neutral);
         assert_eq!(PaperDirectionMode::from_mode_and_params("grid-short", &params), PaperDirectionMode::Short);
-        assert!(!PaperDirectionMode::Neutral.allows_long_entry());
-        assert!(!PaperDirectionMode::Short.allows_long_entry());
-        assert!(PaperDirectionMode::Long.allows_long_entry());
+        assert!(!PaperDirectionMode::Neutral.allows_long_entry(GridRegime::Long, true));
+        assert!(!PaperDirectionMode::Short.allows_long_entry(GridRegime::Short, true));
+        assert!(!PaperDirectionMode::Long.allows_long_entry(GridRegime::Neutral, true));
+        assert!(PaperDirectionMode::Long.allows_long_entry(GridRegime::Long, true));
+        assert!(!PaperDirectionMode::Long.allows_long_entry(GridRegime::Long, false));
     }
 
     #[test]
