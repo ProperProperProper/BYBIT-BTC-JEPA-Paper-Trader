@@ -1,4 +1,7 @@
 use crate::model::{PaperOrder, PaperOrderEvent, PaperOrderKind, PaperOrderStatus, StrategyParams};
+const MIN_PARTIAL_NOTIONAL: f64 = 10.0;
+const MIN_QTY: f64 = 0.001;
+const QTY_STEP: f64 = 0.001;
 const TICK_SIZE: f64 = 0.10;
 
 /// Pure local exchange-order emulator. It is deliberately independent of
@@ -16,7 +19,8 @@ impl PaperOrderEngine {
         let id = |kind: &str| format!("PAPER-{kind}-{symbol}-{ts}");
         let stop_id = id("STOP");
         let tp_id = id("TP1");
-        let tp_qty = qty;
+        let split = qty >= MIN_QTY * 2.0;
+        let tp_qty = if split { (qty * 0.5 / QTY_STEP).floor() * QTY_STEP } else { qty };
         self.orders = vec![
             PaperOrder {
                 order_id: stop_id.clone(),
@@ -49,7 +53,7 @@ impl PaperOrderEngine {
         self.event(&tp_id, "PLACED_TP1_LIMIT", tp_qty, tick(entry + 1.5 * atr), ts);
     }
 
-    pub fn fill_tp1(&mut self, qty: f64, price: f64, _entry: f64, ts: i64) {
+    pub fn fill_tp1(&mut self, qty: f64, price: f64, entry: f64, ts: i64) {
         let mut filled_id = None;
         for order in &mut self.orders {
             if matches!(order.kind, PaperOrderKind::Tp1Limit) && matches!(order.status, PaperOrderStatus::Open) {
@@ -62,23 +66,19 @@ impl PaperOrderEngine {
         if let Some(id) = filled_id {
             self.event(&id, "FILLED_TP1", qty, price, ts);
         }
-        let mut stop_event = None;
+        let be = round_tick(entry * (1.0 + 2.0 * tr_data::TAKER_FEE_RATE + 0.0005));
+        let mut amend = None;
         for order in &mut self.orders {
             if matches!(order.kind, PaperOrderKind::StopMarket) && matches!(order.status, PaperOrderStatus::Open) {
-                let remaining = 0.0;
-                order.remaining_qty = remaining;
-                order.status = PaperOrderStatus::Cancelled;
+                order.trigger_or_limit_price = order.trigger_or_limit_price.max(be);
+                order.remaining_qty = (order.remaining_qty - qty).max(MIN_QTY);
+                order.status = PaperOrderStatus::Amended;
                 order.updated_at = ts;
-                stop_event = Some((order.order_id.clone(), remaining, order.status.clone()));
+                amend = Some((order.order_id.clone(), order.remaining_qty, order.trigger_or_limit_price));
             }
         }
-        if let Some((id, remaining, status)) = stop_event {
-            let event = if matches!(status, PaperOrderStatus::Cancelled) {
-                "CANCELLED_STOP_MARKET"
-            } else {
-                "AMENDED_BREAKEVEN"
-            };
-            self.event(&id, event, remaining, price, ts);
+        if let Some((id, q, p)) = amend {
+            self.event(&id, "AMENDED_BREAKEVEN", q, p, ts);
         }
     }
 
@@ -162,15 +162,9 @@ fn round_tick(price: f64) -> f64 {
     (price / TICK_SIZE).round() * TICK_SIZE
 }
 
-pub fn rounded_partial_qty(qty: f64, fraction: f64) -> f64 {
-    if qty < 0.002 {
-        return 0.0;
-    }
-    let q = ((qty * fraction).min(qty - 0.001) / 0.001).floor() * 0.001;
-    if q >= 0.001 { q } else { 0.0 }
-}
-
-/// One causal decision from the shared ATR14 exit engine.
+/// One causal decision from the shared adaptive exit engine. Hard risk and
+/// direction reversal decisions are always full exits; profit-taking decisions
+/// may reduce the position while keeping one position open.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AdaptiveExitAction {
     Hold,
@@ -188,10 +182,27 @@ pub struct AdaptiveExitInput<'a> {
     pub bar_time: i64,
     pub last_exit_bar_time: Option<i64>,
     pub risk_reason: Option<&'a str>,
+    pub strategy_exit: bool,
+    pub reversal: bool,
 }
 
-/// Shared paper/backtest/optimizer ATR14 exit policy. It is intentionally pure:
-/// all inputs are from the entry snapshot, current quote, and causal risk state.
+fn stable_reason(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("TAKE_PROFIT") => "TAKE_PROFIT",
+        Some("TRAILING_STOP") => "TRAILING_STOP",
+        Some("STOP_LOSS") => "STOP_LOSS",
+        _ => "INVALIDATION",
+    }
+}
+
+fn partial_allowed(input: &AdaptiveExitInput<'_>) -> bool {
+    input.initial_qty * input.entry_price * 0.5 >= MIN_PARTIAL_NOTIONAL * 2.0
+        && rounded_partial_qty(input.initial_qty, 0.5) >= MIN_QTY
+}
+
+/// Shared paper/backtest/optimizer exit policy. It is intentionally pure: all
+/// inputs are from the entry snapshot, the current quote, a completed-candle
+/// grid, and the latest completed-candle TECHNICAL forecast.
 pub fn adaptive_exit_decision(input: AdaptiveExitInput<'_>) -> AdaptiveExitAction {
     if input.qty <= 0.0 || input.entry_price <= 0.0 || input.current_price <= 0.0 {
         return AdaptiveExitAction::Hold;
@@ -199,17 +210,35 @@ pub fn adaptive_exit_decision(input: AdaptiveExitInput<'_>) -> AdaptiveExitActio
     if matches!(input.risk_reason, Some("STOP_LOSS")) {
         return AdaptiveExitAction::Full { reason: "STOP_LOSS" };
     }
+    let risk_profit = matches!(input.risk_reason, Some("TAKE_PROFIT" | "PROFIT_LOCK" | "TRAILING_STOP"));
     let new_bar = input.last_exit_bar_time != Some(input.bar_time);
     if !new_bar {
         return AdaptiveExitAction::Hold;
     }
-    if matches!(input.risk_reason, Some("TRAILING_STOP")) {
-        return AdaptiveExitAction::Full { reason: "TRAILING_STOP" };
-    }
-    if matches!(input.risk_reason, Some("TAKE_PROFIT")) {
-        return AdaptiveExitAction::Full { reason: "TAKE_PROFIT" };
+    // Signal-driven exits are intentionally disabled. The canonical long bot
+    // exits only through the persistent STOP_MARKET/TP1 state machine.
+    if risk_profit {
+        if input.exit_stage >= 1 {
+            return AdaptiveExitAction::Full { reason: stable_reason(input.risk_reason) };
+        }
+        if !partial_allowed(&input) {
+            return AdaptiveExitAction::Full { reason: stable_reason(input.risk_reason) };
+        }
+        return AdaptiveExitAction::Partial { fraction: 0.50, reason: stable_reason(input.risk_reason) };
     }
     AdaptiveExitAction::Hold
+}
+
+/// Rounds an adaptive tranche to the Bybit BTCUSDT quantity step. A tranche
+/// never consumes the final minimum lot; that remainder is reserved for the
+/// full-exit path.
+pub fn rounded_partial_qty(qty: f64, fraction: f64) -> f64 {
+    if qty < MIN_QTY * 2.0 {
+        return 0.0;
+    }
+    let max_partial = (qty - MIN_QTY).max(0.0);
+    let rounded = ((qty * fraction).min(max_partial) / QTY_STEP).floor() * QTY_STEP;
+    if rounded >= MIN_QTY { rounded.min(max_partial) } else { 0.0 }
 }
 
 /// Applies the same adverse market-impact model used by the long backtester to
@@ -242,7 +271,7 @@ pub fn exit_fill_accounting(
     (gross, costs, net, released_margin, entry_fee)
 }
 
-/// Evaluates the fixed all-in/all-out ATR14 bracket.
+/// Evaluates intrabar risk exits and TECHNICAL-compatible dynamic trailing stops.
 #[derive(Debug, Clone)]
 pub struct RiskTracker {
     pub symbol: String,
@@ -270,13 +299,26 @@ impl RiskTracker {
         }
 
         // The hard stop always remains active.
-        let stop = round_tick(self.entry_price - 1.5 * self.entry_atr);
+        let stop = if self.exit_stage >= 1 {
+            round_tick(self.entry_price * (1.0 + 2.0 * tr_data::TAKER_FEE_RATE + 0.0005))
+        } else {
+            round_tick(self.entry_price - 1.5 * self.entry_atr)
+        };
         if current_price <= stop {
             return Some("STOP_LOSS");
         }
 
-        if self.params.take_profit_pct > 0.0 && current_price >= round_tick(self.entry_price + 1.5 * self.entry_atr) {
+        // The first ATR target is the only fixed target. After its partial
+        // fill, the runner is managed by the fee-covered floor and trail.
+        if self.exit_stage == 0
+            && self.params.take_profit_pct > 0.0
+            && current_price >= round_tick(self.entry_price + 1.5 * self.entry_atr)
+        {
             return Some("TAKE_PROFIT");
+        }
+
+        if self.exit_stage >= 1 && current_price <= round_tick(self.peak_price - 1.5 * self.entry_atr) {
+            return Some("TRAILING_STOP");
         }
 
         None
@@ -284,12 +326,18 @@ impl RiskTracker {
 
     /// Returns whether the trailing stop is currently armed.
     pub fn is_trailing_armed(&self) -> bool {
-        false
+        self.exit_stage >= 1 && self.params.trailing_stop_pct > 0.0
     }
 
     /// Returns the current stop level if trailing is armed.
     pub fn trailing_stop_price(&self) -> Option<f64> {
-        None
+        if self.is_trailing_armed() {
+            Some(round_tick(self.peak_price - 1.5 * self.entry_atr))
+        } else if self.exit_stage >= 1 {
+            Some(round_tick(self.entry_price * (1.0 + 2.0 * tr_data::TAKER_FEE_RATE + 0.0005)))
+        } else {
+            None
+        }
     }
 
     /// Returns the executable underlying price for an intrabar risk trigger.
@@ -300,7 +348,7 @@ impl RiskTracker {
         match reason {
             "STOP_LOSS" => round_tick(self.entry_price - 1.5 * self.entry_atr),
             "TAKE_PROFIT" => round_tick(self.entry_price + 1.5 * self.entry_atr),
-            "TRAILING_STOP" => trigger_price,
+            "TRAILING_STOP" => self.trailing_stop_price().unwrap_or(trigger_price),
             _ => trigger_price,
         }
     }
@@ -310,7 +358,7 @@ impl RiskTracker {
 mod tests {
     use super::{
         AdaptiveExitAction, AdaptiveExitInput, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
-        long_trigger_fill_price,
+        long_trigger_fill_price, rounded_partial_qty,
     };
     use crate::model::StrategyParams;
 
@@ -323,9 +371,13 @@ mod tests {
             e.events.iter().map(|x| x.event.as_str()).collect::<Vec<_>>(),
             vec!["PLACED_STOP_MARKET", "PLACED_TP1_LIMIT"]
         );
-        e.fill_tp1(0.010, 103.0, 100.0, 2);
+        e.fill_tp1(0.005, 103.0, 100.0, 2);
         assert!(e.events.iter().any(|x| x.event == "FILLED_TP1"));
-        assert!(e.events.iter().any(|x| x.event == "CANCELLED_STOP_MARKET"));
+        assert!(e.events.iter().any(|x| x.event == "AMENDED_BREAKEVEN"));
+        e.amend_trailing(105.0, 2.0, 3);
+        assert!(e.events.iter().any(|x| x.event == "AMENDED_TRAILING_STOP"));
+        e.fill_stop(0.005, 104.0, 4);
+        assert!(e.events.iter().any(|x| x.event == "FILLED_STOP_MARKET"));
         e.reconcile_orphans(false, 5);
         let mut stop_first = super::PaperOrderEngine::default();
         stop_first.place_long("BTCUSDT", 100.0, 0.010, 2.0, 6);
@@ -351,7 +403,9 @@ mod tests {
         fn run() -> Vec<crate::model::PaperOrderEvent> {
             let mut e = super::PaperOrderEngine::default();
             e.place_long("BTCUSDT", 100.0, 0.010, 2.0, 1);
-            e.fill_tp1(0.010, 103.0, 100.0, 2);
+            e.fill_tp1(0.005, 103.0, 100.0, 2);
+            e.amend_trailing(105.0, 2.0, 3);
+            e.fill_stop(0.005, 104.0, 4);
             e.events
         }
         assert_eq!(run(), run());
@@ -362,6 +416,13 @@ mod tests {
         let long_params = StrategyParams { stop_loss_pct: 0.01, take_profit_pct: 0.01, ..Default::default() };
         let mut long = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, long_params.clone());
         assert_eq!(long.evaluate_intrabar_exit(99.0), Some("STOP_LOSS"));
+    }
+
+    #[test]
+    fn partial_exit_rounding_preserves_minimum_lot() {
+        assert_eq!(rounded_partial_qty(0.001, 0.5), 0.0);
+        assert_eq!(rounded_partial_qty(0.002, 0.5), 0.001);
+        assert!(rounded_partial_qty(1.0, 0.5) <= 0.999);
     }
 
     #[test]
@@ -382,12 +443,12 @@ mod tests {
     }
 
     #[test]
-    fn bracket_remains_fixed_after_target_state() {
+    fn second_stage_uses_fee_covered_stop_and_trailing_only() {
         let params = StrategyParams::default();
         let mut tracker = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, params);
+        tracker.exit_stage = 1;
         assert_eq!(tracker.evaluate_intrabar_exit(100.5), None);
-        assert_eq!(tracker.evaluate_intrabar_exit(97.9), Some("STOP_LOSS"));
-        assert!(!tracker.is_trailing_armed());
+        assert_eq!(tracker.evaluate_intrabar_exit(100.0), Some("STOP_LOSS"));
     }
 
     #[test]
@@ -398,7 +459,7 @@ mod tests {
     }
 
     #[test]
-    fn adaptive_profit_exit_closes_full_position() {
+    fn adaptive_profit_exit_scales_out_and_preserves_a_runner() {
         let action = adaptive_exit_decision(AdaptiveExitInput {
             entry_price: 100.0,
             current_price: 103.0,
@@ -408,9 +469,15 @@ mod tests {
             bar_time: 120,
             last_exit_bar_time: None,
             risk_reason: Some("TAKE_PROFIT"),
+            strategy_exit: false,
+            reversal: false,
         });
-        let AdaptiveExitAction::Full { reason } = action else { panic!("expected full exit") };
+        let AdaptiveExitAction::Partial { fraction, reason } = action else { panic!("expected adaptive partial") };
+        assert!(fraction > 0.0 && fraction < 1.0);
         assert_eq!(reason, "TAKE_PROFIT");
+        let tranche = rounded_partial_qty(1.0, fraction);
+        assert!((0.2..1.0).contains(&tranche));
+        assert_eq!(rounded_partial_qty(0.001, fraction), 0.0);
     }
 
     #[test]

@@ -291,6 +291,8 @@ pub fn run_backtest_range(
                 bar_time: candle.ts,
                 last_exit_bar_time,
                 risk_reason,
+                strategy_exit: false,
+                reversal: false,
             });
             let (exit_qty, reason, full_exit) = match action {
                 AdaptiveExitAction::Hold => (0.0, "", false),

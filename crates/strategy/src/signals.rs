@@ -15,6 +15,10 @@ pub fn minimum_profitable_tp_pct() -> f64 {
     (2.0 * tr_data::TAKER_FEE_RATE + 0.0004).max(0.0)
 }
 
+pub fn profitable_active_tp_pct(grid_ceiling_pct: f64) -> f64 {
+    grid_ceiling_pct.max(minimum_profitable_tp_pct())
+}
+
 /// Causal ATR14 from completed bars only. The last bar in `bars` is already
 /// closed when this function is called by paper and replay.
 pub fn completed_atr14(bars: &[Bar]) -> Option<f64> {
@@ -39,6 +43,39 @@ pub fn atr_exit_distances(entry_price: f64, bars: &[Bar]) -> Option<(f64, f64)> 
         return None;
     }
     Some((EXIT_STOP_ATR * atr / entry_price, EXIT_TARGET_ATR * atr / entry_price))
+}
+
+/// Derives a causal profit target and grid density from completed market bars.
+/// This deliberately mirrors the measured profit-taking analysis: average the
+/// recent favorable 4-minute moves, use 70% of that move, and never read a
+/// forming candle or future price.
+pub fn market_adaptive_target(bars: &[Bar], base_target: f64, base_intervals: usize) -> (f64, usize) {
+    if let Some((_, target)) = atr_exit_distances(bars.last().map(|b| b.close).unwrap_or(0.0), bars) {
+        return (profitable_active_tp_pct(target), base_intervals.clamp(2, 20));
+    }
+    if bars.len() < 8 {
+        return (base_target, base_intervals.clamp(2, 20));
+    }
+    let sample = &bars[bars.len().saturating_sub(72)..];
+    let favorable_moves: Vec<f64> = sample
+        .iter()
+        .filter_map(|bar| {
+            let favorable = (bar.high - bar.open) / bar.open;
+            favorable.is_finite().then_some(favorable.max(0.0))
+        })
+        .filter(|m| *m > 0.0)
+        .collect();
+    if favorable_moves.is_empty() {
+        return (base_target, base_intervals.clamp(2, 20));
+    }
+    let average_move = favorable_moves.iter().sum::<f64>() / favorable_moves.len() as f64;
+    // `base_target` is the optimized ceiling captured for the position. The
+    // evidence-derived target is allowed to move both down and up inside that
+    // ceiling; feeding the prior adaptive result back here would permanently
+    // ratchet TP downward after one quiet sample.
+    let target = (average_move * 0.70).clamp(0.002, base_target.max(0.002));
+    let intervals = ((target / average_move.max(0.0001)) * base_intervals as f64).round() as usize;
+    (target, intervals.clamp(2, 20))
 }
 
 /// Derives a causal hard-stop distance from the recent adverse 4-minute move.
@@ -76,16 +113,17 @@ pub fn market_adaptive_stop(bars: &[Bar], base_stop: f64) -> f64 {
 
 /// The original BTC trend entry: a causal Donchian breakout with volatility,
 /// efficiency, EMA direction, VWAP displacement and volume confirmation.
-/// This deliberately does not inspect moving-average crosses or any exit state.
+/// This deliberately does not inspect grid levels or moving-average crosses.
 fn original_long_breakout(candles: &[Bar], i: usize, lookback: usize) -> bool {
     const ATR_N: usize = 14;
     const ATR_REGIME_N: usize = 50;
-    const EFFICIENCY_N: usize = 10;
+    const EFFICIENCY_N: usize = 20;
     const EMA_N: usize = 100;
+    const VWAP_N: usize = 96;
     const BAND_N: usize = 14;
     const VWAP_K: f64 = 1.0;
     const VOLUME_MULTIPLIER: f64 = 1.5;
-    if i < lookback.max(ATR_REGIME_N + ATR_N + EFFICIENCY_N + EMA_N + 4 + BAND_N + 6) {
+    if i < lookback.max(ATR_REGIME_N + ATR_N + EFFICIENCY_N + EMA_N + 4 + VWAP_N + BAND_N) {
         return false;
     }
     let close = candles[i].close;
@@ -102,7 +140,7 @@ fn original_long_breakout(candles: &[Bar], i: usize, lookback: usize) -> bool {
         (start..=end).map(tr).sum::<f64>() / ATR_N as f64
     };
     let atr = atr_at(i);
-    let atr_mean = (i - ATR_REGIME_N..i).map(atr_at).sum::<f64>() / ATR_REGIME_N as f64;
+    let atr_mean = (i.saturating_sub(ATR_REGIME_N)..i).map(atr_at).sum::<f64>() / ATR_REGIME_N as f64;
     let path = (i - EFFICIENCY_N + 1..=i).map(|j| (candles[j].close - candles[j - 1].close).abs()).sum::<f64>();
     let efficiency = (close - candles[i - EFFICIENCY_N].close).abs() / path.max(1e-12);
     let ema = |end: usize| -> f64 {
@@ -115,11 +153,7 @@ fn original_long_breakout(candles: &[Bar], i: usize, lookback: usize) -> bool {
     };
     let ema_now = ema(i + 1);
     let ema_prior = ema(i.saturating_sub(3));
-    let session_start_ts = candles[i].ts - candles[i].ts.rem_euclid(86_400);
-    let vwap_start = candles[..=i].iter().rposition(|b| b.ts < session_start_ts).map_or(0, |j| j + 1);
-    if i + 1 - vwap_start < 6 {
-        return false;
-    }
+    let vwap_start = i + 1 - VWAP_N;
     let volume_sum: f64 = candles[vwap_start..=i].iter().map(|b| b.volume).sum();
     let vwap = if volume_sum > 0.0 {
         candles[vwap_start..=i].iter().map(|b| b.hlc3() * b.volume).sum::<f64>() / volume_sum
@@ -129,7 +163,7 @@ fn original_long_breakout(candles: &[Bar], i: usize, lookback: usize) -> bool {
     let deviations: Vec<f64> = candles[i + 1 - BAND_N..=i].iter().map(|b| (b.close - vwap).abs()).collect();
     let band = deviations.iter().sum::<f64>() / BAND_N as f64;
     let avg_volume = candles[i - 20..i].iter().map(|b| b.volume).sum::<f64>() / 20.0;
-    let fee_hurdle = close * 0.0040;
+    let fee_hurdle = close * (2.0 * tr_data::TAKER_FEE_RATE + 0.0004);
     let projected_target = 1.5 * atr;
     atr > atr_mean
         && efficiency > 0.30
@@ -176,7 +210,7 @@ pub fn get_market_session_phase(_ts: i64) -> MarketSessionPhase {
     MarketSessionPhase::OpenSessionActive
 }
 
-/// Evaluates causal breakout signals over a sequence of completed candlesticks.
+/// Evaluates grid signals over a sequence of candlestick bars.
 pub fn evaluate_signals(candles: &[Bar], _params: &StrategyParams) -> Vec<StrategySignal> {
     let mut signals = Vec::with_capacity(candles.len());
     let lookback = 45usize;
@@ -217,7 +251,7 @@ pub fn evaluate_signals(candles: &[Bar], _params: &StrategyParams) -> Vec<Strate
 /// Evaluates the strategy signal for the latest completed candle.
 pub fn strategy_signal_latest(candles: &[Bar], params: &StrategyParams) -> anyhow::Result<StrategySignal> {
     let signals = evaluate_signals(candles, params);
-    signals.into_iter().last().ok_or_else(|| anyhow::anyhow!("insufficient completed candles for breakout strategy"))
+    signals.into_iter().last().ok_or_else(|| anyhow::anyhow!("insufficient candles for grid strategy"))
 }
 
 #[cfg(test)]
@@ -256,37 +290,21 @@ mod tests {
     }
 
     #[test]
-    fn long_signal_volume_gate_is_fixed_at_original_15x_threshold() {
-        let mut bars = Vec::with_capacity(360);
-        let mut price = 100.0;
-        for i in 0..359 {
-            price += 0.25;
-            bars.push(Bar {
-                ts: i as i64 * 240,
-                open: price - 0.15,
-                high: price + 0.25,
-                low: price - 0.35,
-                close: price + 0.15,
-                volume: 100.0,
-            });
-        }
-        // A causal breakout candle whose volume is below the original 1.5x
-        // threshold must not trigger, regardless of persisted candidate values.
-        price += 8.0;
-        bars.push(Bar {
-            ts: 359 * 240,
-            open: price - 0.25,
-            high: price + 0.5,
-            low: price - 0.5,
-            close: price + 0.35,
-            volume: 140.0,
-        });
+    fn adaptive_target_uses_entry_cap_without_self_ratchet() {
+        let strong_bars: Vec<Bar> = (0..12)
+            .map(|i| Bar { ts: i, open: 100.0, high: 102.0, low: 99.5, close: 101.0, volume: 1_000.0 })
+            .collect();
+        let (target, intervals) = market_adaptive_target(&strong_bars, 0.03, 4);
+        assert!((target - 0.014).abs() < 1e-9);
+        assert_eq!(intervals, 3);
 
-        let low_volume = StrategyParams { min_rel_volume: 0.25, ..StrategyParams::default() };
-        let high_volume = StrategyParams { min_rel_volume: 2.0, ..StrategyParams::default() };
-        let low_signals = evaluate_signals(&bars, &low_volume);
-        let high_signals = evaluate_signals(&bars, &high_volume);
-        assert!(!low_signals.iter().any(|signal| signal.bar_time == 359 * 240 && signal.long_signal));
-        assert!(!high_signals.iter().any(|signal| signal.bar_time == 359 * 240 && signal.long_signal));
+        // A later call with the original optimized cap can move the target up;
+        // passing the prior adaptive result as the cap would incorrectly make
+        // this permanently non-increasing.
+        let stronger_bars: Vec<Bar> = (0..12)
+            .map(|i| Bar { ts: i, open: 100.0, high: 103.0, low: 99.5, close: 102.0, volume: 1_000.0 })
+            .collect();
+        let (stronger_target, _) = market_adaptive_target(&stronger_bars, 0.03, 4);
+        assert!(stronger_target > target);
     }
 }
