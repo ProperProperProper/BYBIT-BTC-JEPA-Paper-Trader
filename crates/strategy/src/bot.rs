@@ -88,6 +88,13 @@ impl PaperDirectionMode {
             && signal.grid_long_cross
             && signal.grid_regime == GridRegime::Long
     }
+
+    fn allows_short_entry(self, signal: &crate::model::StrategySignal) -> bool {
+        matches!(self, Self::Short)
+            && signal.short_signal
+            && signal.grid_short_cross
+            && signal.grid_regime == GridRegime::Short
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -707,6 +714,42 @@ impl PaperTradingBot {
         self.paper_order_events.extend(engine.events);
     }
 
+    fn install_short_paper_orders(&mut self, symbol: &str, entry_price: f64, qty: f64, atr: f64) {
+        let mut engine = PaperOrderEngine::default();
+        engine.place_short(symbol, entry_price, qty, atr, chrono::Utc::now().timestamp_millis());
+        self.paper_orders.retain(|order| order.symbol != symbol);
+        self.paper_orders.extend(engine.orders);
+        self.paper_order_events.extend(engine.events);
+    }
+
+    fn apply_short_paper_order_transition(
+        &mut self,
+        action: &str,
+        qty: f64,
+        price: f64,
+        entry: f64,
+        atr: f64,
+        ts: i64,
+        close: f64,
+    ) {
+        let mut engine = PaperOrderEngine { orders: self.paper_orders.clone(), events: Vec::new() };
+        match action {
+            "TP1" => engine.fill_tp1(qty, -price, -entry, ts),
+            "STOP" => engine.fill_stop(qty, -price, ts),
+            "TRAIL" => engine.amend_trailing(-close, atr, ts),
+            "EOD" => engine.end_of_data(qty, -price, ts),
+            _ => {}
+        }
+        for order in &mut engine.orders {
+            order.trigger_or_limit_price = -order.trigger_or_limit_price;
+        }
+        for event in &mut engine.events {
+            event.price = -event.price;
+        }
+        self.paper_orders = engine.orders;
+        self.paper_order_events.extend(engine.events);
+    }
+
     fn reconcile_paper_orders(&mut self) {
         if !self.has_any_open_position() {
             let mut engine = PaperOrderEngine { orders: self.paper_orders.clone(), events: Vec::new() };
@@ -724,7 +767,15 @@ impl PaperTradingBot {
         if !open_stop {
             let atr =
                 pos.entry_price * pos.strategy_snapshot.as_ref().map(|s| s.params.stop_loss_pct).unwrap_or(0.02) / 1.5;
-            self.install_paper_orders(&pos.symbol, pos.entry_price, pos.qty, atr);
+            if pos
+                .strategy_snapshot
+                .as_ref()
+                .is_some_and(|snapshot| matches!(snapshot.params.direction, crate::model::TradeDirection::Short))
+            {
+                self.install_short_paper_orders(&pos.symbol, pos.entry_price, pos.qty, atr);
+            } else {
+                self.install_paper_orders(&pos.symbol, pos.entry_price, pos.qty, atr);
+            }
         }
     }
 
@@ -2406,7 +2457,9 @@ impl PaperTradingBot {
             // candle. Never carry a historical cross forward into a later tick.
             let latest_long_signal = long_signals.iter().rev().find(|signal| signal.bar_time == decision_bar_time);
             let direction_mode = PaperDirectionMode::from_mode_and_params(&configured_mode, &long_params);
-            let entry_long_signal = latest_long_signal.filter(|signal| direction_mode.allows_long_entry(signal));
+            let entry_signal = latest_long_signal
+                .filter(|signal| direction_mode.allows_long_entry(signal) || direction_mode.allows_short_entry(signal));
+            let is_short_mode = matches!(direction_mode, PaperDirectionMode::Short);
 
             // A. Check exit if this symbol currently holds an open position
             if let Some(mut pos) = self.positions.get(&sym).cloned() {
@@ -2431,6 +2484,7 @@ impl PaperTradingBot {
                 }
                 let position_params =
                     pos.strategy_snapshot.as_ref().map(|s| s.params.clone()).unwrap_or_else(|| strat_params.clone());
+                let position_is_short = matches!(position_params.direction, crate::model::TradeDirection::Short);
                 // Exit levels are immutable once the position opens. ATR14 is
                 // measured at entry and is not recomputed on each quote.
                 let mut risk_tracker = RiskTracker::new(sym.clone(), pos.entry_price, pos.qty, position_params.clone());
@@ -2445,14 +2499,31 @@ impl PaperTradingBot {
                 let mut executable_exit_price = None;
 
                 // Check intrabar risk exits (take profit, stop loss, trailing stop)
-                if let Some(r) = risk_tracker.evaluate_intrabar_exit(current_price) {
+                let short_exit = if position_is_short {
+                    let stop = pos.entry_price * (1.0 + position_params.stop_loss_pct);
+                    let target = pos.entry_price * (1.0 - position_params.take_profit_pct);
+                    if current_price >= stop {
+                        Some(("STOP_LOSS", pos.entry_price + pos.entry_price * position_params.stop_loss_pct))
+                    } else if current_price <= target {
+                        Some(("TAKE_PROFIT", target))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some((r, trigger)) = short_exit.or_else(|| {
+                    risk_tracker
+                        .evaluate_intrabar_exit(current_price)
+                        .map(|r| (r, risk_tracker.executable_exit_price(r, current_price)))
+                }) {
                     risk_reason = Some(r);
+                    executable_exit_price = Some(trigger);
                     // Preserve the first trigger price. The live quote may have
                     // moved substantially by the time this loop submits the
                     // close; using the later quote would make live results
                     // disagree with the backtester and can reverse the intended
                     // direction of a fast take-profit exit.
-                    executable_exit_price = Some(risk_tracker.executable_exit_price(r, current_price));
                 }
                 // Persist the ratchet after evaluating this quote. The live
                 // loop recreates the tracker on every tick, so both long and
@@ -2489,7 +2560,14 @@ impl PaperTradingBot {
                             // Backtest and paper use the same marketable long-exit
                             // impact for an intrabar trigger. Previously paper used
                             // the raw trigger, overstating take-profit fills.
-                            if risk_reason == Some("STOP_LOSS") {
+                            if position_is_short {
+                                let slip = tr_data::PAPER_SLIPPAGE_BPS / 10_000.0;
+                                if risk_reason == Some("STOP_LOSS") {
+                                    trigger * (1.0 + slip)
+                                } else {
+                                    trigger * (1.0 - slip)
+                                }
+                            } else if risk_reason == Some("STOP_LOSS") {
                                 long_stop_fill_price(trigger, current_price, tr_data::PAPER_SLIPPAGE_BPS)
                             } else {
                                 long_trigger_fill_price(trigger, tr_data::PAPER_SLIPPAGE_BPS)
@@ -2506,7 +2584,7 @@ impl PaperTradingBot {
                     let emergency =
                         risk_reason.is_some() || reason.starts_with("TECHNICAL") || reason == "FULL_MINIMUM_LOT_EXIT";
                     if let Err(error) =
-                        self.mirror_live_order(true, exit_qty, exit_price, true, emergency, "EXIT").await
+                        self.mirror_live_order(!position_is_short, exit_qty, exit_price, true, emergency, "EXIT").await
                     {
                         self.status_message = format!("LIVE EXIT BLOCKED: {error}");
                         tracing::error!(%error, symbol = %sym, "paper exit was not finalized because the live mirror failed");
@@ -2520,7 +2598,7 @@ impl PaperTradingBot {
                         tr_data::calculate_bybit_execution_fee(pos.entry_price * pos.initial_qty.max(pos.qty), false)
                     };
                     let exit_comm = tr_data::calculate_bybit_execution_fee(exit_price * exit_qty, false);
-                    let (gross, costs, net, released_margin, _) = exit_fill_accounting(
+                    let (mut gross, costs, mut net, released_margin, _) = exit_fill_accounting(
                         pos.entry_price,
                         exit_price,
                         exit_qty,
@@ -2529,6 +2607,10 @@ impl PaperTradingBot {
                         exit_comm,
                         leverage,
                     );
+                    if position_is_short {
+                        gross = -gross;
+                        net = gross - costs;
+                    }
                     self.paper_balance += released_margin + gross - exit_comm;
                     let return_pct = if released_margin > 0.0 { (net / released_margin) * 100.0 } else { 0.0 };
 
@@ -2557,25 +2639,49 @@ impl PaperTradingBot {
                     next_pos.trailing_stop_price = risk_tracker.trailing_stop_price();
                     let event_ts = chrono::Utc::now().timestamp_millis();
                     if reason == "TAKE_PROFIT" {
-                        self.apply_paper_order_transition(
-                            "TP1",
-                            exit_qty,
-                            exit_price,
-                            pos.entry_price,
-                            risk_tracker.entry_atr,
-                            event_ts,
-                            exit_price,
-                        );
+                        if position_is_short {
+                            self.apply_short_paper_order_transition(
+                                "TP1",
+                                exit_qty,
+                                exit_price,
+                                pos.entry_price,
+                                risk_tracker.entry_atr,
+                                event_ts,
+                                exit_price,
+                            );
+                        } else {
+                            self.apply_paper_order_transition(
+                                "TP1",
+                                exit_qty,
+                                exit_price,
+                                pos.entry_price,
+                                risk_tracker.entry_atr,
+                                event_ts,
+                                exit_price,
+                            );
+                        }
                     } else if full_exit {
-                        self.apply_paper_order_transition(
-                            "STOP",
-                            exit_qty,
-                            exit_price,
-                            pos.entry_price,
-                            risk_tracker.entry_atr,
-                            event_ts,
-                            exit_price,
-                        );
+                        if position_is_short {
+                            self.apply_short_paper_order_transition(
+                                "STOP",
+                                exit_qty,
+                                exit_price,
+                                pos.entry_price,
+                                risk_tracker.entry_atr,
+                                event_ts,
+                                exit_price,
+                            );
+                        } else {
+                            self.apply_paper_order_transition(
+                                "STOP",
+                                exit_qty,
+                                exit_price,
+                                pos.entry_price,
+                                risk_tracker.entry_atr,
+                                event_ts,
+                                exit_price,
+                            );
+                        }
                     }
                     if !full_exit && next_pos.trailing_armed {
                         self.apply_paper_order_transition(
@@ -2665,7 +2771,7 @@ impl PaperTradingBot {
                 let bucket_seconds = (strat_interval.max(1) as i64) * 60;
                 let current_bucket = now_ts - now_ts.rem_euclid(bucket_seconds);
                 if !self.pending_entries.contains_key(&sym) {
-                    if let Some(sig) = entry_long_signal {
+                    if let Some(sig) = entry_signal {
                         self.pending_entries.insert(
                             sym.clone(),
                             PendingPaperEntry {
@@ -2700,7 +2806,7 @@ impl PaperTradingBot {
                 if !self.has_any_open_position()
                     && !already_traded_bar
                     && let Some(sig) = entry_signal
-                    && direction_mode.allows_long_entry(sig)
+                    && (direction_mode.allows_long_entry(sig) || direction_mode.allows_short_entry(sig))
                 {
                     if !tr_data::PAPER_ONLY && sym == tr_data::BYBIT_SYMBOL && self.bybit.has_read_credentials() {
                         match self.bybit.live_wallet_balance().await {
@@ -2727,14 +2833,15 @@ impl PaperTradingBot {
                     // TECHNICAL telemetry remains persisted for research and exits,
                     // but cannot create an independent trading decision.
                     let entry_price = if sym == tr_data::BYBIT_SYMBOL {
-                        let Some((_bid, ask)) = live_bbo else {
+                        let Some((bid, ask)) = live_bbo else {
                             self.status_message = "ENTRY BLOCKED: Bybit BBO is stale or unavailable".to_string();
                             tracing::warn!(symbol = %sym, "paper entry skipped because live BBO is stale or unavailable");
                             continue;
                         };
                         // Paper models the same marketable execution as the
                         // backtester: buy at the ask plus configured impact.
-                        ask * (1.0 + tr_data::PAPER_SLIPPAGE_BPS / 10_000.0)
+                        let slip = tr_data::PAPER_SLIPPAGE_BPS / 10_000.0;
+                        if is_short_mode { bid * (1.0 - slip) } else { ask * (1.0 + slip) }
                     } else {
                         current_price
                     };
@@ -2767,6 +2874,9 @@ impl PaperTradingBot {
                         // Freeze the causal ATR14 stop/target at entry using
                         // completed 4m candles. It never drifts afterwards.
                         let mut position_params = entry_params.clone();
+                        if is_short_mode {
+                            position_params.direction = crate::model::TradeDirection::Short;
+                        }
                         let Some((stop_pct, target_pct)) =
                             crate::signals::atr_exit_distances(entry_price, &rolling_signal_bars)
                         else {
@@ -2780,7 +2890,7 @@ impl PaperTradingBot {
                         let fee = tr_data::calculate_bybit_execution_fee(notional, false);
                         if sym == tr_data::BYBIT_SYMBOL {
                             if let Err(error) =
-                                self.mirror_live_order(true, qty, entry_price, false, false, "ENTRY").await
+                                self.mirror_live_order(!is_short_mode, qty, entry_price, false, false, "ENTRY").await
                             {
                                 self.status_message = format!("LIVE ENTRY BLOCKED: {error}");
                                 tracing::error!(%error, symbol = %sym, "paper entry was not finalized because the live mirror failed");
@@ -2832,7 +2942,11 @@ impl PaperTradingBot {
                                 funding_pnl: 0.0,
                             };
                             self.positions.insert(sym.clone(), new_pos);
-                            self.install_paper_orders(&sym, entry_price, qty, stop_pct * entry_price / 1.5);
+                            if is_short_mode {
+                                self.install_short_paper_orders(&sym, entry_price, qty, stop_pct * entry_price / 1.5);
+                            } else {
+                                self.install_paper_orders(&sym, entry_price, qty, stop_pct * entry_price / 1.5);
+                            }
                             self.pending_entries.remove(&sym);
 
                             self.last_traded_bar_time.insert(sym.clone(), bar_time);
@@ -2843,7 +2957,7 @@ impl PaperTradingBot {
                                 timestamp: chrono::Utc::now().timestamp(),
                                 time_str: et_str.clone(),
                                 symbol: sym.clone(),
-                                alert_type: SignalAlertType::Buy,
+                                alert_type: if is_short_mode { SignalAlertType::Sell } else { SignalAlertType::Buy },
                                 entry_price,
                                 exit_price: None,
                                 qty,
@@ -2865,7 +2979,12 @@ impl PaperTradingBot {
 
                             let msg = format!(
                                 "PAPER EXECUTED: {} {} x {:.3} @ ${:.2} (Reason: {}, Bybit Fee: ${:.4})",
-                                "LONG (BUY)", sym, qty, entry_price, sig.entry_strategy, fee
+                                if is_short_mode { "SHORT (SELL)" } else { "LONG (BUY)" },
+                                sym,
+                                qty,
+                                entry_price,
+                                sig.entry_strategy,
+                                fee
                             );
                             tracing::info!("{msg}");
                             self.status_message = msg.clone();
@@ -3636,6 +3755,15 @@ mod tests {
         let mut non_cross = signal.clone();
         non_cross.grid_long_cross = false;
         assert!(!PaperDirectionMode::Long.allows_long_entry(&non_cross));
+        let mut short_signal = signal.clone();
+        short_signal.long_signal = false;
+        short_signal.buy_signal = false;
+        short_signal.short_signal = true;
+        short_signal.grid_regime = GridRegime::Short;
+        short_signal.grid_long_cross = false;
+        short_signal.grid_short_cross = true;
+        assert!(PaperDirectionMode::Short.allows_short_entry(&short_signal));
+        assert!(!PaperDirectionMode::Long.allows_short_entry(&short_signal));
     }
 
     #[test]
