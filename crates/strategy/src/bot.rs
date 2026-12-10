@@ -1683,6 +1683,23 @@ impl PaperTradingBot {
         if result.total_trades > 0 {
             let _ = crate::storage::save_backtest_stats(&self.config_root, symbol, &result);
         }
+        if result.total_return_pct <= 0.0 {
+            let request = serde_json::json!({
+                "symbol": symbol,
+                "interval": result.interval,
+                "return_pct": result.total_return_pct,
+                "trades": result.total_trades,
+                "drawdown_pct": result.max_drawdown,
+                "reason": "NO_POSITIVE_WINNER",
+                "action": "JEPA_MUST_REVIEW_AND_PROPOSE_STRATEGY_CHANGE"
+            });
+            let _ = std::fs::write(
+                self.config_root.join("jepa_change_request.json"),
+                serde_json::to_vec_pretty(&request).unwrap_or_default(),
+            );
+            self.status_message = "JEPA REVIEW REQUIRED: no positive winner; awaiting strategy change".to_string();
+            bail!("no positive backtest winner; JEPA strategy review requested");
+        }
         if let Err(e) = self.promote_winner(symbol, result.interval, winning_params.clone()) {
             self.active_interval = prev_interval;
             return Err(e);

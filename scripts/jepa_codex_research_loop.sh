@@ -10,7 +10,7 @@ ROUNDS="${JEPA_CODEX_ROUNDS:-1}"
 cd "$ROOT"
 
 for ((round=1; round<=ROUNDS; round++)); do
-  evidence="$(git log -8 --oneline; git status --short)"
+  evidence="$(git log -8 --oneline; git status --short; cat "$HOME/Library/Application Support/Bybit BTC Unified Grid Trader/jepa_change_request.json" 2>/dev/null || true)"
   prompt=$(cat <<EOF
 You are the implementation and release engineer for this repository.
 Work only in $ROOT. This is BTCUSDT paper research; never enable live order
