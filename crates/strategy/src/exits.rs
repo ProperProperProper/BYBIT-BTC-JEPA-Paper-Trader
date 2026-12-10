@@ -16,7 +16,7 @@ impl PaperOrderEngine {
         let id = |kind: &str| format!("PAPER-{kind}-{symbol}-{ts}");
         let stop_id = id("STOP");
         let tp_id = id("TP1");
-        let tp_qty = if qty >= 0.002 { (qty * 0.5 / 0.001).floor() * 0.001 } else { qty };
+        let tp_qty = qty;
         self.orders = vec![
             PaperOrder {
                 order_id: stop_id.clone(),
@@ -49,7 +49,7 @@ impl PaperOrderEngine {
         self.event(&tp_id, "PLACED_TP1_LIMIT", tp_qty, tick(entry + 1.5 * atr), ts);
     }
 
-    pub fn fill_tp1(&mut self, qty: f64, price: f64, entry: f64, ts: i64) {
+    pub fn fill_tp1(&mut self, qty: f64, price: f64, _entry: f64, ts: i64) {
         let mut filled_id = None;
         for order in &mut self.orders {
             if matches!(order.kind, PaperOrderKind::Tp1Limit) && matches!(order.status, PaperOrderStatus::Open) {
@@ -65,14 +65,9 @@ impl PaperOrderEngine {
         let mut stop_event = None;
         for order in &mut self.orders {
             if matches!(order.kind, PaperOrderKind::StopMarket) && matches!(order.status, PaperOrderStatus::Open) {
-                let remaining = (order.remaining_qty - qty).max(0.0);
+                let remaining = 0.0;
                 order.remaining_qty = remaining;
-                if remaining < 0.001 {
-                    order.status = PaperOrderStatus::Cancelled;
-                } else {
-                    order.trigger_or_limit_price = round_tick(entry * (1.0 + 2.0 * tr_data::TAKER_FEE_RATE + 0.0005));
-                    order.status = PaperOrderStatus::Amended;
-                }
+                order.status = PaperOrderStatus::Cancelled;
                 order.updated_at = ts;
                 stop_event = Some((order.order_id.clone(), remaining, order.status.clone()));
             }
@@ -212,9 +207,6 @@ pub fn adaptive_exit_decision(input: AdaptiveExitInput<'_>) -> AdaptiveExitActio
         return AdaptiveExitAction::Full { reason: "TRAILING_STOP" };
     }
     if matches!(input.risk_reason, Some("TAKE_PROFIT")) {
-        if input.qty >= 0.002 && input.exit_stage == 0 {
-            return AdaptiveExitAction::Partial { fraction: 0.50, reason: "TAKE_PROFIT" };
-        }
         return AdaptiveExitAction::Full { reason: "TAKE_PROFIT" };
     }
     AdaptiveExitAction::Hold
@@ -425,7 +417,7 @@ mod tests {
     }
 
     #[test]
-    fn adaptive_profit_exit_scales_long_position_when_lot_allows() {
+    fn adaptive_profit_exit_closes_full_position() {
         let action = adaptive_exit_decision(AdaptiveExitInput {
             entry_price: 100.0,
             current_price: 103.0,
@@ -436,8 +428,7 @@ mod tests {
             last_exit_bar_time: None,
             risk_reason: Some("TAKE_PROFIT"),
         });
-        let AdaptiveExitAction::Partial { fraction, reason } = action else { panic!("expected partial exit") };
-        assert!((fraction - 0.5).abs() < f64::EPSILON);
+        let AdaptiveExitAction::Full { reason } = action else { panic!("expected full exit") };
         assert_eq!(reason, "TAKE_PROFIT");
     }
 
