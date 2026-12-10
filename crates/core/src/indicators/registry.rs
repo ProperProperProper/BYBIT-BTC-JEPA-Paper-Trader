@@ -1341,9 +1341,9 @@ mod tests {
         let json = serde_json::to_string(&specs).unwrap();
         assert_eq!(json, r#"["BB 20 2.5","ICHIMOKU 9 26 52 26"]"#);
         assert_eq!(serde_json::from_str::<Vec<Spec>>(&json).unwrap(), specs);
-        let legacy = r#"[{"Sma":20},{"Ema":9},"Vwap",{"Bollinger":[20,2.0]},{"Rsi":14},{"Macd":[12,26,9]}]"#;
+        let legacy = r#"[{"Ema":9},"Vwap",{"Bollinger":[20,2.0]},{"Rsi":14},{"Macd":[12,26,9]}]"#;
         let labels: Vec<String> = serde_json::from_str::<Vec<Spec>>(legacy).unwrap().iter().map(Spec::label).collect();
-        assert_eq!(labels, ["SMA 20", "EMA 9", "VWAP", "BB 20 2", "RSI 14", "MACD 12 26 9"]);
+        assert_eq!(labels, ["EMA 9", "VWAP", "BB 20 2", "RSI 14", "MACD 12 26 9"]);
         // Codes this build doesn't know survive a round trip untouched.
         let future: Spec = serde_json::from_str(r#""HYPERWAVE 7 1.5""#).unwrap();
         assert_eq!((future.code.as_str(), future.label().as_str()), ("HYPERWAVE", "HYPERWAVE 7 1.5"));

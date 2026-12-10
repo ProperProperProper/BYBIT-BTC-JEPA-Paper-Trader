@@ -1062,6 +1062,8 @@ mod tests {
             base: format!("http://{addr}"),
             creds: Some(BybitCredentials { api_key: "test-key".into(), api_secret: "test-secret".into() }),
             latest_bbo: Arc::new(RwLock::new(None)),
+            latest_rest_quote: Arc::new(RwLock::new(None)),
+            last_rest_quote_attempt: Arc::new(RwLock::new(None)),
         };
 
         let res = client
@@ -1109,6 +1111,8 @@ mod tests {
             base: format!("http://{addr}"),
             creds: Some(BybitCredentials { api_key: "test-key".into(), api_secret: "test-secret".into() }),
             latest_bbo: Arc::new(RwLock::new(None)),
+            latest_rest_quote: Arc::new(RwLock::new(None)),
+            last_rest_quote_attempt: Arc::new(RwLock::new(None)),
         };
 
         let res = client
