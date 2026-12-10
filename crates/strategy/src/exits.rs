@@ -1,4 +1,4 @@
-use crate::model::{PaperOrder, PaperOrderEvent, PaperOrderKind, PaperOrderStatus, StrategyParams};
+use crate::model::{PaperOrder, PaperOrderEvent, PaperOrderKind, PaperOrderStatus, StrategyParams, TradeDirection};
 const MIN_PARTIAL_NOTIONAL: f64 = 10.0;
 const MIN_QTY: f64 = 0.001;
 const QTY_STEP: f64 = 0.001;
@@ -15,6 +15,14 @@ pub struct PaperOrderEngine {
 
 impl PaperOrderEngine {
     pub fn place_long(&mut self, symbol: &str, entry: f64, qty: f64, atr: f64, ts: i64) {
+        self.place_signed(TradeDirection::Long, symbol, entry, qty, atr, ts);
+    }
+
+    pub fn place_short(&mut self, symbol: &str, entry: f64, qty: f64, atr: f64, ts: i64) {
+        self.place_signed(TradeDirection::Short, symbol, entry, qty, atr, ts);
+    }
+
+    fn place_signed(&mut self, direction: TradeDirection, symbol: &str, entry: f64, qty: f64, atr: f64, ts: i64) {
         let tick = |p: f64| (p / TICK_SIZE).round() * TICK_SIZE;
         let id = |kind: &str| format!("PAPER-{kind}-{symbol}-{ts}");
         let stop_id = id("STOP");
@@ -28,7 +36,10 @@ impl PaperOrderEngine {
                 kind: PaperOrderKind::StopMarket,
                 qty,
                 remaining_qty: qty,
-                trigger_or_limit_price: tick(entry - 1.5 * atr),
+                trigger_or_limit_price: tick(match direction {
+                    TradeDirection::Long => entry - 1.5 * atr,
+                    TradeDirection::Short => entry + 1.5 * atr,
+                }),
                 post_only: false,
                 reduce_only: true,
                 status: PaperOrderStatus::Open,
@@ -41,7 +52,10 @@ impl PaperOrderEngine {
                 kind: PaperOrderKind::Tp1Limit,
                 qty: tp_qty,
                 remaining_qty: tp_qty,
-                trigger_or_limit_price: tick(entry + 1.5 * atr),
+                trigger_or_limit_price: tick(match direction {
+                    TradeDirection::Long => entry + 1.5 * atr,
+                    TradeDirection::Short => entry - 1.5 * atr,
+                }),
                 post_only: true,
                 reduce_only: true,
                 status: PaperOrderStatus::Open,
@@ -49,8 +63,16 @@ impl PaperOrderEngine {
                 updated_at: ts,
             },
         ];
-        self.event(&stop_id, "PLACED_STOP_MARKET", qty, tick(entry - 1.5 * atr), ts);
-        self.event(&tp_id, "PLACED_TP1_LIMIT", tp_qty, tick(entry + 1.5 * atr), ts);
+        let stop = tick(match direction {
+            TradeDirection::Long => entry - 1.5 * atr,
+            TradeDirection::Short => entry + 1.5 * atr,
+        });
+        let target = tick(match direction {
+            TradeDirection::Long => entry + 1.5 * atr,
+            TradeDirection::Short => entry - 1.5 * atr,
+        });
+        self.event(&stop_id, "PLACED_STOP_MARKET", qty, stop, ts);
+        self.event(&tp_id, "PLACED_TP1_LIMIT", tp_qty, target, ts);
     }
 
     pub fn fill_tp1(&mut self, qty: f64, price: f64, entry: f64, ts: i64) {
@@ -100,12 +122,26 @@ impl PaperOrderEngine {
     }
 
     pub fn amend_trailing(&mut self, close: f64, atr: f64, ts: i64) {
-        let candidate = round_tick(close - 1.5 * atr);
+        self.amend_trailing_signed(TradeDirection::Long, close, atr, ts);
+    }
+
+    pub fn amend_trailing_short(&mut self, close: f64, atr: f64, ts: i64) {
+        self.amend_trailing_signed(TradeDirection::Short, close, atr, ts);
+    }
+
+    fn amend_trailing_signed(&mut self, direction: TradeDirection, close: f64, atr: f64, ts: i64) {
+        let candidate = round_tick(match direction {
+            TradeDirection::Long => close - 1.5 * atr,
+            TradeDirection::Short => close + 1.5 * atr,
+        });
         let mut amend = None;
         for order in &mut self.orders {
             if matches!(order.kind, PaperOrderKind::StopMarket)
                 && matches!(order.status, PaperOrderStatus::Open | PaperOrderStatus::Amended)
-                && candidate > order.trigger_or_limit_price
+                && match direction {
+                    TradeDirection::Long => candidate > order.trigger_or_limit_price,
+                    TradeDirection::Short => candidate < order.trigger_or_limit_price,
+                }
             {
                 order.trigger_or_limit_price = candidate;
                 order.status = PaperOrderStatus::Amended;
@@ -302,6 +338,7 @@ pub fn exit_fill_accounting(
 #[derive(Debug, Clone)]
 pub struct RiskTracker {
     pub symbol: String,
+    pub direction: TradeDirection,
     pub entry_price: f64,
     pub qty: f64,
     pub peak_price: f64,
@@ -315,8 +352,22 @@ impl RiskTracker {
     /// deliberately expressed as an underlying-price move, not a leveraged
     /// return, so a protected trade cannot give back its fee budget.
     pub fn new(symbol: String, entry_price: f64, qty: f64, params: StrategyParams) -> Self {
+        Self::new_signed(TradeDirection::Long, symbol, entry_price, qty, params)
+    }
+
+    pub fn new_short(symbol: String, entry_price: f64, qty: f64, params: StrategyParams) -> Self {
+        Self::new_signed(TradeDirection::Short, symbol, entry_price, qty, params)
+    }
+
+    pub fn new_signed(
+        direction: TradeDirection,
+        symbol: String,
+        entry_price: f64,
+        qty: f64,
+        params: StrategyParams,
+    ) -> Self {
         let entry_atr = entry_price * params.stop_loss_pct / 1.5;
-        Self { symbol, entry_price, qty, peak_price: entry_price, entry_atr, params, exit_stage: 0 }
+        Self { symbol, direction, entry_price, qty, peak_price: entry_price, entry_atr, params, exit_stage: 0 }
     }
 
     /// Evaluates executable intrabar risk exits without consuming a signal bar.
@@ -327,11 +378,20 @@ impl RiskTracker {
 
         // The hard stop always remains active.
         let stop = if self.exit_stage >= 1 {
-            round_tick(self.entry_price * (1.0 + 2.0 * tr_data::TAKER_FEE_RATE + 0.0005))
+            let floor = self.entry_price * (1.0 + 2.0 * tr_data::TAKER_FEE_RATE + 0.0005);
+            match self.direction {
+                TradeDirection::Long => round_tick(floor),
+                TradeDirection::Short => round_tick(2.0 * self.entry_price - floor),
+            }
         } else {
-            round_tick(self.entry_price - 1.5 * self.entry_atr)
+            match self.direction {
+                TradeDirection::Long => round_tick(self.entry_price - 1.5 * self.entry_atr),
+                TradeDirection::Short => round_tick(self.entry_price + 1.5 * self.entry_atr),
+            }
         };
-        if current_price <= stop {
+        if (self.direction == TradeDirection::Long && current_price <= stop)
+            || (self.direction == TradeDirection::Short && current_price >= stop)
+        {
             return Some("STOP_LOSS");
         }
 
@@ -339,12 +399,22 @@ impl RiskTracker {
         // fill, the runner is managed by the fee-covered floor and trail.
         if self.exit_stage == 0
             && self.params.take_profit_pct > 0.0
-            && current_price >= round_tick(self.entry_price + 1.5 * self.entry_atr)
+            && ((self.direction == TradeDirection::Long
+                && current_price >= round_tick(self.entry_price + 1.5 * self.entry_atr))
+                || (self.direction == TradeDirection::Short
+                    && current_price <= round_tick(self.entry_price - 1.5 * self.entry_atr)))
         {
             return Some("TAKE_PROFIT");
         }
 
-        if self.exit_stage >= 1 && current_price <= round_tick(self.peak_price - 1.5 * self.entry_atr) {
+        let trail = match self.direction {
+            TradeDirection::Long => round_tick(self.peak_price - 1.5 * self.entry_atr),
+            TradeDirection::Short => round_tick(self.peak_price + 1.5 * self.entry_atr),
+        };
+        if self.exit_stage >= 1
+            && ((self.direction == TradeDirection::Long && current_price <= trail)
+                || (self.direction == TradeDirection::Short && current_price >= trail))
+        {
             return Some("TRAILING_STOP");
         }
 
@@ -356,12 +426,29 @@ impl RiskTracker {
         self.exit_stage >= 1 && self.params.trailing_stop_pct > 0.0
     }
 
+    pub fn update_extreme(&mut self, price: f64) {
+        if !price.is_finite() || price <= 0.0 {
+            return;
+        }
+        self.peak_price = match self.direction {
+            TradeDirection::Long => self.peak_price.max(price),
+            TradeDirection::Short => self.peak_price.min(price),
+        };
+    }
+
     /// Returns the current stop level if trailing is armed.
     pub fn trailing_stop_price(&self) -> Option<f64> {
         if self.is_trailing_armed() {
-            Some(round_tick(self.peak_price - 1.5 * self.entry_atr))
+            Some(match self.direction {
+                TradeDirection::Long => round_tick(self.peak_price - 1.5 * self.entry_atr),
+                TradeDirection::Short => round_tick(self.peak_price + 1.5 * self.entry_atr),
+            })
         } else if self.exit_stage >= 1 {
-            Some(round_tick(self.entry_price * (1.0 + 2.0 * tr_data::TAKER_FEE_RATE + 0.0005)))
+            let floor = self.entry_price * (1.0 + 2.0 * tr_data::TAKER_FEE_RATE + 0.0005);
+            Some(match self.direction {
+                TradeDirection::Long => round_tick(floor),
+                TradeDirection::Short => round_tick(2.0 * self.entry_price - floor),
+            })
         } else {
             None
         }
@@ -373,8 +460,14 @@ impl RiskTracker {
     /// long positions that touched profit and then rebounded.
     pub fn executable_exit_price(&self, reason: &str, trigger_price: f64) -> f64 {
         match reason {
-            "STOP_LOSS" => round_tick(self.entry_price - 1.5 * self.entry_atr),
-            "TAKE_PROFIT" => round_tick(self.entry_price + 1.5 * self.entry_atr),
+            "STOP_LOSS" => match self.direction {
+                TradeDirection::Long => round_tick(self.entry_price - 1.5 * self.entry_atr),
+                TradeDirection::Short => round_tick(self.entry_price + 1.5 * self.entry_atr),
+            },
+            "TAKE_PROFIT" => match self.direction {
+                TradeDirection::Long => round_tick(self.entry_price + 1.5 * self.entry_atr),
+                TradeDirection::Short => round_tick(self.entry_price - 1.5 * self.entry_atr),
+            },
             "TRAILING_STOP" => self.trailing_stop_price().unwrap_or(trigger_price),
             _ => trigger_price,
         }
@@ -384,10 +477,29 @@ impl RiskTracker {
 #[cfg(test)]
 mod tests {
     use super::{
-        AdaptiveExitAction, AdaptiveExitInput, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
-        long_stop_fill_price, long_trigger_fill_price, rounded_partial_qty,
+        AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision,
+        exit_fill_accounting, long_stop_fill_price, long_trigger_fill_price, rounded_partial_qty,
     };
-    use crate::model::StrategyParams;
+    use crate::model::{StrategyParams, TradeDirection};
+
+    #[test]
+    fn short_risk_tracker_mirrors_long_levels() {
+        let mut short = RiskTracker::new_short("BTCUSDT".into(), 100.0, 1.0, StrategyParams::default());
+        assert_eq!(short.direction, TradeDirection::Short);
+        assert_eq!(short.evaluate_intrabar_exit(102.0), Some("STOP_LOSS"));
+        let mut short = RiskTracker::new_short("BTCUSDT".into(), 100.0, 1.0, StrategyParams::default());
+        assert_eq!(short.evaluate_intrabar_exit(98.0), Some("TAKE_PROFIT"));
+    }
+
+    #[test]
+    fn short_paper_bracket_and_trailing_are_directional() {
+        let mut engine = PaperOrderEngine::default();
+        engine.place_short("BTCUSDT", 100.0, 0.010, 2.0, 1);
+        assert_eq!(engine.orders[0].trigger_or_limit_price, 103.0);
+        assert_eq!(engine.orders[1].trigger_or_limit_price, 97.0);
+        engine.amend_trailing_short(95.0, 2.0, 2);
+        assert_eq!(engine.orders[0].trigger_or_limit_price, 98.0);
+    }
 
     #[test]
     fn paper_order_engine_covers_split_lifecycle_and_restart() {
