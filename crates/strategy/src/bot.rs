@@ -1704,8 +1704,23 @@ impl PaperTradingBot {
             bail!("no positive backtest winner; JEPA strategy review requested");
         }
         if let Err(e) = self.promote_winner(symbol, result.interval, winning_params.clone()) {
+            let request = serde_json::json!({
+                "symbol": symbol,
+                "interval": result.interval,
+                "return_pct": result.total_return_pct,
+                "trades": result.total_trades,
+                "drawdown_pct": result.max_drawdown,
+                "reason": "NO_PROMOTION",
+                "promotion_error": e.to_string(),
+                "action": "JEPA_MUST_REVIEW_AND_PROPOSE_STRATEGY_CHANGE"
+            });
+            let _ = std::fs::write(
+                self.config_root.join("jepa_change_request.json"),
+                serde_json::to_vec_pretty(&request).unwrap_or_default(),
+            );
+            self.status_message = "JEPA REVIEW REQUIRED: no strategy promoted".to_string();
             self.active_interval = prev_interval;
-            return Err(e);
+            bail!("no strategy promoted; JEPA strategy review requested: {e:#}");
         }
 
         // Add to active symbols in trading_system.json if not present
