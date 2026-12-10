@@ -1191,6 +1191,14 @@ impl PaperTradingBot {
 
         let initial_bars = resolve_interval_bars(bars, None, best_interval);
         let baseline_eval_bars = if initial_bars.len() < 10 { bars } else { &initial_bars };
+        // JEPA observes only completed transitions from the causal research
+        // window and supplies a bounded seed for the candidate search. It can
+        // influence values, never the execution or promotion gates.
+        let mut jepa_state = crate::jepa::JepaState::default();
+        for window in baseline_eval_bars.windows(3) {
+            crate::jepa::observe(&mut jepa_state, &window[0], &window[1], &window[2]);
+        }
+        best_params = crate::jepa::propose(&jepa_state, &best_params);
         let baseline_wf_bounds = Self::compute_wf_bounds_ts(baseline_eval_bars, Some(score_start_ts));
         let initial_cutoff_ts = baseline_wf_bounds.first().copied().flatten();
         let baseline_mask = vec![true; baseline_eval_bars.len()];
@@ -1238,7 +1246,7 @@ impl PaperTradingBot {
         let persisted_seeds = crate::storage::load_profitable_params(&self.config_root, symbol, 512);
         let warm_seeds: Vec<StrategyParams> = persisted_seeds.iter().map(|s| s.params.clone()).collect();
         let base_candidates =
-            generate_technical_informed_candidates(count, &self.active_params, technical_opt.as_ref(), &warm_seeds);
+            generate_technical_informed_candidates(count, &best_params, technical_opt.as_ref(), &warm_seeds);
         let mut any_interval_evaluated = false;
 
         let eval_intervals = crate::optimizer::active_intervals_for_ts(chrono::Utc::now().timestamp());
