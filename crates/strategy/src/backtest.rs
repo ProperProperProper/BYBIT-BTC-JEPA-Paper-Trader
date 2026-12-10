@@ -70,6 +70,10 @@ fn causal_bbo_fill(
     }
 }
 
+fn signed_gross_pnl(direction: crate::model::TradeDirection, entry: f64, exit: f64, qty: f64) -> f64 {
+    if matches!(direction, crate::model::TradeDirection::Short) { (entry - exit) * qty } else { (exit - entry) * qty }
+}
+
 fn entry_risk_params(
     params: &crate::model::StrategyParams,
     completed: &[Bar],
@@ -200,6 +204,8 @@ pub fn run_backtest_range(
     let mut last_exit_bar_time = None;
     let mut entry_time = String::new();
     let mut risk_tracker: Option<RiskTracker> = None;
+    let is_short = matches!(params.direction, crate::model::TradeDirection::Short);
+    let mut favorable_extreme = 0.0_f64;
     let mut paper_orders = PaperOrderEngine::default();
     let mut trades = Vec::new();
     let slip = slippage_bps / 10000.0;
@@ -255,7 +261,10 @@ pub fn run_backtest_range(
             if let Some(tracker) = risk_tracker.as_mut() {
                 tracker.exit_stage = exit_stage;
             }
-            if let Some(tracker) = risk_tracker.as_mut() {
+            if is_short {
+                favorable_extreme =
+                    if favorable_extreme == 0.0 { candle.close } else { favorable_extreme.min(candle.close) };
+            } else if let Some(tracker) = risk_tracker.as_mut() {
                 tracker.peak_price = tracker.peak_price.max(candle.close);
             }
             if exit_stage >= 1
@@ -269,9 +278,29 @@ pub fn run_backtest_range(
             // Check the adverse side first when a candle touches both risk
             // levels: long stops are hit on the low before a high target;
             // short stops are hit on the high before a low target.
-            if let Some(tracker) = risk_tracker.as_mut() {
-                let intrabar_path = [candle.low, candle.high];
-                for price in intrabar_path {
+            if is_short {
+                let atr = entry_price * position_params.stop_loss_pct / 1.5;
+                let stop = entry_price + 1.5 * atr;
+                let target = entry_price - 1.5 * atr;
+                let trail = favorable_extreme + 1.5 * atr;
+                for price in [candle.high, candle.low] {
+                    let hit = if price >= stop {
+                        Some(("STOP_LOSS", stop))
+                    } else if exit_stage == 0 && price <= target {
+                        Some(("TAKE_PROFIT", target))
+                    } else if exit_stage >= 1 && price >= trail {
+                        Some(("TRAILING_STOP", trail))
+                    } else {
+                        None
+                    };
+                    if let Some((reason, level)) = hit {
+                        risk_reason = Some(reason);
+                        hard_exit_price = Some(level);
+                        break;
+                    }
+                }
+            } else if let Some(tracker) = risk_tracker.as_mut() {
+                for price in [candle.low, candle.high] {
                     if let Some(r) = tracker.evaluate_intrabar_exit(price) {
                         risk_reason = Some(r);
                         hard_exit_price = Some(tracker.executable_exit_price(r, price));
@@ -312,7 +341,9 @@ pub fn run_backtest_range(
                 // Stops are marketable protective exits and must account for
                 // gaps. TP1 is a resting maker limit and fills at its limit.
                 let base_exit = hard_exit_price.unwrap_or(candle.close);
-                let exit_p = if reason == "STOP_LOSS" {
+                let exit_p = if is_short && reason == "STOP_LOSS" {
+                    (base_exit.max(candle.high)) * (1.0 + slip)
+                } else if reason == "STOP_LOSS" {
                     long_stop_fill_price(base_exit, candle.low, slippage_bps)
                 } else if reason == "TAKE_PROFIT" {
                     base_exit
@@ -324,7 +355,7 @@ pub fn run_backtest_range(
                 } else {
                     tr_data::calculate_bybit_execution_fee(exit_p * exit_qty, false)
                 };
-                let (gross, costs, net, released_margin, _) = exit_fill_accounting(
+                let (_gross, costs, _net, released_margin, _) = exit_fill_accounting(
                     entry_price,
                     exit_p,
                     exit_qty,
@@ -333,6 +364,8 @@ pub fn run_backtest_range(
                     exit_comm,
                     tr_data::ISOLATED_LEVERAGE as f64,
                 );
+                let gross = signed_gross_pnl(params.direction, entry_price, exit_p, exit_qty);
+                let net = gross - costs;
                 cash += released_margin + gross - exit_comm;
                 let ret_pct = if released_margin > 0.0 { (net / released_margin) * 100.0 } else { 0.0 };
 
@@ -368,6 +401,7 @@ pub fn run_backtest_range(
                     exit_stage = 0;
                     last_exit_bar_time = None;
                     risk_tracker = None;
+                    favorable_extreme = 0.0;
                 }
                 exit_occurred = true;
             }
@@ -378,7 +412,7 @@ pub fn run_backtest_range(
             // Match paper's marketable execution side: long buys pay the ask
             // and short sells hit the bid. The fixed impact is the fallback
             // when historical BBO snapshots are unavailable.
-            let fill_p = causal_bbo_fill(&bbo_snapshots, candle.ts, true, execution_open, slip);
+            let fill_p = causal_bbo_fill(&bbo_snapshots, candle.ts, !is_short, execution_open, slip);
             let fee_rate = if commission > 0.0 { 0.0 } else { tr_data::TAKER_FEE_RATE };
             let leverage = tr_data::ISOLATED_LEVERAGE as f64;
             let unit_cost = fill_p * (1.0 / leverage + fee_rate);
@@ -410,6 +444,7 @@ pub fn run_backtest_range(
                 exit_stage = 0;
                 last_exit_bar_time = None;
                 entry_time = candle.ts.to_string();
+                favorable_extreme = fill_p;
                 risk_tracker = Some(RiskTracker::new(symbol.to_string(), fill_p, qty, effective_params));
                 paper_orders.place_long(symbol, fill_p, qty, fill_p * position_params.stop_loss_pct / 1.5, candle.ts);
             }
@@ -421,7 +456,11 @@ pub fn run_backtest_range(
         // is not an unconditional entry veto; paper and backtest must share the
         // same core-signal entry contract.
         let technical_vetting = mask_allows(entry_mask, candle_index);
-        if position_qty == 0.0 && !exit_occurred && technical_vetting && sig.is_some_and(|signal| signal.long_signal) {
+        if position_qty == 0.0
+            && !exit_occurred
+            && technical_vetting
+            && sig.is_some_and(|signal| if is_short { signal.short_signal } else { signal.long_signal })
+        {
             pending_entry = true;
         }
 
@@ -446,13 +485,13 @@ pub fn run_backtest_range(
         && let Some(last_candle) = final_candle
     {
         paper_orders.end_of_data(position_qty, last_candle.close, last_candle.ts);
-        let exit_p = last_candle.close * (1.0 - slip);
+        let exit_p = if is_short { last_candle.close * (1.0 + slip) } else { last_candle.close * (1.0 - slip) };
         let exit_comm = if commission > 0.0 {
             exit_p * position_qty * commission
         } else {
             tr_data::calculate_bybit_execution_fee(exit_p * position_qty, false)
         };
-        let (gross, costs, net, released_margin, _) = exit_fill_accounting(
+        let (_gross, costs, _net, released_margin, _) = exit_fill_accounting(
             entry_price,
             exit_p,
             position_qty,
@@ -461,6 +500,8 @@ pub fn run_backtest_range(
             exit_comm,
             tr_data::ISOLATED_LEVERAGE as f64,
         );
+        let gross = signed_gross_pnl(params.direction, entry_price, exit_p, position_qty);
+        let net = gross - costs;
         let ret_pct = if released_margin > 0.0 { (net / released_margin) * 100.0 } else { 0.0 };
 
         trades.push(Trade {
@@ -774,6 +815,14 @@ mod tests {
             assert_eq!(a.entry_price.to_bits(), b.entry_price.to_bits());
             assert_eq!(a.exit_price.to_bits(), b.exit_price.to_bits());
         }
+    }
+
+    #[test]
+    fn signed_direction_pnl_is_symmetric() {
+        use crate::model::TradeDirection;
+        assert_eq!(signed_gross_pnl(TradeDirection::Long, 100.0, 101.0, 2.0), 2.0);
+        assert_eq!(signed_gross_pnl(TradeDirection::Short, 100.0, 99.0, 2.0), 2.0);
+        assert_eq!(signed_gross_pnl(TradeDirection::Short, 100.0, 101.0, 2.0), -2.0);
     }
 
     #[test]
