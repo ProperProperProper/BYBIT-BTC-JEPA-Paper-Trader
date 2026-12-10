@@ -260,6 +260,10 @@ mod tests {
             buy_signal: true,
             close_signal: false,
             long_signal: true,
+            short_signal: false,
+            grid_regime: super::GridRegime::Long,
+            grid_long_cross: true,
+            grid_short_cross: false,
             reverse_signal: false,
             exit_signal: false,
             entry_strategy: "OriginalBreakout".to_string(),
@@ -431,6 +435,14 @@ pub struct StrategySignal {
     pub buy_signal: bool,
     pub close_signal: bool,
     pub long_signal: bool,
+    #[serde(default)]
+    pub short_signal: bool,
+    #[serde(default)]
+    pub grid_regime: GridRegime,
+    #[serde(default)]
+    pub grid_long_cross: bool,
+    #[serde(default)]
+    pub grid_short_cross: bool,
     #[serde(default)]
     pub reverse_signal: bool,
     pub exit_signal: bool,
