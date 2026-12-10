@@ -420,13 +420,6 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
     ui.label(RichText::new("BYBIT BTCUSDT PERPETUAL (24x7 · 11x Isolated · Local Paper):").font(ui_font(11.0)).color(muted()));
         });
 
-        // JEPA/Codex research audit: these files are persisted by the local
-        // research worker so the AI panel explains why a strategy changed or
-        // why promotion was withheld; it never represents paper fills as AI
-        // evidence.
-        ui.add_space(dp(6.0));
-        jepa_research_panel(ui);
-
         ui.add_space(dp(4.0));
 
         let mut to_switch: Option<String> = None;
@@ -506,7 +499,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
 
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.label("Entry: registered JEPA hypothesis · causal breakout family");
+                ui.label("Entry: registered causal breakout family");
             });
 
             ui.add_space(dp(20.0));
@@ -571,7 +564,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
 
         // --- 4. Backtesting and configured aggregate walk-forward evaluation ---
         ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("JEPA / CODEX RESEARCH · 5-DAY CAUSAL REPLAY").font(ui_font(12.0)).strong());
+        ui.label(RichText::new("STRATEGY BACKTEST · 5-DAY CAUSAL REPLAY").font(ui_font(12.0)).strong());
             ui.add_space(dp(12.0));
 
             if ui.button(RichText::new("🤖 RUN BOT BACKTEST & OPTIMIZATION").color(up()).strong()).on_hover_text(format!("Autonomous Bot: tests {INTERVALS_LABEL} from 1m data and auto-promotes the highest positive-PnL result")).clicked() {
