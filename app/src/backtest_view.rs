@@ -59,7 +59,7 @@ impl BacktestPaneState {
             self.promoted_signature = Some(signature);
             self.chart.invalidate_backtest_markers();
         }
-        // Research is hard-fixed to the paper trader's 4m aggregate.
+        // Research is hard-fixed to the paper trader's 7m aggregate.
         if self.interval != BACKTEST_INTERVAL {
             self.interval = BACKTEST_INTERVAL;
             self.tf = tr_strategy::strategy_timeframe(BACKTEST_INTERVAL);

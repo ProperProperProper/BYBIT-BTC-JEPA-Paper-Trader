@@ -519,7 +519,7 @@ impl TerminalApp {
 
     // ---- sidebar -------------------------------------------------------------------------
 
-    /// Source-list sidebar: watchlist, markets and Congress sections. `rect` is the full
+    /// Source-list sidebar: watchlist and markets sections. `rect` is the full
     /// sidebar (it slides in from the left, so it may extend past the window edge).
     pub(super) fn sidebar(&mut self, ui: &mut Ui, rect: Rect) -> Vec<SidebarCmd> {
         let mut out = Vec::new();
@@ -618,7 +618,7 @@ impl TerminalApp {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Sweep Engine:").font(ui_font(10.0)).color(theme::muted()));
                 ui.label(
-                    RichText::new("1m-derived Bybit BTCUSDT 4m engine · paper + live mirror")
+                    RichText::new("1m-derived Bybit BTCUSDT 7m engine · paper-only")
                         .font(mono(9.5))
                         .color(theme::text()),
                 );

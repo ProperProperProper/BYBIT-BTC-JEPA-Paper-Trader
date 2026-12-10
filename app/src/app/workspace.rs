@@ -772,7 +772,7 @@ impl TerminalApp {
                 ids.push(id);
             }
         }
-        let fillers = ["CONG", "WL", "WEI", "GC", "NEWS", "BOOK"];
+        let fillers = ["WL", "WEI", "GC", "NEWS", "BOOK"];
         let mut k = 0;
         while ids.len() < l.slots() {
             let has = |w: &str| {
