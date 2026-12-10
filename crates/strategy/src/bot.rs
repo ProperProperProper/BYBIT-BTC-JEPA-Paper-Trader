@@ -82,8 +82,11 @@ impl PaperDirectionMode {
         }
     }
 
-    fn allows_long_entry(self, regime: GridRegime, signal: bool) -> bool {
-        matches!((self, regime), (Self::Long, GridRegime::Long)) && signal
+    fn allows_long_entry(self, signal: &crate::model::StrategySignal) -> bool {
+        matches!(self, Self::Long)
+            && signal.long_signal
+            && signal.grid_long_cross
+            && signal.grid_regime == GridRegime::Long
     }
 }
 
@@ -2403,13 +2406,7 @@ impl PaperTradingBot {
             // candle. Never carry a historical cross forward into a later tick.
             let latest_long_signal = long_signals.iter().rev().find(|signal| signal.bar_time == decision_bar_time);
             let direction_mode = PaperDirectionMode::from_mode_and_params(&configured_mode, &long_params);
-            let grid_regime = rolling_signal_bars
-                .len()
-                .checked_sub(1)
-                .map(|index| crate::signals::classify_grid_regime_at(&rolling_signal_bars, index, &long_params))
-                .unwrap_or(GridRegime::Neutral);
-            let entry_long_signal =
-                latest_long_signal.filter(|signal| direction_mode.allows_long_entry(grid_regime, signal.long_signal));
+            let entry_long_signal = latest_long_signal.filter(|signal| direction_mode.allows_long_entry(signal));
 
             // A. Check exit if this symbol currently holds an open position
             if let Some(mut pos) = self.positions.get(&sym).cloned() {
@@ -2703,7 +2700,7 @@ impl PaperTradingBot {
                 if !self.has_any_open_position()
                     && !already_traded_bar
                     && let Some(sig) = entry_signal
-                    && direction_mode.allows_long_entry(grid_regime, sig.long_signal)
+                    && direction_mode.allows_long_entry(sig)
                 {
                     if !tr_data::PAPER_ONLY && sym == tr_data::BYBIT_SYMBOL && self.bybit.has_read_credentials() {
                         match self.bybit.live_wallet_balance().await {
@@ -3615,11 +3612,30 @@ mod tests {
         let params = StrategyParams::default();
         assert_eq!(PaperDirectionMode::from_mode_and_params("GRID_NEUTRAL", &params), PaperDirectionMode::Neutral);
         assert_eq!(PaperDirectionMode::from_mode_and_params("grid-short", &params), PaperDirectionMode::Short);
-        assert!(!PaperDirectionMode::Neutral.allows_long_entry(GridRegime::Long, true));
-        assert!(!PaperDirectionMode::Short.allows_long_entry(GridRegime::Short, true));
-        assert!(!PaperDirectionMode::Long.allows_long_entry(GridRegime::Neutral, true));
-        assert!(PaperDirectionMode::Long.allows_long_entry(GridRegime::Long, true));
-        assert!(!PaperDirectionMode::Long.allows_long_entry(GridRegime::Long, false));
+        let signal = crate::model::StrategySignal {
+            bar_time: 1,
+            open: 100.0,
+            high: 101.0,
+            low: 99.0,
+            close: 100.5,
+            buy_signal: true,
+            close_signal: false,
+            long_signal: true,
+            short_signal: false,
+            grid_regime: GridRegime::Long,
+            grid_long_cross: true,
+            grid_short_cross: false,
+            reverse_signal: false,
+            exit_signal: false,
+            entry_strategy: "SharedGridLong".to_string(),
+            exit_mode: "ATR14_STATE_MACHINE".to_string(),
+        };
+        assert!(!PaperDirectionMode::Neutral.allows_long_entry(&signal));
+        assert!(!PaperDirectionMode::Short.allows_long_entry(&signal));
+        assert!(PaperDirectionMode::Long.allows_long_entry(&signal));
+        let mut non_cross = signal.clone();
+        non_cross.grid_long_cross = false;
+        assert!(!PaperDirectionMode::Long.allows_long_entry(&non_cross));
     }
 
     #[test]
