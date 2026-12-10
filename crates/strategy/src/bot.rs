@@ -1684,14 +1684,14 @@ impl PaperTradingBot {
             let _ = crate::storage::save_backtest_stats(&self.config_root, symbol, &result);
         }
         // Apply the shared evidence gate after the complete causal replay and cost model.
-        if !is_promotion_eligible(&result) {
+        if result.total_return_pct < 5.0 || result.max_drawdown > 15.0 {
             let request = serde_json::json!({
                 "symbol": symbol,
                 "interval": result.interval,
                 "return_pct": result.total_return_pct,
                 "trades": result.total_trades,
                 "drawdown_pct": result.max_drawdown,
-                "reason": if result.total_return_pct <= 0.0 { "NON_POSITIVE_RETURN" } else if result.total_trades < crate::model::MIN_BACKTEST_TRADES { "INSUFFICIENT_TRADES" } else { "DRAWDOWN_ABOVE_15_PCT" },
+                "reason": if result.total_return_pct < 5.0 { "CUMULATIVE_RETURN_BELOW_5_PCT" } else { "DRAWDOWN_ABOVE_15_PCT" },
                 "action": "JEPA_MUST_REVIEW_AND_PROPOSE_STRATEGY_CHANGE"
             });
             let _ = std::fs::write(

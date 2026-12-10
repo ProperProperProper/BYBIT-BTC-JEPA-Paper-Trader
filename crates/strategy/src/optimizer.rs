@@ -327,8 +327,6 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
 /// Shared winner gate used by optimization, promotion, ranking, and storage.
 pub fn is_promotion_eligible(res: &BacktestResult) -> bool {
     res.total_return_pct > 0.0
-        && res.total_trades >= crate::model::MIN_BACKTEST_TRADES
-        && res.max_drawdown <= 15.0
 }
 
 /// Selects the long-only result that is allowed to qualify active promotion.
@@ -356,13 +354,7 @@ pub struct QualificationResult {
 /// Evaluates whether a backtest result satisfies the shared promotion gates.
 pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> QualificationResult {
     if !is_promotion_eligible(res) {
-        let reason = if res.total_return_pct <= 0.0 {
-            format!("Culled: Net return {:+.2}% <= 0.0%", res.total_return_pct)
-        } else if res.total_trades < crate::model::MIN_BACKTEST_TRADES {
-            format!("Culled: only {} trades; {} required", res.total_trades, crate::model::MIN_BACKTEST_TRADES)
-        } else {
-            format!("Culled: Max DD {:.2}% > 15.0%", res.max_drawdown)
-        };
+        let reason = format!("Culled: Net return {:+.2}% <= 0.0%", res.total_return_pct);
         return QualificationResult {
             symbol: res.symbol.clone(),
             qualified: false,
@@ -397,18 +389,8 @@ pub fn evaluate_promotion_gate(
     completed_sessions: usize,
 ) -> PromotionGate {
     if !is_promotion_eligible(candidate) {
-        let reason = if candidate.total_return_pct <= 0.0 {
-            format!("net return is non-positive ({:.2}%)", candidate.total_return_pct)
-        } else if candidate.total_trades < crate::model::MIN_BACKTEST_TRADES {
-            format!("insufficient trades ({}; {} required)", candidate.total_trades, crate::model::MIN_BACKTEST_TRADES)
-        } else {
-            format!("drawdown exceeds 15.0% ({:.2}%)", candidate.max_drawdown)
-        };
-        return PromotionGate {
-            allowed: false,
-            reason,
-            beats_baseline: false,
-        };
+        let reason = format!("net return is non-positive ({:.2}%)", candidate.total_return_pct);
+        return PromotionGate { allowed: false, reason, beats_baseline: false };
     }
 
     let beats = candidate.total_return_pct > baseline.total_return_pct;
