@@ -120,6 +120,15 @@ fn open_param_db(root: &Path) -> Result<rusqlite::Connection> {
             fee REAL NOT NULL, is_maker INTEGER NOT NULL, stored_at INTEGER NOT NULL
         );",
     )?;
+    // The production contract is a single four-minute interval.  Older
+    // workers wrote 5/7-minute rows into these tables; remove them whenever
+    // the database is opened so stale evidence cannot influence selection or
+    // dashboard reads.
+    conn.execute("DELETE FROM interval_evidence WHERE interval != 4", [])?;
+    conn.execute("DELETE FROM best_interval_evidence WHERE interval != 4", [])?;
+    conn.execute("DELETE FROM profitable_strategy_params WHERE interval != 4", [])?;
+    conn.execute("DELETE FROM winning_strategies WHERE interval != 4", [])?;
+    conn.execute("DELETE FROM optimizer_direction_runs WHERE interval != 4", [])?;
     Ok(conn)
 }
 
@@ -556,6 +565,9 @@ pub fn load_promoted_stats(root: &Path, _symbol: &str) -> Option<BacktestStatsRe
 /// Persist the latest completed result for every tested interval. The global winner is
 /// stored separately by `save_backtest_stats`; this table preserves the complete sweep.
 pub fn save_interval_evidence(root: &Path, _symbol: &str, res: &BacktestResult) -> Result<()> {
+    if res.interval != 4 {
+        anyhow::bail!("refusing non-production interval evidence: {} minutes", res.interval);
+    }
     let conn = open_param_db(root)?;
     conn.execute(
         "INSERT INTO interval_evidence(symbol,interval,return_pct,win_rate,profit_factor,total_trades,updated_at)

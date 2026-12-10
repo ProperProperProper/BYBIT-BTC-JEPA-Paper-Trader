@@ -497,9 +497,10 @@ pub struct TradeStrategySnapshot {
     pub stop_cap_pct: f64,
 }
 
-/// Rolling crypto backtests do not gate, erase, or hide results based on
-/// campaign count; the observed sample size remains visible as telemetry.
-pub const MIN_BACKTEST_TRADES: usize = 0;
+/// Fewer than twenty completed trades is weak evidence and cannot pass a
+/// validation or promotion gate. Results remain available as telemetry, but
+/// callers must treat them as non-validated until this threshold is met.
+pub const MIN_BACKTEST_TRADES: usize = 20;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BacktestResult {

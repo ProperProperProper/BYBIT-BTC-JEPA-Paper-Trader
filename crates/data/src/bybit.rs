@@ -1026,7 +1026,14 @@ mod tests {
     #[tokio::test]
     async fn place_live_mirror_order_handles_110043_and_places_order() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = match tokio::net::TcpListener::bind("127.0.0.1:0").await {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                eprintln!("skipping loopback Bybit fixture: {error}");
+                return;
+            }
+            Err(error) => panic!("failed to bind loopback Bybit fixture: {error}"),
+        };
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             for _ in 0..3 {
@@ -1077,7 +1084,14 @@ mod tests {
     #[tokio::test]
     async fn place_live_mirror_order_exit_handles_110043_and_places_reduce_only_order() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = match tokio::net::TcpListener::bind("127.0.0.1:0").await {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                eprintln!("skipping loopback Bybit fixture: {error}");
+                return;
+            }
+            Err(error) => panic!("failed to bind loopback Bybit fixture: {error}"),
+        };
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             for _ in 0..2 {

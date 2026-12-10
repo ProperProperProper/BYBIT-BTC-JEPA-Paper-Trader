@@ -657,6 +657,10 @@ impl PaperTradingBot {
         bail!("symbol {sym} is outside the fixed BTCUSDT universe")
     }
 
+    fn long_mark_price(bbo: Option<(f64, f64)>, fallback: f64) -> f64 {
+        bbo.map(|(bid, _ask)| bid).unwrap_or(fallback)
+    }
+
     fn merge_candles_map(map: &mut HashMap<String, Vec<Bar>>, symbol: &str, new_bars: Vec<Bar>) -> Vec<Bar> {
         let merged: Vec<Bar> = {
             let entry = map.entry(symbol.to_string()).or_default();
@@ -2367,9 +2371,13 @@ impl PaperTradingBot {
         for sym in symbols_to_check {
             let live_bbo =
                 if sym.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL) { self.bybit.best_bid_ask().await } else { None };
-            let current_price = match live_bbo.map(|(bid, ask)| (bid + ask) * 0.5) {
-                Some(mid) => mid,
-                None => match self.fetch_last_price_bybit(&sym).await {
+            // Long positions are marked and market-exited on the bid.  Keep
+            // the live path directional like the replay; a midpoint here can
+            // make stop/target decisions and reported equity optimistic.
+            let current_price = if live_bbo.is_some() {
+                Self::long_mark_price(live_bbo, f64::NAN)
+            } else {
+                match self.fetch_last_price_bybit(&sym).await {
                     Ok(px) => px,
                     Err(e) => {
                         if sym == active_norm {
@@ -2379,7 +2387,7 @@ impl PaperTradingBot {
                         }
                         continue;
                     }
-                },
+                }
             };
             if current_price <= 0.0 || current_price.is_nan() {
                 continue;
@@ -3143,6 +3151,12 @@ pub fn publish_remote_alert(alert: &SignalAlert) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_mark_uses_bid_and_never_midpoint() {
+        assert_eq!(PaperTradingBot::long_mark_price(Some((99.0, 101.0)), 50.0), 99.0);
+        assert_eq!(PaperTradingBot::long_mark_price(None, 50.0), 50.0);
+    }
 
     #[test]
     fn exit_candle_cannot_reenter_on_same_completed_candle() {

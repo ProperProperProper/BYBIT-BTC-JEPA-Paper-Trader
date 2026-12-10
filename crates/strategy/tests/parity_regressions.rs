@@ -13,6 +13,72 @@ use tr_strategy::{
 use tr_strategy::{registered_hypotheses, select_validated_hypothesis};
 
 #[test]
+fn execution_ledger_does_not_fabricate_quotes_or_drop_funding() {
+    let result = BacktestResult {
+        symbol: "BTCUSDT".into(),
+        interval: 4,
+        params: StrategyParams::default(),
+        trades: vec![tr_strategy::Trade {
+            entry_time: "1000".into(),
+            exit_time: "1240".into(),
+            entry_price: 100.0,
+            exit_price: 101.0,
+            qty: 1.0,
+            gross_pnl: 1.0,
+            costs: 0.1,
+            net_pnl: 0.9,
+            return_pct: 0.9,
+            reason: "TAKE_PROFIT".into(),
+            strategy_snapshot: None,
+        }],
+        total_return_pct: 0.9,
+        win_rate: 1.0,
+        profit_factor: 10.0,
+        max_drawdown: 0.0,
+        total_trades: 1,
+        sharpe: 0.0,
+        ending_equity: 100.9,
+        funding_pnl: -0.25,
+    };
+    let rows = tr_strategy::execution_ledger(&result, 100.0);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].bid, None);
+    assert_eq!(rows[0].ask, None);
+    assert_eq!(rows[0].funding, -0.25);
+    assert!(!rows[0].funding_attributed);
+    assert!(!rows[0].quote_attributed);
+}
+
+#[test]
+fn validation_requires_the_documented_minimum_trade_sample() {
+    assert_eq!(tr_strategy::MIN_BACKTEST_TRADES, 20);
+}
+
+#[test]
+fn legacy_interval_evidence_is_rejected_at_the_storage_boundary() {
+    let mut result = BacktestResult {
+        symbol: "BTCUSDT".into(),
+        interval: 7,
+        params: StrategyParams::default(),
+        trades: vec![],
+        total_return_pct: 0.0,
+        win_rate: 0.0,
+        profit_factor: 0.0,
+        max_drawdown: 0.0,
+        total_trades: 0,
+        sharpe: 0.0,
+        ending_equity: 100.0,
+        funding_pnl: 0.0,
+    };
+    let root = std::env::temp_dir().join(format!("tr-strategy-legacy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(tr_strategy::storage::save_interval_evidence(&root, "BTCUSDT", &result).is_err());
+    result.interval = 4;
+    assert!(tr_strategy::storage::save_interval_evidence(&root, "BTCUSDT", &result).is_ok());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn registered_hypotheses_require_out_of_sample_trade_count_and_improvement() {
     let hs = registered_hypotheses();
     assert!(hs.len() >= 6);

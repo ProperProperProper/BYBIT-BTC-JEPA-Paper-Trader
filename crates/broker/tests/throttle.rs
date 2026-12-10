@@ -15,8 +15,15 @@ const THROTTLED: &str = r#"{"detail":"Request was throttled. Expected available 
 
 /// Answers `/authorizations` with a 429 the first `throttle_reads` times, every
 /// `/trade/...` with a 429, and records each request line.
-async fn mock(throttle_reads: usize, seen: Arc<Mutex<Vec<String>>>) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+async fn mock(throttle_reads: usize, seen: Arc<Mutex<Vec<String>>>) -> Option<String> {
+    let listener = match TcpListener::bind("127.0.0.1:0").await {
+        Ok(listener) => listener,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            eprintln!("skipping loopback broker fixture: {error}");
+            return None;
+        }
+        Err(error) => panic!("failed to bind loopback broker fixture: {error}"),
+    };
     let addr = listener.local_addr().unwrap();
     let reads = Arc::new(AtomicUsize::new(0));
     tokio::spawn(async move {
@@ -51,7 +58,7 @@ async fn mock(throttle_reads: usize, seen: Arc<Mutex<Vec<String>>>) -> String {
             });
         }
     });
-    format!("http://{addr}")
+    Some(format!("http://{addr}"))
 }
 
 fn client(base: &str) -> BrokerClient {
@@ -68,7 +75,7 @@ fn client(base: &str) -> BrokerClient {
 async fn throttled_reads_retry_and_orders_are_never_resent() {
     // A read throttled once waits for Retry-After and succeeds.
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let base = mock(1, seen.clone()).await;
+    let Some(base) = mock(1, seen.clone()).await else { return };
     let start = Instant::now();
     let caps = client(&base).connection_capabilities().await.unwrap();
     assert!(caps["c1"].can_trade());
@@ -77,7 +84,7 @@ async fn throttled_reads_retry_and_orders_are_never_resent() {
 
     // A read that stays throttled gives up with a friendly message.
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let base = mock(usize::MAX, seen.clone()).await;
+    let Some(base) = mock(usize::MAX, seen.clone()).await else { return };
     let e = client(&base).connection_capabilities().await.unwrap_err();
     let msg = format!("{e:#}");
     assert!(tr_broker::client::throttle(&e).is_some());
@@ -86,7 +93,7 @@ async fn throttled_reads_retry_and_orders_are_never_resent() {
 
     // A throttled placement is sent exactly once and reported as not placed.
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let base = mock(0, seen.clone()).await;
+    let Some(base) = mock(0, seen.clone()).await else { return };
     let req = OrderRequest {
         account_id: "acct-1".into(),
         symbol: "AAPL".into(),
@@ -123,7 +130,7 @@ async fn throttled_reads_retry_and_orders_are_never_resent() {
 
     // A pause that would outlast the preview never sends the order late.
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let base = mock_retry_after(4, seen.clone()).await;
+    let Some(base) = mock_retry_after(4, seen.clone()).await else { return };
     let _ = client(&base).connection_capabilities().await; // starts a 4 s pause
     let mut soon = preview.clone();
     soon.created = chrono::Utc::now()
@@ -138,7 +145,7 @@ async fn throttled_reads_retry_and_orders_are_never_resent() {
     // A long Retry-After pauses every request for its whole length, and nothing is sent
     // meanwhile: the call fails at once, unsent, with the time left.
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let base = mock_retry_after(120, seen.clone()).await;
+    let Some(base) = mock_retry_after(120, seen.clone()).await else { return };
     let e = client(&base).connection_capabilities().await.unwrap_err();
     assert!(tr_broker::client::throttle(&e).flatten().is_some_and(|d| d.as_secs() >= 100));
     let start = Instant::now();
@@ -149,8 +156,15 @@ async fn throttled_reads_retry_and_orders_are_never_resent() {
 }
 
 /// Answers everything with a 429 asking to wait `secs`.
-async fn mock_retry_after(secs: u64, seen: Arc<Mutex<Vec<String>>>) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+async fn mock_retry_after(secs: u64, seen: Arc<Mutex<Vec<String>>>) -> Option<String> {
+    let listener = match TcpListener::bind("127.0.0.1:0").await {
+        Ok(listener) => listener,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            eprintln!("skipping loopback broker fixture: {error}");
+            return None;
+        }
+        Err(error) => panic!("failed to bind loopback broker fixture: {error}"),
+    };
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         loop {
@@ -171,5 +185,5 @@ async fn mock_retry_after(secs: u64, seen: Arc<Mutex<Vec<String>>>) -> String {
             });
         }
     });
-    format!("http://{addr}")
+    Some(format!("http://{addr}"))
 }
