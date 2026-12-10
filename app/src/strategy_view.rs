@@ -272,15 +272,74 @@ fn jepa_research_panel(ui: &mut Ui) {
     ui.collapsing("Latest JEPA proposal", |ui| {
         let report = research.unwrap_or_else(|| "Waiting for the next JEPA research report.".into());
         egui::ScrollArea::vertical().max_height(dp(240.0)).show(ui, |ui| {
-            ui.add(egui::Label::new(RichText::new(report).font(mono(9.5)).color(text())).wrap());
+            for line in report.lines() {
+                ui.label(RichText::new(line).font(mono(9.5)).color(jepa_report_line_color(line)));
+            }
         });
     });
     ui.collapsing("Latest independent audit", |ui| {
         let report = audit.unwrap_or_else(|| "Waiting for the next independent audit.".into());
         egui::ScrollArea::vertical().max_height(dp(280.0)).show(ui, |ui| {
-            ui.add(egui::Label::new(RichText::new(report).font(mono(9.5)).color(text())).wrap());
+            ui.label(
+                RichText::new(jepa_audit_status(&report))
+                    .font(mono(9.5))
+                    .strong()
+                    .color(jepa_audit_status_color(&report)),
+            );
+            for line in report.lines() {
+                ui.label(RichText::new(line).font(mono(9.5)).color(jepa_report_line_color(line)));
+            }
         });
     });
+}
+
+fn jepa_report_line_color(line: &str) -> Color32 {
+    let lower = line.to_ascii_lowercase();
+    if lower.contains("fixed")
+        || lower.contains("implemented")
+        || lower.contains("passed")
+        || lower.contains("resolved")
+        || lower.contains("verified")
+        || lower.contains("succeeded")
+    {
+        up()
+    } else if lower.contains("not ")
+        || lower.contains("cannot")
+        || lower.contains("missing")
+        || lower.contains("failed")
+        || lower.contains("fault")
+        || lower.contains("required")
+        || lower.contains("unresolved")
+        || lower.contains("incomplete")
+        || lower.contains("do not")
+        || lower.contains("research-only")
+    {
+        down()
+    } else {
+        text()
+    }
+}
+
+fn jepa_audit_status(report: &str) -> &'static str {
+    if report.trim().is_empty() || report.starts_with("Waiting for") {
+        "AUDIT: WAITING"
+    } else if report.to_ascii_lowercase().contains("unresolved")
+        || report.to_ascii_lowercase().contains("incomplete")
+        || report.to_ascii_lowercase().contains("required checks")
+        || report.to_ascii_lowercase().contains("not certifiable")
+    {
+        "AUDIT: UNRESOLVED ITEMS"
+    } else {
+        "AUDIT: VERIFIED"
+    }
+}
+
+fn jepa_audit_status_color(report: &str) -> Color32 {
+    match jepa_audit_status(report) {
+        "AUDIT: VERIFIED" => up(),
+        "AUDIT: WAITING" => muted(),
+        _ => down(),
+    }
 }
 
 pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action> {
