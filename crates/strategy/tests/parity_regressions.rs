@@ -47,6 +47,7 @@ fn forming_aggregate_bucket_is_not_research_input() {
     assert_eq!(completed[0].ts, 0);
     assert_eq!(completed[0].close, 103.5);
     assert_eq!(aggregate_bars(&bars, 7).len(), 2, "raw aggregation may contain the forming bucket");
+    assert_eq!(tr_strategy::normalize_strategy_interval(7), 4, "legacy intervals cannot become production evidence");
 }
 
 #[test]

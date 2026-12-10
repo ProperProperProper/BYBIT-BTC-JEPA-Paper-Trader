@@ -1185,16 +1185,19 @@ impl PaperTradingBot {
 
         let initial_bars = resolve_interval_bars(bars, None, best_interval);
         let baseline_eval_bars = if initial_bars.len() < 10 { bars } else { &initial_bars };
-        // JEPA observes only completed transitions from the causal research
-        // window and supplies a bounded seed for the candidate search. It can
-        // influence values, never the execution or promotion gates.
+        let baseline_wf_bounds = Self::compute_wf_bounds_ts(baseline_eval_bars, Some(score_start_ts));
+        let initial_cutoff_ts = baseline_wf_bounds.first().copied().flatten();
+        // JEPA may seed the search only from observations strictly before the
+        // scored boundary. Feeding it the scored/OOS candles would leak future
+        // information into the candidate that is later evaluated there.
         let mut jepa_state = crate::jepa::JepaState::default();
-        for window in baseline_eval_bars.windows(2) {
+        let jepa_train_end =
+            initial_cutoff_ts.map(|cutoff| baseline_eval_bars.partition_point(|bar| bar.ts < cutoff)).unwrap_or(0);
+        let jepa_train_bars = &baseline_eval_bars[..jepa_train_end.min(baseline_eval_bars.len())];
+        for window in jepa_train_bars.windows(2) {
             crate::jepa::observe(&mut jepa_state, &window[0], &window[1]);
         }
         best_params = crate::jepa::propose(&jepa_state, &best_params);
-        let baseline_wf_bounds = Self::compute_wf_bounds_ts(baseline_eval_bars, Some(score_start_ts));
-        let initial_cutoff_ts = baseline_wf_bounds.first().copied().flatten();
         let baseline_mask = vec![true; baseline_eval_bars.len()];
         let disabled_baseline_mask = vec![false; baseline_eval_bars.len()];
         let baseline_result = run_backtest_range(
@@ -1552,55 +1555,10 @@ impl PaperTradingBot {
             }
         }
 
-        // JEPA research loop: observe the completed replay, propose bounded
-        // parameter changes, and immediately run another full 12-hour causal
-        // pass. This loop is independent of paper fills. Only a replay that
-        // improves the current result is retained; promotion still uses the
-        // normal safety checks below.
-        if !baseline_eval_bars.is_empty() {
-            let refinement_rounds = 3usize;
-            let refinement_count = count.min(20_000).max(16);
-            for round in 0..refinement_rounds {
-                let seed = crate::jepa::refine_from_backtest(&jepa_state, &best_result, &best_params);
-                tracing::info!(target: "tr_strategy::jepa", round = round + 1, rounds = refinement_rounds,
-                    pnl_pct = best_result.total_return_pct, trades = best_result.total_trades,
-                    "JEPA proposed parameter refinement; replaying full testing window");
-                let candidates = generate_technical_informed_candidates(refinement_count, &seed, None, &[]);
-                // Keep warmup bars available for indicators, but prohibit any
-                // trade before the 12-hour scoring boundary.
-                let mask: Vec<bool> = baseline_eval_bars.iter().map(|bar| bar.ts >= score_start_ts).collect();
-                if let Some((params, _, _, replay)) = best_in_sample_candidate(
-                    symbol,
-                    best_interval,
-                    baseline_eval_bars,
-                    Some(bars),
-                    &mask,
-                    &mask,
-                    capital,
-                    candidates,
-                    crate::governor::preferred_research_workers(),
-                ) {
-                    let improves = replay.total_return_pct > best_result.total_return_pct
-                        || (replay.total_return_pct == best_result.total_return_pct
-                            && replay.max_drawdown < best_result.max_drawdown);
-                    if improves || best_result.total_trades == 0 {
-                        best_params = params.clone();
-                        best_result = replay.clone();
-                        if let Some((long, short, interval, _)) = best_pair.as_mut() {
-                            *long = params;
-                            *interval = best_interval;
-                            *short = StrategyParams { direction: crate::model::TradeDirection::Short, ..long.clone() };
-                        }
-                        if let Some((_, _, _, combined)) = best_pair.as_mut() {
-                            *combined = replay.clone();
-                        }
-                        tracing::info!(target: "tr_strategy::jepa", round = round + 1,
-                            pnl_pct = best_result.total_return_pct, trades = best_result.total_trades,
-                            "JEPA refinement improved replay; applying as next research baseline");
-                    }
-                }
-            }
-        }
+        // Do not refine after observing the scored/OOS result. That is repeated
+        // test-set optimization and would make the reported result optimistic.
+        // A future JEPA proposal must be evaluated in a newly created,
+        // chronologically later validation window.
 
         if let Some((long_params, short_params, pair_interval, combined)) = best_pair {
             // The combined replay selects the pair, but it is not a directional

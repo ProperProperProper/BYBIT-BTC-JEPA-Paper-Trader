@@ -1,6 +1,11 @@
 # BTCUSDT Grid Entry Research Candidate
 
-Status: research-only; not promoted to production and not used by paper trading.
+Status: stale and rejected; not production evidence and not used by paper trading.
+
+This document is retained only as an audit trail. Its 7-minute/five-day study
+violates the current contract: production research is exclusively a causal
+4-minute replay locally aggregated from persisted 1-minute BTCUSDT data over
+the trailing 12-hour window. Do not compare or promote results from this file.
 
 ## Exact candidate
 
