@@ -32,6 +32,9 @@ const RANGE_H: f32 = 18.0;
 /// Height of the interval / chart-type segmented controls.
 pub const CONTROL_H: f32 = 20.0;
 const DEFAULT_VISIBLE: usize = 160;
+/// Paper/watchlist charts show five complete days of the selected aggregate
+/// interval; strategy scoring remains limited to its configured research window.
+const EXECUTION_CHART_DAYS: usize = 5;
 /// Oscillator panes shown under the price pane. GPU frame ids are `id * 8 + 1 + k`, so a
 /// chart has room for at most seven.
 const MAX_SUB_PANES: usize = 6;
@@ -333,7 +336,7 @@ impl ChartState {
         let history_limit = if self.is_backtest_chart {
             tr_data::TESTING_WINDOW_ONE_MINUTE_BARS.div_ceil(self.tf.minutes() as usize)
         } else {
-            initial_limit(self.tf)
+            (EXECUTION_CHART_DAYS * 24 * 60).div_ceil(self.tf.minutes() as usize).max(initial_limit(self.tf))
         };
         w.send(Request::History {
             pane: self.id,
