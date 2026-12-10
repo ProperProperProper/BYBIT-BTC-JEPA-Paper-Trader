@@ -6,7 +6,7 @@ cd "$ROOT_DIR"
 
 echo "🛡️  [SECURITY AUDIT] Verifying macOS Hardened Runtime & Dylib Tampering Protections..."
 
-APP_PATH="${1:-target/release/Bybit BTC Long Alpha Momentum Trader.app}"
+APP_PATH="${1:-target/release/Bybit BTC Unified Grid Trader.app}"
 
 if [ ! -d "$APP_PATH" ]; then
     echo "📦 Bundle not found at '$APP_PATH'. Building bundle via 'cargo xtask bundle-macos'..."

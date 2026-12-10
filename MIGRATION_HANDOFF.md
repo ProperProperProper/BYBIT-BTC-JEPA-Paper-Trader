@@ -6,7 +6,7 @@ Updated: 2026-12-10, migration pass completed
 
 This handoff applies only to:
 
-`/Users/local.local/Projects/BYBIT-BTC-Long-Alpha-Momentum-Trader`
+`/Users/local.local/Projects/BYBIT-BTC-Unified-Grid-Trader`
 
 The current execution contract is long-only 4-minute causal trading,
 completed-candle decisions only, real Bybit BTCUSDT data, one position, shared

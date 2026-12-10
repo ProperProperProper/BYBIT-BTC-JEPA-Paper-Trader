@@ -1,4 +1,4 @@
-# cargo-deny configuration for Bybit BTC Long Alpha Momentum Trader
+# cargo-deny configuration for Bybit BTC Unified Grid Trader
 # Enforces supply-chain security, bans vulnerable cryptographic routines and undeclared network libraries,
 # verifies licenses, and blocks malicious third-party dependencies.
 

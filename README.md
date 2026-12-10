@@ -42,7 +42,7 @@ Live WebSocket events are persisted before they can drive decisions. REST is use
 Runtime data is stored under `BYBIT_BTC_GRID_DATA_DIR` when set. On macOS the
 default is:
 
-    ~/Library/Application Support/Bybit BTC Long Alpha Momentum Trader/
+    ~/Library/Application Support/Bybit BTC Unified Grid Trader/
 
 Important stores:
 
@@ -99,13 +99,13 @@ Run the workspace test and check commands above for the current validation count
 
 Build and deploy:
 
-    pkill -f '/Applications/Bybit BTC Long Alpha Momentum Trader.app/Contents/MacOS/bybit-btc-trader' || true
+    pkill -f '/Applications/Bybit BTC Unified Grid Trader.app/Contents/MacOS/bybit-btc-trader' || true
     cargo build --release --bin bybit-btc-trader
     ./scripts/bundle-macos.sh
-    cargo xtask verify-macos --app 'target/release/Bybit BTC Long Alpha Momentum Trader.app' --bin target/release/bybit-btc-trader
-    ditto 'target/release/Bybit BTC Long Alpha Momentum Trader.app' '/Applications/Bybit BTC Long Alpha Momentum Trader.app'
-    cargo xtask verify-macos --app '/Applications/Bybit BTC Long Alpha Momentum Trader.app' --bin target/release/bybit-btc-trader
-    open '/Applications/Bybit BTC Long Alpha Momentum Trader.app'
+    cargo xtask verify-macos --app 'target/release/Bybit BTC Unified Grid Trader.app' --bin target/release/bybit-btc-trader
+    ditto 'target/release/Bybit BTC Unified Grid Trader.app' '/Applications/Bybit BTC Unified Grid Trader.app'
+    cargo xtask verify-macos --app '/Applications/Bybit BTC Unified Grid Trader.app' --bin target/release/bybit-btc-trader
+    open '/Applications/Bybit BTC Unified Grid Trader.app'
 
 Every bundle contains `Contents/Resources/build-id.txt`. It records the exact SHA-256
 of the unsigned release executable, the workspace version, the Git commit, and whether
@@ -116,7 +116,7 @@ signature. A bundle must not be deployed if this verification fails.
 
 ## Diagnostics
 
-    DATA="${BYBIT_BTC_GRID_DATA_DIR:-$HOME/Library/Application Support/Bybit BTC Long Alpha Momentum Trader}"
+    DATA="${BYBIT_BTC_GRID_DATA_DIR:-$HOME/Library/Application Support/Bybit BTC Unified Grid Trader}"
     ps -axo pid,command | rg 'bybit-btc-trader' | rg -v rg
 
     sqlite3 "$DATA/state.sqlite3" "select json_extract(payload,'$.paper_balance'), json_array_length(json_extract(payload,'$.positions')), json_array_length(json_extract(payload,'$.trade_history')) from paper_state where id=1;"
@@ -127,4 +127,4 @@ Reset the local paper account using Settings, Trading, Reset Bybit BTCUSDT Paper
 
 ## Safety
 
-Backtests and paper results are research outputs, not financial advice or a performance guarantee. Live mirroring is hard-disabled (`PAPER_ONLY = true`, `LIVE_MIRROR_ENABLED = false`); the current application places paper orders only. Runtime state, bars, learning data, strategies, and logs use `BYBIT_BTC_GRID_DATA_DIR` when set, otherwise macOS Application Support (`~/Library/Application Support/Bybit BTC Long Alpha Momentum Trader`). The desktop production provider fails closed on Bybit outages and does not substitute synthetic BTC data.
+Backtests and paper results are research outputs, not financial advice or a performance guarantee. Live mirroring is hard-disabled (`PAPER_ONLY = true`, `LIVE_MIRROR_ENABLED = false`); the current application places paper orders only. Runtime state, bars, learning data, strategies, and logs use `BYBIT_BTC_GRID_DATA_DIR` when set, otherwise macOS Application Support (`~/Library/Application Support/Bybit BTC Unified Grid Trader`). The desktop production provider fails closed on Bybit outages and does not substitute synthetic BTC data.

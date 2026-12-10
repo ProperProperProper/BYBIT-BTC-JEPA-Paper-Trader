@@ -44,7 +44,7 @@ pub fn runtime_dir() -> std::path::PathBuf {
     }
     #[cfg(target_os = "macos")]
     if let Some(home) = std::env::var_os("HOME") {
-        return std::path::PathBuf::from(home).join("Library/Application Support/Bybit BTC Long Alpha Momentum Trader");
+        return std::path::PathBuf::from(home).join("Library/Application Support/Bybit BTC Unified Grid Trader");
     }
     if let Some(home) = std::env::var_os("HOME") {
         return std::path::PathBuf::from(home).join(".bybit-btc-long-alpha-momentum-trader");

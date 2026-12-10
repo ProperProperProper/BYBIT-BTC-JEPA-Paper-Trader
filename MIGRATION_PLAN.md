@@ -5,7 +5,7 @@ an active deletion checklist.
 
 ## Current product boundary
 
-- Project: `BYBIT-BTC-Long-Alpha-Momentum-Trader` only.
+- Project: `BYBIT-BTC-Unified-Grid-Trader` only.
 - Instrument: Bybit `BTCUSDT` linear perpetual.
 - Direction: long-only. Short candidates, short positions, reversals, and
   long/short pairing are not active product behavior.
@@ -66,7 +66,7 @@ cargo build --workspace --release
 For a macOS deployment, close the installed app first, build the release binary,
 run `./scripts/bundle-macos.sh`, verify the bundle with
 `cargo xtask verify-macos`, copy it to
-`/Applications/Bybit BTC Long Alpha Momentum Trader.app`, and verify the
+`/Applications/Bybit BTC Unified Grid Trader.app`, and verify the
 installed bundle again.
 
 ## Evidence limitation

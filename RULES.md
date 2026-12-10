@@ -1,7 +1,7 @@
-# BYBIT-BTC-Long-Alpha-Momentum-Trader — Hard Rules & Operating Spec
+# BYBIT-BTC-Unified-Grid-Trader — Hard Rules & Operating Spec
 
 ## 0. Active Project Hard Rule (Bybit BTC Only)
-- **This is the only project in scope:** All work in this session—inspection, edits, tests, builds, deployment, runtime checks, and Git operations—must target `BYBIT-BTC-Long-Alpha-Momentum-Trader` only.
+- **This is the only project in scope:** All work in this session—inspection, edits, tests, builds, deployment, runtime checks, and Git operations—must target `BYBIT-BTC-Unified-Grid-Trader` only.
 - **No cross-project changes:** Do not modify, build, deploy, or commit changes for YouTube, QFEX, stocks, Moomoo, or any other repository/application unless the user explicitly creates a separate request that changes this scope.
 - **No scope switching by inference:** If a path, review, screenshot, or command points to another project, stop and ask for confirmation rather than acting there.
 
@@ -71,8 +71,8 @@
 - **Authoritative state:** The current BTCUSDT paper configuration and runtime databases are the only active state. Clear them only when explicitly requested; otherwise preserve persisted market, paper, strategy, and execution evidence for auditability.
 
 ## 11. Build & Deploy Hard Rule (Always Build & Deploy After Changes)
-- **Mandatory Build & Deploy:** After completing any code changes (and passing `cargo test` + `cargo clippy`), always run `cargo build --release`, package the macOS bundle (`./scripts/bundle-macos.sh`), deploy to `/Applications/Bybit BTC Long Alpha Momentum Trader.app`, and relaunch the app.
-- **Never Overwrite Other Apps:** Always deploy to `/Applications/Bybit BTC Long Alpha Momentum Trader.app`; never overwrite another trading application.
+- **Mandatory Build & Deploy:** After completing any code changes (and passing `cargo test` + `cargo clippy`), always run `cargo build --release`, package the macOS bundle (`./scripts/bundle-macos.sh`), deploy to `/Applications/Bybit BTC Unified Grid Trader.app`, and relaunch the app.
+- **Never Overwrite Other Apps:** Always deploy to `/Applications/Bybit BTC Unified Grid Trader.app`; never overwrite another trading application.
 
 ## 12. Order Execution Hard Rule (Paper/Backtest Parity)
 - **Current paper/backtest fee path (`0.0550%` taker):** Paper and backtest entries and exits model marketable next-candle execution and use the Bybit non-VIP taker rate. This fee and fill model is shared by the causal replay and local paper order engine.
@@ -84,9 +84,9 @@
 - **Native Rust First:** Port and implement all Bybit v5 REST/WebSocket logic in **native Rust** wherever possible (falling back to native Python only if a capability is not feasible in Rust).
 
 ## 14. Workspace Isolation
-- All development, builds, tests, and config changes for this bot live strictly inside `BYBIT-BTC-Long-Alpha-Momentum-Trader`.
+- All development, builds, tests, and config changes for this bot live strictly inside `BYBIT-BTC-Unified-Grid-Trader`.
 - Never modify another project or application bundle from this project.
-- Runtime state, SQLite bar cache, and logs must use `BYBIT_BTC_GRID_DATA_DIR` when set, otherwise `~/Library/Application Support/Bybit BTC Long Alpha Momentum Trader` on macOS, so they never collide with the short project.
+- Runtime state, SQLite bar cache, and logs must use `BYBIT_BTC_GRID_DATA_DIR` when set, otherwise `~/Library/Application Support/Bybit BTC Unified Grid Trader` on macOS, so they never collide with the short project.
 
 ## 15. Exchange, Market & Fees
 - **Exchange:** Bybit v5 Unified Trading Account (`api.bybit.com` / `stream.bybit.com`).

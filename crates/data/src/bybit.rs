@@ -106,7 +106,7 @@ impl BybitCredentials {
 #[cfg(target_os = "macos")]
 fn keychain_value(account: &str) -> Option<String> {
     let output = std::process::Command::new("security")
-        .args(["find-generic-password", "-a", account, "-s", "Bybit BTC Long Alpha Momentum Trader", "-w"])
+        .args(["find-generic-password", "-a", account, "-s", "Bybit BTC Unified Grid Trader", "-w"])
         .output()
         .ok()
         .filter(|o| o.status.success())?;

@@ -1,4 +1,4 @@
-//! Native Rust build, bundling, and release automation for Bybit BTC Long Alpha Momentum Trader.
+//! Native Rust build, bundling, and release automation for Bybit BTC Unified Grid Trader.
 //!
 //! Run with:
 //!     cargo xtask <subcommand>
