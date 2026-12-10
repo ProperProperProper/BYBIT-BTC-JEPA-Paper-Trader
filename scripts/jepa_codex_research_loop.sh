@@ -11,6 +11,7 @@ if [[ -n "${BYBIT_BTC_GRID_DATA_DIR:-}" && "${BYBIT_BTC_GRID_DATA_DIR}" != "$DAT
 fi
 RESEARCH_DIR="$DATA_ROOT/jepa-research"
 REPORT_ARCHIVE_DIR="$RESEARCH_DIR/archive"
+REPORT_DB="$RESEARCH_DIR/jepa_reports.sqlite3"
 MODEL="${CODEX_MODEL:-}"
 ROUNDS="${JEPA_CODEX_ROUNDS:-1}"
 PAUSE_SECONDS="${JEPA_CODEX_PAUSE_SECONDS:-900}"
@@ -33,29 +34,44 @@ printf '%s\n' "$$" > "$LOCK_DIR/pid"
 trap 'rm -rf "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM
 
 archive_previous_reports() {
-  local stamp archive_dir
+  local stamp
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-  archive_dir="$REPORT_ARCHIVE_DIR/$stamp"
   mkdir -p "$REPORT_ARCHIVE_DIR"
-  local moved=0
+  python3 - "$REPORT_DB" "$RESEARCH_DIR" "$stamp" <<'PY'
+import pathlib
+import sqlite3
+import sys
+
+db_path = pathlib.Path(sys.argv[1])
+report_dir = pathlib.Path(sys.argv[2])
+cycle = sys.argv[3]
+files = ("jepa-research.md", "jepa-audit.md", "nvidia-jepa-observer.md", "nvidia-jepa-error.log")
+conn = sqlite3.connect(db_path)
+conn.execute("""CREATE TABLE IF NOT EXISTS jepa_reports (
+    id INTEGER PRIMARY KEY,
+    cycle TEXT NOT NULL,
+    report_name TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(cycle, report_name)
+)""")
+for name in files:
+    path = report_dir / name
+    if path.is_file():
+        conn.execute(
+            "INSERT OR REPLACE INTO jepa_reports(cycle, report_name, content) VALUES (?, ?, ?)",
+            (cycle, name, path.read_text(errors="replace")),
+        )
+conn.commit()
+conn.close()
+PY
   for report in jepa-research.md jepa-audit.md nvidia-jepa-observer.md nvidia-jepa-error.log; do
     if [[ -f "$RESEARCH_DIR/$report" ]]; then
-      mkdir -p "$archive_dir"
-      mv "$RESEARCH_DIR/$report" "$archive_dir/$report"
-      moved=1
+      rm -f "$RESEARCH_DIR/$report"
     fi
   done
-  if [[ "$moved" -eq 0 ]]; then
-    rmdir "$archive_dir" 2>/dev/null || true
-  fi
-  # Keep bounded audit history; the live report slots are always current-cycle only.
-  local archives
-  archives=$(find "$REPORT_ARCHIVE_DIR" -mindepth 1 -maxdepth 1 -type d -print | sort -r | tail -n +51)
-  if [[ -n "$archives" ]]; then
-    while IFS= read -r old_archive; do
-      [[ -n "$old_archive" ]] && rm -rf "$old_archive"
-    done <<< "$archives"
-  fi
+  # The SQLite history is authoritative; old loose archives are disposable.
+  find "$REPORT_ARCHIVE_DIR" -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} + 2>/dev/null || true
 }
 
 for ((round=1; round<=ROUNDS; round++)); do
