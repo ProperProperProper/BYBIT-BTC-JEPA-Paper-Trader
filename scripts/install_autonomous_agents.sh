@@ -3,6 +3,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 AGENTS="$HOME/Library/LaunchAgents"
 mkdir -p "$AGENTS"
+chmod +x "$ROOT/scripts/launch_app_background.sh"
 UID_NOW="$(id -u)"
 
 cat > "$AGENTS/com.properproper.bybit-btc-app.plist" <<EOF
@@ -10,7 +11,7 @@ cat > "$AGENTS/com.properproper.bybit-btc-app.plist" <<EOF
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>com.properproper.bybit-btc-app</string>
-<key>ProgramArguments</key><array><string>/usr/bin/open</string><string>-gj</string><string>-a</string><string>/Applications/Bybit BTC Unified Grid Trader.app</string></array>
+<key>ProgramArguments</key><array><string>$ROOT/scripts/launch_app_background.sh</string></array>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ProcessType</key><string>Interactive</string>
 </dict></plist>
 EOF
