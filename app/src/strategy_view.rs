@@ -270,18 +270,16 @@ fn jepa_research_panel(ui: &mut Ui) {
     });
     ui.add_space(dp(8.0));
     ui.collapsing("Latest JEPA proposal", |ui| {
-        ui.label(
-            RichText::new(research.unwrap_or_else(|| "Waiting for the next JEPA research report.".into()))
-                .font(mono(9.5))
-                .color(text()),
-        );
+        let report = research.unwrap_or_else(|| "Waiting for the next JEPA research report.".into());
+        egui::ScrollArea::vertical().max_height(dp(240.0)).show(ui, |ui| {
+            ui.add(egui::Label::new(RichText::new(report).font(mono(9.5)).color(text())).wrap());
+        });
     });
     ui.collapsing("Latest independent audit", |ui| {
-        ui.label(
-            RichText::new(audit.unwrap_or_else(|| "Waiting for the next independent audit.".into()))
-                .font(mono(9.5))
-                .color(text()),
-        );
+        let report = audit.unwrap_or_else(|| "Waiting for the next independent audit.".into());
+        egui::ScrollArea::vertical().max_height(dp(280.0)).show(ui, |ui| {
+            ui.add(egui::Label::new(RichText::new(report).font(mono(9.5)).color(text())).wrap());
+        });
     });
 }
 
