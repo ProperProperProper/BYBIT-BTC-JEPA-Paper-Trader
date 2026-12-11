@@ -2,12 +2,61 @@ use crate::model::{BacktestResult, DEFAULT_TESTING_BALANCE, StrategyParams, Symb
 use crate::optimizer::STRATEGY_INTERVALS;
 use crate::parity::ReplayManifest;
 use anyhow::{Context, Result};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ResearchTaskStatus {
+    Queued,
+    Running,
+    Completed,
+    Failed,
+    Rejected,
+    Promoted,
+}
+impl ResearchTaskStatus {
+    fn text(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Rejected => "rejected",
+            Self::Promoted => "promoted",
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ResearchTask {
+    pub id: String,
+    pub hypothesis_type: String,
+    pub params_json: String,
+    pub config_json: String,
+    pub source_start_ts: i64,
+    pub source_end_ts: i64,
+    pub source_candle_hash: String,
+    pub status: ResearchTaskStatus,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub claimed_at: Option<i64>,
+    pub attempt_count: u32,
+    pub error: Option<String>,
+    pub result_manifest_ref: Option<String>,
+}
+#[derive(Debug, Clone)]
+pub struct NewResearchTask {
+    pub id: String,
+    pub hypothesis_type: String,
+    pub params_json: String,
+    pub config_json: String,
+    pub source_start_ts: i64,
+    pub source_end_ts: i64,
+    pub source_candle_hash: String,
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BacktestStatsRecord {
@@ -125,6 +174,13 @@ fn open_param_db(root: &Path) -> Result<rusqlite::Connection> {
             exec_id TEXT PRIMARY KEY, order_id TEXT NOT NULL, ts_ms INTEGER NOT NULL,
             side TEXT NOT NULL, price REAL NOT NULL, qty REAL NOT NULL,
             fee REAL NOT NULL, is_maker INTEGER NOT NULL, stored_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS research_tasks (
+            id TEXT PRIMARY KEY, hypothesis_type TEXT NOT NULL, params_json TEXT NOT NULL,
+            config_json TEXT NOT NULL, source_start_ts INTEGER NOT NULL, source_end_ts INTEGER NOT NULL,
+            source_candle_hash TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL, claimed_at INTEGER, attempt_count INTEGER NOT NULL DEFAULT 0,
+            error TEXT, result_manifest_ref TEXT
         );",
     )?;
     // The production contract is a single four-minute interval.  Older
@@ -137,6 +193,43 @@ fn open_param_db(root: &Path) -> Result<rusqlite::Connection> {
     conn.execute("DELETE FROM winning_strategies WHERE interval != 4", [])?;
     conn.execute("DELETE FROM optimizer_direction_runs WHERE interval != 4", [])?;
     Ok(conn)
+}
+
+pub fn enqueue_research_task(root: &Path, t: &NewResearchTask, now: i64) -> Result<bool> {
+    let c = open_param_db(root)?;
+    Ok(c.execute("INSERT OR IGNORE INTO research_tasks(id,hypothesis_type,params_json,config_json,source_start_ts,source_end_ts,source_candle_hash,status,created_at,updated_at)VALUES(?1,?2,?3,?4,?5,?6,?7,'queued',?8,?8)",params![t.id,t.hypothesis_type,t.params_json,t.config_json,t.source_start_ts,t.source_end_ts,t.source_candle_hash,now])?==1)
+}
+pub fn claim_research_task(root: &Path, _worker: &str, lease: Duration) -> Result<Option<ResearchTask>> {
+    let now = chrono::Utc::now().timestamp();
+    let mut c = open_param_db(root)?;
+    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute(
+        "UPDATE research_tasks SET status='queued',claimed_at=NULL WHERE status='running' AND updated_at<=?1",
+        params![now - lease.as_secs() as i64],
+    )?;
+    let id: Option<String> = tx
+        .query_row("SELECT id FROM research_tasks WHERE status='queued' ORDER BY created_at,id LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let Some(id) = id else {
+        tx.commit()?;
+        return Ok(None);
+    };
+    tx.execute("UPDATE research_tasks SET status='running',updated_at=?1,claimed_at=?1,attempt_count=attempt_count+1,error=NULL WHERE id=?2",params![now,id])?;
+    let t=tx.query_row("SELECT id,hypothesis_type,params_json,config_json,source_start_ts,source_end_ts,source_candle_hash,status,created_at,updated_at,claimed_at,attempt_count,error,result_manifest_ref FROM research_tasks WHERE id=?1",params![id],|r|Ok(ResearchTask{id:r.get(0)?,hypothesis_type:r.get(1)?,params_json:r.get(2)?,config_json:r.get(3)?,source_start_ts:r.get(4)?,source_end_ts:r.get(5)?,source_candle_hash:r.get(6)?,status:match r.get::<_,String>(7)?.as_str(){"queued"=>ResearchTaskStatus::Queued,"running"=>ResearchTaskStatus::Running,"completed"=>ResearchTaskStatus::Completed,"failed"=>ResearchTaskStatus::Failed,"rejected"=>ResearchTaskStatus::Rejected,"promoted"=>ResearchTaskStatus::Promoted,_=>ResearchTaskStatus::Failed},created_at:r.get(8)?,updated_at:r.get(9)?,claimed_at:r.get(10)?,attempt_count:r.get::<_,i64>(11)?as u32,error:r.get(12)?,result_manifest_ref:r.get(13)?}))?;
+    tx.commit()?;
+    Ok(Some(t))
+}
+pub fn finish_research_task(
+    root: &Path,
+    id: &str,
+    status: ResearchTaskStatus,
+    error: Option<&str>,
+    manifest: Option<&str>,
+) -> Result<bool> {
+    let c = open_param_db(root)?;
+    Ok(c.execute("UPDATE research_tasks SET status=?1,updated_at=unixepoch(),error=?2,result_manifest_ref=?3 WHERE id=?4 AND status='running'",params![status.text(),error,manifest,id])?==1)
 }
 
 /// Append an immutable machine-readable manifest for a completed replay.

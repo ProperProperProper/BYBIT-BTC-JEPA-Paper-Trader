@@ -4,6 +4,7 @@
 //! candles, the shared local paper-order state machine, and restart-safe paper
 //! execution. Live order adapters remain compiled but disabled by policy.
 
+pub mod agents;
 pub mod backtest;
 pub mod bot;
 pub mod exits;
@@ -17,6 +18,7 @@ pub mod runner;
 pub mod signals;
 pub mod storage;
 
+pub use agents::{AgentKind, AgentOrchestrator, AgentTask, SharedAgentState};
 pub use backtest::{
     parse_causal_bbo_snapshots, run_backtest, run_backtest_range, stitch_walk_forward_results, trades_to_markers,
 };
@@ -61,7 +63,8 @@ pub use parity::{
 pub use runner::{BotCommand, BotSnapshot, PaperTradingRunner};
 pub use signals::{evaluate_signals, get_market_session_phase, strategy_signal_latest, utc_to_us_eastern};
 pub use storage::{
-    LiveExecutionFill, LivePositionRisk, load_latest_unified_directional_results, load_latest_unified_promoted,
+    LiveExecutionFill, LivePositionRisk, NewResearchTask, ResearchTask, ResearchTaskStatus, claim_research_task,
+    enqueue_research_task, finish_research_task, load_latest_unified_directional_results, load_latest_unified_promoted,
     load_live_execution_fills, load_live_position_risk, load_profitable_params, load_promoted_params,
     load_promoted_params_for_direction, load_symbol_strategy, load_trading_system, load_unified_promoted_params,
     save_live_execution_fills, save_live_position_risk, save_replay_manifest, save_symbol_strategy,
