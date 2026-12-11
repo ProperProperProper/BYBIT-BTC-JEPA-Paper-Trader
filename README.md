@@ -31,6 +31,26 @@ The BTCUSDT production path does not load external-project or internet-research 
       tr-core       bars, timeframes, symbols
       tr-chart      GPU chart rendering and markers
 
+### Agent control loop
+
+The strategy runner exposes a deterministic agent layer around the existing
+paper-trading authority. `AgentOrchestrator` reads runner state, selects one
+bounded objective, records it in shared state, and publishes it in
+`BotSnapshot.agent_state`.
+
+    SHARED AGENT STATE (goals, history, current focus)
+                ^                         |
+                | read                    | update
+    STATUS AGENT <--- SALIENCE LOOP ---> EXECUTION AGENT
+                                      |
+                                      v
+                         existing paper-order engine
+
+These are coordination roles, not independent trading authorities. They cannot
+create signals, bypass completed-candle causality, override risk exits, or
+place live orders. With an open position, the loop always focuses on paper
+execution/risk observation before research.
+
 The unattended paper runner starts with the app and continues independently of the visible UI tabs. Paper fills, positions, alerts, and completed trades are restored after restart.
 
 ## Data and persistence
