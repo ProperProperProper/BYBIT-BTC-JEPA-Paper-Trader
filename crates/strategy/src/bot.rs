@@ -19,8 +19,7 @@ use crate::optimizer::{
 };
 use crate::signals::{evaluate_signals, get_market_session_phase, utc_to_us_eastern};
 use crate::storage::{
-    load_latest_unified_promoted, load_latest_unified_promoted_with_created_at, load_symbol_strategy,
-    load_trading_system, save_symbol_strategy, save_trading_system,
+    load_latest_unified_promoted, load_symbol_strategy, load_trading_system, save_symbol_strategy, save_trading_system,
 };
 use anyhow::{Result, bail};
 use chrono::Timelike;
@@ -244,6 +243,8 @@ struct PersistedPaperState {
     #[serde(default)]
     alternative_event_cursor: HashMap<String, i64>,
     #[serde(default)]
+    alternative_event_sequence: HashMap<String, (i64, usize)>,
+    #[serde(default)]
     last_backtest_completed_ts: Option<i64>,
     #[serde(default)]
     last_session_open: Option<bool>,
@@ -387,6 +388,9 @@ pub struct PaperTradingBot {
     pub pending_entries: HashMap<String, PendingPaperEntry>,
     /// Last canonical alternative-grid replay event consumed per symbol.
     pub alternative_event_cursor: HashMap<String, i64>,
+    /// Exact replay cursor. The ordinal is required because multiple fills can
+    /// legitimately share one completed-candle timestamp.
+    pub alternative_event_sequence: HashMap<String, (i64, usize)>,
     /// Accumulated 1-minute candle history per symbol (seeded with 1,000 candles, appending new ones).
     pub candle_history: HashMap<String, Vec<Bar>>,
     last_saved_1m_sig: HashMap<String, (i64, u64, u64, u64, u64, u64)>,
@@ -463,6 +467,7 @@ impl PaperTradingBot {
             last_alerted_bar_time: HashMap::new(),
             pending_entries: HashMap::new(),
             alternative_event_cursor: HashMap::new(),
+            alternative_event_sequence: HashMap::new(),
             candle_history: HashMap::new(),
             last_saved_1m_sig: HashMap::new(),
             optimization_runtime: Arc::new(OptimizationRuntime::default()),
@@ -831,12 +836,11 @@ impl PaperTradingBot {
             1,
             candles.len(),
         )?;
-        let cursor = self.alternative_event_cursor.get(symbol).copied().unwrap_or(i64::MIN);
-        for event in replay
-            .events
-            .into_iter()
-            .filter(|event| event.timestamp > cursor && event.reason.as_deref() != Some("END_OF_DATA"))
-        {
+        let legacy_cursor = self.alternative_event_cursor.get(symbol).copied().unwrap_or(i64::MIN);
+        let cursor = self.alternative_event_sequence.get(symbol).copied().unwrap_or((legacy_cursor, usize::MAX));
+        for (event_index, event) in replay.events.into_iter().enumerate().filter(|(event_index, event)| {
+            (event.timestamp, *event_index) > cursor && event.reason.as_deref() != Some("END_OF_DATA")
+        }) {
             match event.kind {
                 AlternativeGridEventKind::Entry => {
                     if self.positions.contains_key(symbol) {
@@ -907,6 +911,7 @@ impl PaperTradingBot {
                 }
             }
             self.alternative_event_cursor.insert(symbol.to_string(), event.timestamp);
+            self.alternative_event_sequence.insert(symbol.to_string(), (event.timestamp, event_index));
         }
         Ok(())
     }
@@ -935,6 +940,7 @@ impl PaperTradingBot {
             last_alerted_bar_time: self.last_alerted_bar_time.clone(),
             pending_entries: self.pending_entries.clone(),
             alternative_event_cursor: self.alternative_event_cursor.clone(),
+            alternative_event_sequence: self.alternative_event_sequence.clone(),
             last_backtest_completed_ts: self.last_backtest_completed_ts,
             last_session_open: self.last_session_open,
             strategy_lock_until_ts: self.strategy_lock_until_ts,
@@ -999,6 +1005,7 @@ impl PaperTradingBot {
         self.last_alerted_bar_time = state.last_alerted_bar_time;
         self.pending_entries = state.pending_entries.into_iter().collect();
         self.alternative_event_cursor = state.alternative_event_cursor;
+        self.alternative_event_sequence = state.alternative_event_sequence;
         // A queued entry is valid only when it contains an actual long signal
         // and points exactly to the immediately following 4-minute bucket.
         // Older builds could persist a false/stale signal here.
@@ -1134,24 +1141,22 @@ impl PaperTradingBot {
         }
         // A live position owns its entry snapshot, so do not hot-swap the
         // active strategy underneath it during a restart.  Once flat, the
-        // newest complete unified winner is authoritative; the compatibility
-        // paper config is only a fallback for a fresh/unpromoted install.
+        // persisted paper config is authoritative only when it contains the
+        // exact AlternativeGridParams produced by staged JEPA. Legacy SQLite
+        // winners and legacy paper configs are audit data, never an entry
+        // strategy.
         let strat = load_symbol_strategy(&self.config_root, &self.active_symbol)?;
-        let sqlite_winner = load_latest_unified_promoted_with_created_at(&self.config_root, &self.active_symbol);
-        let paper_updated_at = chrono::DateTime::parse_from_rfc3339(&strat.updated_at)
-            .map(|timestamp| timestamp.timestamp())
-            .unwrap_or_default();
-        // SQLite is authoritative only when its promotion is newer than the
-        // operator-visible paper config. A stale winner must not shadow a
-        // newer paper promotion on restart.
-        if let Some((interval, long_params, _short_params, _result, created_at)) = sqlite_winner
-            && created_at > paper_updated_at
-        {
-            self.active_interval = normalize_strategy_interval(interval);
-            self.active_params = long_params;
-        } else {
+        if let Some(alternative_params) = strat.alternative_params {
             self.active_interval = normalize_strategy_interval(strat.interval);
             self.active_params = strat.params;
+            self.active_alternative_params = Some(alternative_params);
+        } else {
+            // Keep the legacy projection visible for diagnostics, but make
+            // the executable strategy empty. The paper loop requires the
+            // exact JEPA representation before it can create a new entry.
+            self.active_interval = normalize_strategy_interval(strat.interval);
+            self.active_params = strat.params;
+            self.active_alternative_params = None;
         }
         self.sync_active_projections();
         let pos_str = if self.position_qty > 0.0 {
