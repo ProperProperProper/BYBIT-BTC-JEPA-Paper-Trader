@@ -103,6 +103,22 @@ pub struct StagedResearchTelemetry {
     pub report_path: Option<String>,
     pub backtest_report_path: Option<String>,
     pub error: Option<String>,
+    /// Wall-clock lifecycle markers (Unix seconds), so the UI can expose stale state.
+    #[serde(default)]
+    pub started_at_ts: Option<i64>,
+    #[serde(default)]
+    pub updated_at_ts: Option<i64>,
+    #[serde(default)]
+    pub completed_at_ts: Option<i64>,
+    /// Exact five-day replay boundaries used by this run.
+    #[serde(default)]
+    pub window_start_ts: Option<i64>,
+    #[serde(default)]
+    pub development_end_ts: Option<i64>,
+    #[serde(default)]
+    pub oos_start_ts: Option<i64>,
+    #[serde(default)]
+    pub window_end_ts: Option<i64>,
 }
 
 impl Default for StagedResearchTelemetry {
@@ -125,12 +141,20 @@ impl Default for StagedResearchTelemetry {
             report_path: None,
             backtest_report_path: None,
             error: None,
+            started_at_ts: None,
+            updated_at_ts: None,
+            completed_at_ts: None,
+            window_start_ts: None,
+            development_end_ts: None,
+            oos_start_ts: None,
+            window_end_ts: None,
         }
     }
 }
 
 impl StagedResearchTelemetry {
     pub fn begin(&mut self, report_path: impl Into<String>) {
+        let now = chrono::Utc::now().timestamp();
         *self = Self {
             phase: StagedResearchPhase::Running,
             current_stage: Some(ResearchStageKind::EntryFinalists),
@@ -142,6 +166,8 @@ impl StagedResearchTelemetry {
             backtest_report_path: None,
             ..Self::default()
         };
+        self.started_at_ts = Some(now);
+        self.updated_at_ts = Some(now);
     }
 
     pub fn complete(&mut self, report: &StagedResearchReport) {
@@ -167,12 +193,18 @@ impl StagedResearchTelemetry {
             "Not attempted by telemetry plumbing; existing guarded paper promotion is the sole activation path"
                 .to_string();
         self.error = None;
+        self.window_start_ts = Some(report.window.start_ts);
+        self.development_end_ts = Some(report.window.development_end_ts);
+        self.oos_start_ts = Some(report.window.oos_start_ts);
+        self.window_end_ts = Some(report.window.end_ts);
+        self.updated_at_ts = Some(chrono::Utc::now().timestamp());
     }
 
     pub fn enter_stage(&mut self, stage: ResearchStageKind) {
         self.phase = StagedResearchPhase::Running;
         self.current_stage = Some(stage);
         self.current_stage_name = stage.label().to_string();
+        self.updated_at_ts = Some(chrono::Utc::now().timestamp());
     }
 
     pub fn update_oos(&mut self, result: &BacktestResult) {
@@ -185,12 +217,16 @@ impl StagedResearchTelemetry {
             fill_count: result.exit_fill_count(),
             weak_evidence: campaign_count < 20,
         });
+        self.updated_at_ts = Some(chrono::Utc::now().timestamp());
     }
 
     pub fn finish(&mut self) {
         self.phase = StagedResearchPhase::Completed;
         self.current_stage = None;
         self.current_stage_name = "completed".to_string();
+        let now = chrono::Utc::now().timestamp();
+        self.completed_at_ts = Some(now);
+        self.updated_at_ts = Some(now);
     }
 
     pub fn set_promotion(&mut self, status: StagedPromotionStatus, detail: impl Into<String>) {
@@ -205,6 +241,7 @@ impl StagedResearchTelemetry {
         self.error = Some(error.into());
         self.promotion_status = StagedPromotionStatus::NotAttempted;
         self.promotion_detail = "Not attempted because staged research failed".to_string();
+        self.updated_at_ts = Some(chrono::Utc::now().timestamp());
     }
 }
 

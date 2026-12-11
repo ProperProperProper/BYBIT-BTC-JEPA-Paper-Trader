@@ -1286,6 +1286,43 @@ mod tests {
     }
 
     #[test]
+    fn isolated_leverage_drawdown_math_is_explicit_and_not_spot_sized() {
+        // With 95% allocation and 11x isolated leverage, a $100 account has
+        // about $1,045 of underlying exposure. An 8% adverse move therefore
+        // marks roughly $83.60 against the account, or 83.6% DD.
+        // The replay's equity function must add margin back before marking
+        // unrealised PnL; otherwise leverage would be applied twice.
+        let capital = 100.0;
+        let leverage = tr_data::ISOLATED_LEVERAGE as f64;
+        let allocation = 0.95;
+        let entry = 100.0;
+        let qty = capital * allocation * leverage / entry;
+        let marked = equity(
+            capital - entry * qty / leverage,
+            Some(&OpenPosition {
+                entry_ts: 0,
+                entry_price: entry,
+                initial_qty: qty,
+                qty,
+                entry_fee: 0.0,
+                tp_levels: vec![],
+                sl_levels: vec![],
+                next_tp: 0,
+                next_sl: 0,
+                peak_close: entry,
+                hold_bars: 0,
+                ratchet_stop: None,
+            }),
+            92.0,
+            leverage,
+        );
+        let expected = capital * (1.0 - allocation * leverage * 0.08);
+        assert!((marked - expected).abs() < 1e-9, "marked={marked} expected={expected}");
+        let dd = (capital - marked) / capital * 100.0;
+        assert!((dd - 83.6).abs() < 1e-9, "dd={dd}");
+    }
+
+    #[test]
     fn event_stream_reconstructs_trade_results() {
         let mut params = base();
         params.construction = GridConstruction::Percentage { spacing_pct: 0.005 };

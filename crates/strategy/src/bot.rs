@@ -1427,7 +1427,15 @@ impl PaperTradingBot {
             capital: self.total_super_balance.max(DEFAULT_TESTING_BALANCE),
             allocation: tr_data::EXECUTION_ALLOCATION,
             slippage_bps: tr_data::BACKTEST_SLIPPAGE_BPS,
-            commission: tr_data::EXECUTION_COMMISSION,
+            // Persist the effective taker fee, not the zero-valued override
+            // sentinel.  A zero override still falls back to this fee inside
+            // the canonical replay, but recording zero made the dashboard
+            // appear to show a fee-free backtest.
+            commission: if tr_data::EXECUTION_COMMISSION > 0.0 {
+                tr_data::EXECUTION_COMMISSION
+            } else {
+                tr_data::TAKER_FEE_RATE
+            },
             ..Default::default()
         };
         let research = crate::staged_research::run_staged_research(

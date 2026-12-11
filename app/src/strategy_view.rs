@@ -309,10 +309,11 @@ fn jepa_research_panel(ui: &mut Ui, staged: &tr_strategy::StagedResearchTelemetr
         for stage in &staged.stages {
             ui.label(
                 RichText::new(format!(
-                    "{} · candidates {}/{} · finalists {}{}",
+                    "{} · candidates {}/{} · {} {}{}",
                     stage.stage_name,
                     stage.candidates_evaluated,
                     stage.candidates_requested,
+                    if stage.uses_untouched_oos { "confirmed" } else { "finalists" },
                     stage.finalist_count,
                     if stage.uses_untouched_oos { " · untouched OOS" } else { "" }
                 ))
@@ -783,7 +784,12 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             columns[0].group(|ui| {
                 ui.label(RichText::new("SEARCH / OOS RESULT").font(ui_font(11.0)).strong().color(text()));
                 for stage in &snap.staged_research.stages {
-                    ui.label(RichText::new(format!("{}: {}/{} evaluated · {} finalists{}", stage.stage_name, stage.candidates_evaluated, stage.candidates_requested, stage.finalist_count, if stage.uses_untouched_oos { " · OOS" } else { "" })).font(mono(9.5)).color(text()));
+                    let selection = if stage.uses_untouched_oos {
+                        "confirmation only · no OOS ranking".to_string()
+                    } else {
+                        format!("{} finalists", stage.finalist_count)
+                    };
+                    ui.label(RichText::new(format!("{}: {}/{} evaluated · {}{}", stage.stage_name, stage.candidates_evaluated, stage.candidates_requested, selection, if stage.uses_untouched_oos { " · untouched OOS" } else { "" })).font(mono(9.5)).color(text()));
                 }
                 if let Some(oos) = &snap.staged_research.oos {
                     ui.label(RichText::new(format!("OOS: {:+.2}% · PF {:.2} · DD {:.2}% · campaigns {} · fills {}", oos.total_return_pct, oos.profit_factor, oos.max_drawdown_pct, oos.campaign_count, oos.fill_count)).font(mono(9.5)).color(if oos.weak_evidence { amber() } else { text() }));
