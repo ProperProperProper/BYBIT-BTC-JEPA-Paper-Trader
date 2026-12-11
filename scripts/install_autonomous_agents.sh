@@ -50,9 +50,19 @@ EOF
 launchctl bootout "gui/$UID_NOW/com.properproper.bybit-jepa-worker" 2>/dev/null || true
 launchctl bootout "gui/$UID_NOW/com.properproper.bybit-btc-app" 2>/dev/null || true
 launchctl bootout "gui/$UID_NOW/com.properproper.bybit-health-check" 2>/dev/null || true
-launchctl bootstrap "gui/$UID_NOW" "$AGENTS/com.properproper.bybit-btc-app.plist"
-launchctl bootstrap "gui/$UID_NOW" "$AGENTS/com.properproper.bybit-jepa-worker.plist"
-launchctl bootstrap "gui/$UID_NOW" "$AGENTS/com.properproper.bybit-health-check.plist"
+sleep 1
+bootstrap() {
+  local plist="$1"
+  for attempt in 1 2 3; do
+    launchctl bootstrap "gui/$UID_NOW" "$plist" 2>/dev/null && return 0
+    sleep 1
+  done
+  echo "failed to bootstrap launch agent: $plist" >&2
+  return 1
+}
+bootstrap "$AGENTS/com.properproper.bybit-btc-app.plist"
+bootstrap "$AGENTS/com.properproper.bybit-jepa-worker.plist"
+bootstrap "$AGENTS/com.properproper.bybit-health-check.plist"
 launchctl kickstart -k "gui/$UID_NOW/com.properproper.bybit-jepa-worker"
 launchctl kickstart -k "gui/$UID_NOW/com.properproper.bybit-btc-app"
 echo "Autonomous app and JEPA/Codex agents installed and started."
