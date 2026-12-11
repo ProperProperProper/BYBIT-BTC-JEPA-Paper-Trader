@@ -332,6 +332,8 @@ pub struct SymbolPaperConfig {
     #[serde(default)]
     pub campaign_replay_origin_ts: Option<i64>,
     #[serde(default)]
+    pub campaign_replay_activation_ts: Option<i64>,
+    #[serde(default)]
     pub run_id: String,
     #[serde(default)]
     pub updated_at: String,

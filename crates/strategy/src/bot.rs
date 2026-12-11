@@ -226,6 +226,8 @@ struct PersistedPaperState {
     active_alternative_params: Option<AlternativeGridParams>,
     #[serde(default)]
     campaign_replay_origin_ts: Option<i64>,
+    #[serde(default)]
+    campaign_replay_activation_ts: Option<i64>,
     running: bool,
     positions: HashMap<String, PaperPosition>,
     #[serde(default)]
@@ -368,6 +370,7 @@ pub struct PaperTradingBot {
     pub active_alternative_params: Option<AlternativeGridParams>,
     /// Fixed completed-4m origin of the promoted staged campaign.
     pub campaign_replay_origin_ts: Option<i64>,
+    pub campaign_replay_activation_ts: Option<i64>,
     pub session_phase: MarketSessionPhase,
     pub running: bool,
     /// Active positions tracked by symbol. Invariant: at most ONE BTCUSDT position globally.
@@ -452,6 +455,7 @@ impl PaperTradingBot {
             active_params: StrategyParams::default(),
             active_alternative_params: None,
             campaign_replay_origin_ts: None,
+            campaign_replay_activation_ts: None,
             session_phase: MarketSessionPhase::OpenSessionActive,
             running: true,
             positions: HashMap::new(),
@@ -846,8 +850,11 @@ impl PaperTradingBot {
         )?;
         let legacy_cursor = self.alternative_event_cursor.get(symbol).copied().unwrap_or(i64::MIN);
         let cursor = self.alternative_event_sequence.get(symbol).copied().unwrap_or((legacy_cursor, usize::MAX));
+        let activation_ts = self.campaign_replay_activation_ts.unwrap_or(i64::MIN);
         for (event_index, event) in replay.events.into_iter().enumerate().filter(|(event_index, event)| {
-            (event.timestamp, *event_index) > cursor && event.reason.as_deref() != Some("END_OF_DATA")
+            (event.timestamp, *event_index) > cursor
+                && event.timestamp > activation_ts
+                && event.reason.as_deref() != Some("END_OF_DATA")
         }) {
             match event.kind {
                 AlternativeGridEventKind::Entry => {
@@ -935,6 +942,7 @@ impl PaperTradingBot {
             active_params: self.active_params.clone(),
             active_alternative_params: self.active_alternative_params,
             campaign_replay_origin_ts: self.campaign_replay_origin_ts,
+            campaign_replay_activation_ts: self.campaign_replay_activation_ts,
             running: self.running,
             positions: self.positions.clone(),
             paper_orders: self.paper_orders.clone(),
@@ -972,6 +980,7 @@ impl PaperTradingBot {
         self.active_params = state.active_params;
         self.active_alternative_params = state.active_alternative_params;
         self.campaign_replay_origin_ts = state.campaign_replay_origin_ts;
+        self.campaign_replay_activation_ts = state.campaign_replay_activation_ts;
         // Migrate older persisted BTC paper states that predate mandatory
         // trailing protection. Existing state must not silently disable the
         // new risk layer after a restart.
@@ -1206,6 +1215,7 @@ impl PaperTradingBot {
             params: StrategyParams::default(),
             alternative_params: None,
             campaign_replay_origin_ts: None,
+            campaign_replay_activation_ts: None,
             run_id: format!("{}-INIT", normalized.replace('.', "-")),
             updated_at: chrono::Utc::now().to_rfc3339(),
         });
@@ -1216,11 +1226,13 @@ impl PaperTradingBot {
             self.active_params = long_params;
             self.active_alternative_params = strat.alternative_params;
             self.campaign_replay_origin_ts = strat.campaign_replay_origin_ts;
+            self.campaign_replay_activation_ts = strat.campaign_replay_activation_ts;
         } else {
             self.active_interval = normalize_strategy_interval(strat.interval);
             self.active_params = strat.params;
             self.active_alternative_params = strat.alternative_params;
             self.campaign_replay_origin_ts = strat.campaign_replay_origin_ts;
+            self.campaign_replay_activation_ts = strat.campaign_replay_activation_ts;
         }
 
         self.sync_active_projections();
@@ -1284,6 +1296,7 @@ impl PaperTradingBot {
             params: params.clone(),
             alternative_params: None,
             campaign_replay_origin_ts: None,
+            campaign_replay_activation_ts: None,
             run_id: format!("{}-SWEEP-{}", bybit_sym.replace('.', "-"), chrono::Utc::now().format("%Y%m%d-%H%M%S")),
             updated_at: chrono::Utc::now().to_rfc3339(),
         };
@@ -1343,6 +1356,7 @@ impl PaperTradingBot {
                     .ok_or_else(|| anyhow::anyhow!("staged winner combination evidence missing"))?,
             ),
             campaign_replay_origin_ts: Some(report.start_ts),
+            campaign_replay_activation_ts: Some(report.end_ts),
             run_id: format!("{}-STAGED-{}", report.symbol, chrono::Utc::now().timestamp()),
             updated_at: chrono::Utc::now().to_rfc3339(),
         };
@@ -1351,6 +1365,7 @@ impl PaperTradingBot {
         self.active_params = config.params;
         self.active_alternative_params = config.alternative_params;
         self.campaign_replay_origin_ts = config.campaign_replay_origin_ts;
+        self.campaign_replay_activation_ts = config.campaign_replay_activation_ts;
         self.last_strategy_promotion_ts = Some(chrono::Utc::now().timestamp());
         self.sync_active_projections();
         self.persist_state()
@@ -2649,6 +2664,7 @@ impl PaperTradingBot {
                                 params: winner_long.clone(),
                                 alternative_params: None,
                                 campaign_replay_origin_ts: None,
+                                campaign_replay_activation_ts: None,
                                 run_id: format!(
                                     "{}-SWEEP-{}",
                                     norm_sym.replace('.', "-"),
