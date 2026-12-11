@@ -48,9 +48,13 @@ count, parameters, ledger, and completion status. A selected candidate receives
 one continuous chronological replay over the full five-day scored window; fold
 curves must not be presented as a substitute for that replay.
 
-Promotion follows the current project rule: at least one completed profitable
-trade and zero losing trades after costs. Trade count, drawdown, holdout and
-cost-sensitivity metrics remain visible telemetry and are not silently omitted.
+Canonical promotion requires a matching paper executor/configuration and its
+evidence gate. The BTC staged path additionally requires at least 20 untouched
+OOS campaigns, positive return, profit factor >= 1, drawdown <= 20%, and strict
+baseline improvement. Structurally different grid/equation research remains
+research-only until the paper adapter is exact. Trade count, drawdown, holdout
+and cost-sensitivity metrics remain visible telemetry and are not silently
+omitted.
 
 ## Safety status
 

@@ -21,6 +21,9 @@ use tr_core::Bar;
 
 pub const STAGED_INTERVAL_MINUTES: usize = 4;
 pub const STAGED_SELECTION_CANDLE_COUNT: usize = FIVE_DAY_4M_CANDLE_COUNT - FINAL_OOS_CANDLE_COUNT;
+/// Candles retained for indicator warm-up but excluded from all scored replay.
+/// This matches the four-stage JEPA research contract.
+pub const STAGED_WARMUP_CANDLE_COUNT: usize = crate::staged_research::STAGED_RESEARCH_WARMUP_START;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StagedSearchStage {
@@ -198,7 +201,8 @@ pub fn run_staged_backtest(
     let mut entry_search = Vec::with_capacity(config.entry_candidates.len());
     for (index, entry) in config.entry_candidates.iter().copied().enumerate() {
         let params = AlternativeGridParams { entry, ..config.baseline };
-        let result = replay(symbol, candles, 1, STAGED_SELECTION_CANDLE_COUNT, params, config)?;
+        let result =
+            replay(symbol, candles, STAGED_WARMUP_CANDLE_COUNT, STAGED_SELECTION_CANDLE_COUNT, params, config)?;
         entry_search.push(candidate_result(StagedSearchStage::EntryOnly, index, params, &result));
     }
     let selected_entry = select_best(&mut entry_search)?;
@@ -206,14 +210,16 @@ pub fn run_staged_backtest(
     let mut exit_search = Vec::with_capacity(config.exit_candidates.len());
     for (index, exit) in config.exit_candidates.iter().copied().enumerate() {
         let params = AlternativeGridParams { entry: selected_entry.params.entry, exits: exit, ..config.baseline };
-        let result = replay(symbol, candles, 1, STAGED_SELECTION_CANDLE_COUNT, params, config)?;
+        let result =
+            replay(symbol, candles, STAGED_WARMUP_CANDLE_COUNT, STAGED_SELECTION_CANDLE_COUNT, params, config)?;
         exit_search.push(candidate_result(StagedSearchStage::ExitOnly, index, params, &result));
     }
     let selected_exit = select_best(&mut exit_search)?;
 
     let mut combination_search = Vec::with_capacity(config.combination_candidates.len());
     for (index, params) in config.combination_candidates.iter().copied().enumerate() {
-        let result = replay(symbol, candles, 1, STAGED_SELECTION_CANDLE_COUNT, params, config)?;
+        let result =
+            replay(symbol, candles, STAGED_WARMUP_CANDLE_COUNT, STAGED_SELECTION_CANDLE_COUNT, params, config)?;
         combination_search.push(candidate_result(StagedSearchStage::Combination, index, params, &result));
     }
     let selected_combination = select_best(&mut combination_search)?;
@@ -530,6 +536,8 @@ mod tests {
         assert_eq!(report.final_oos_candle_count, 600);
         assert!(report.final_oos.untouched);
         assert!(!report.paper_execution_compatible);
+        assert!(STAGED_WARMUP_CANDLE_COUNT < report.selection_candle_count);
+        assert!(report.entry_search.iter().all(|candidate| candidate.params.validate().is_ok()));
         assert_eq!(report.final_oos.selection_candle_end_exclusive, 1200);
         assert_eq!(report.final_oos.oos_candle_start, 1200);
         assert_eq!(report.combination_search.iter().filter(|item| item.selected).count(), 1);

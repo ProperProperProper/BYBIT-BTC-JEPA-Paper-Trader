@@ -1,5 +1,10 @@
 # Bybit BTC JEPA Paper Trader
 
+Repository hygiene: generated runtime state, logs, databases, local credentials,
+coverage output, and editor swap files are intentionally ignored. Do not add
+those files to commits; use the documented Keychain-backed configuration for
+credentials and keep research artifacts outside the source tree.
+
 Rust/macOS desktop terminal and research engine for BTCUSDT USDT-margined linear perpetuals on Bybit.
 
 The local paper engine is the sole execution authority. The application is

@@ -8,7 +8,6 @@ pub mod agents;
 pub mod alternative_grid;
 pub mod backtest;
 pub mod bot;
-pub mod ema_cross_grid;
 pub mod ema_grid_entries;
 pub mod ema_grid_optimizer;
 pub mod equation;
@@ -47,10 +46,6 @@ pub use backtest::{
 pub use bot::{
     PaperAccountSnapshot, PaperChartState, PaperTradingBot, PortfolioCullReport, load_paper_account_snapshot,
     load_paper_chart_state, publish_remote_alert,
-};
-pub use ema_cross_grid::{
-    EMA_GRID_CROSS_DOWN_TP_BOUNDS, EMA_GRID_FAST_BOUNDS, EMA_GRID_LEVEL_BOUNDS, EMA_GRID_SLOW_BOUNDS,
-    EMA_GRID_STEP_BOUNDS, EmaCrossGridParams, run_ema_cross_grid_backtest,
 };
 pub use ema_grid_entries::{
     AlternativeEmaGridCandidate, AlternativeEntryFamily, AlternativeEntryFamilyKind, AlternativeEntrySearchSpace,

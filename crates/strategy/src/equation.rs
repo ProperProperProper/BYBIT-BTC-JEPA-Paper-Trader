@@ -524,6 +524,16 @@ impl<'a> EquationContext<'a> {
         self.evaluate_at(expression, self.features.len() - 1)
     }
 
+    /// Evaluate at a completed-candle index using the same feature-aware AST
+    /// semantics as [`Self::evaluate`].
+    pub fn evaluate_at_completed(&self, expression: &EquationExpr, index: usize) -> Result<f64, String> {
+        expression.validate(0)?;
+        if index >= self.features.len() {
+            return Err("equation completed-candle index is out of range".into());
+        }
+        self.evaluate_at(expression, index)
+    }
+
     /// Validates and evaluates a complete JEPA rewrite.  Callers must provide
     /// bounds for every literal/window so the rewrite is searchable and can be
     /// included in the caller's causal backtest manifest.

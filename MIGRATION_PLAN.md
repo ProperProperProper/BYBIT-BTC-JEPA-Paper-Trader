@@ -28,11 +28,13 @@ stop/target bracket, conservative collision ordering, cancellation, end-of-data
 handling, and restart reconciliation. Grid crossings are not independent signal
 or exit triggers.
 
-The optimizer uses the same causal replay contract as paper execution, searches
-the fixed 4m interval, scores the trailing five days plus indicator warmup, and
-promotes only a result with at least one completed profitable trade and zero
-losing trades. A cleared
-or unqualified research store does not authorize paper entry.
+The canonical optimizer uses the same causal replay contract as paper
+execution, searches the fixed 4m interval, scores the trailing five days plus
+indicator warmup, and promotes only an exact paper-compatible result that
+passes its evidence gate. The BTC staged path additionally requires untouched
+OOS evidence with at least 20 campaigns, positive return, PF >= 1, DD <= 20%,
+and strict baseline improvement. A cleared or unqualified research store does
+not authorize paper entry.
 
 ## Intentionally retained compatibility code
 

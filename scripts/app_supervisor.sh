@@ -26,6 +26,27 @@ while true; do
         continue
     fi
 
+    # A supervisor can be bootstrapped while LaunchServices still owns an
+    # already-running GUI instance (for example after a manual `open -a`).
+    # Never create a second AppKit process; wait for the existing exact binary
+    # to exit and then take ownership of the next restart.
+    existing_pid="$(ps -axo pid=,command= | awk -v executable="$BIN" '
+        index($0, executable) {
+            pid=$1
+            sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "")
+            if ($0 == executable) { print pid; exit }
+        }
+    ' | head -n 1)"
+    if [[ "$existing_pid" =~ ^[0-9]+$ ]] && [[ "$existing_pid" != "$$" ]]; then
+        printf '[%s] supervisor found existing app pid %s; waiting instead of duplicating it\n' \
+            "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$existing_pid" >> "$DATA_ROOT/trader.log"
+        printf '%s\n' "$existing_pid" > "$PID_FILE"
+        while kill -0 "$existing_pid" 2>/dev/null; do
+            sleep 2
+        done
+        continue
+    fi
+
     # Own the GUI process directly from launchd. Waiting on the child keeps it
     # attached to this supervisor and prevents detached-shell races, duplicate
     # LaunchServices registrations, and AppKit Abort trap: 6 failures.
@@ -33,10 +54,14 @@ while true; do
     # PID for health checks and remove it only after the child has exited.
     "$BIN" >> "$DATA_ROOT/trader.log" 2>&1 &
     child_pid=$!
+    printf '[%s] supervisor started app pid %s\n' \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$child_pid" >> "$DATA_ROOT/trader.log"
     printf '%s\n' "$child_pid" > "$PID_FILE"
     wait "$child_pid" || true
     if [[ "$(cat "$PID_FILE" 2>/dev/null || true)" == "$child_pid" ]]; then
         rm -f "$PID_FILE"
     fi
+    printf '[%s] app pid %s exited; supervisor restarting after delay\n' \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$child_pid" >> "$DATA_ROOT/trader.log"
     sleep 2
 done

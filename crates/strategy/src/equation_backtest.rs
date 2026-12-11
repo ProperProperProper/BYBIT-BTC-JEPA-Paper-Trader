@@ -6,10 +6,12 @@
 //! the shared paper order engine and risk tracker own protective execution.
 
 use crate::agents::{EquationExpr, EquationRewrite};
+use crate::equation::EquationContext;
 use crate::exits::{
     AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
     long_stop_fill_price, long_trigger_fill_price,
 };
+use crate::jepa::{FEATURE_COUNT, JepaFeatures, JepaRegime, features_at};
 use crate::model::{BacktestResult, StrategyParams, Trade, TradeDirection};
 use tr_core::Bar;
 
@@ -47,9 +49,23 @@ pub fn run_equation_backtest(
     let mut pending_ts = None;
     let mut engine = PaperOrderEngine::default();
     let mut trades = Vec::new();
+    let mut peak_equity = capital;
+    let mut max_drawdown = 0.0_f64;
     let slip = slippage_bps.max(0.0) / 10_000.0;
     let fee_rate = if commission > 0.0 { commission } else { tr_data::TAKER_FEE_RATE };
     let is_short = params.direction == TradeDirection::Short;
+    let feature_history = candles
+        .iter()
+        .enumerate()
+        .map(|(index, _)| {
+            features_at(candles, index)
+                .unwrap_or(JepaFeatures { values: [0.0; FEATURE_COUNT], regime: JepaRegime::Unknown })
+        })
+        .collect::<Vec<_>>();
+    let context = EquationContext::new(&feature_history, candles)?;
+    let equation_warmup = expression_history(&rewrite.entry_long)
+        .max(rewrite.entry_short.as_ref().map_or(0, expression_history))
+        .max(expression_history(&rewrite.exit));
 
     for (i, candle) in candles.iter().enumerate() {
         let execute = pending;
@@ -62,7 +78,8 @@ pub fn run_equation_backtest(
             let risk = [candle.low, candle.high].into_iter().find_map(|p| t.evaluate_intrabar_exit(p).map(|r| (r, p)));
             let (risk_reason, risk_price) = risk
                 .map_or((None, None), |(reason, price)| (Some(reason), Some(t.executable_exit_price(reason, price))));
-            let equation_exit = eval(&rewrite.exit, candles, i)?.is_sign_positive();
+            let equation_exit =
+                i + 1 >= equation_warmup && context.evaluate_at_completed(&rewrite.exit, i)?.is_sign_positive();
             let action = adaptive_exit_decision(AdaptiveExitInput {
                 entry_price: entry,
                 current_price: risk_price.unwrap_or(candle.close),
@@ -169,10 +186,19 @@ pub fn run_equation_backtest(
             } else {
                 &rewrite.entry_long
             };
-            if eval(entry_expr, candles, i)?.is_sign_positive() {
+            if i + 1 >= equation_warmup && context.evaluate_at_completed(entry_expr, i)?.is_sign_positive() {
                 pending = true;
                 pending_ts = Some(candle.ts);
             }
+        }
+
+        // Mark the account at every completed candle.  Cash excludes the
+        // isolated margin while a position is open, so add that margin back
+        // and mark the unrealised PnL before measuring drawdown.
+        let equity = marked_equity(cash, qty, entry, candle.close, is_short);
+        peak_equity = peak_equity.max(equity);
+        if peak_equity > 0.0 {
+            max_drawdown = max_drawdown.max((peak_equity - equity) / peak_equity * 100.0);
         }
     }
     if qty > 0.0 {
@@ -204,6 +230,11 @@ pub fn run_equation_backtest(
             reason: "END_OF_DATA".into(),
             strategy_snapshot: None,
         });
+        let equity = marked_equity(cash, 0.0, 0.0, last.close, is_short);
+        peak_equity = peak_equity.max(equity);
+        if peak_equity > 0.0 {
+            max_drawdown = max_drawdown.max((peak_equity - equity) / peak_equity * 100.0);
+        }
     }
     let wins = trades.iter().filter(|t| t.net_pnl > 0.0).count();
     let result_return = (cash / capital - 1.0) * 100.0;
@@ -216,7 +247,7 @@ pub fn run_equation_backtest(
         total_return_pct: result_return,
         win_rate: if trades.is_empty() { 0.0 } else { wins as f64 / trades.len() as f64 * 100.0 },
         profit_factor: if gross_loss > 0.0 { gross_profit / gross_loss } else { 0.0 },
-        max_drawdown: 0.0,
+        max_drawdown,
         total_trades: trades.len(),
         sharpe: 0.0,
         ending_equity: cash,
@@ -225,63 +256,34 @@ pub fn run_equation_backtest(
     })
 }
 
-fn eval(expr: &EquationExpr, candles: &[Bar], at: usize) -> Result<f64, String> {
-    let value = match expr {
-        EquationExpr::Feature(name) => feature(name, candles, at)?,
-        EquationExpr::Constant(v) => *v,
-        EquationExpr::Add(a, b) => eval(a, candles, at)? + eval(b, candles, at)?,
-        EquationExpr::Sub(a, b) => eval(a, candles, at)? - eval(b, candles, at)?,
-        EquationExpr::Mul(a, b) => eval(a, candles, at)? * eval(b, candles, at)?,
-        EquationExpr::Div(a, b) => {
-            let d = eval(b, candles, at)?;
-            if d.abs() < f64::EPSILON { 0.0 } else { eval(a, candles, at)? / d }
-        }
-        EquationExpr::Min(a, b) => eval(a, candles, at)?.min(eval(b, candles, at)?),
-        EquationExpr::Max(a, b) => eval(a, candles, at)?.max(eval(b, candles, at)?),
-        EquationExpr::Abs(a) => eval(a, candles, at)?.abs(),
-        EquationExpr::Lag(a, n) => eval(a, candles, at.saturating_sub(*n))?,
-        EquationExpr::Sma(a, n) => average(expr_values(a, candles, at + 1 - (*n).min(at + 1), at + 1)?)?,
-        EquationExpr::Ema(a, n) => ema(expr_values(a, candles, 0, at + 1)?, *n),
-        EquationExpr::Atr(n) => atr(candles, at, *n),
-    };
-    value.is_finite().then_some(value).ok_or_else(|| "equation produced non-finite value".into())
+fn marked_equity(cash: f64, qty: f64, entry: f64, mark: f64, is_short: bool) -> f64 {
+    if qty <= 0.0 {
+        return cash;
+    }
+    let margin = entry * qty / tr_data::ISOLATED_LEVERAGE as f64;
+    let unrealised = if is_short { (entry - mark) * qty } else { (mark - entry) * qty };
+    cash + margin + unrealised
 }
 
-fn expr_values(expr: &EquationExpr, candles: &[Bar], start: usize, end: usize) -> Result<Vec<f64>, String> {
-    (start..end).map(|i| eval(expr, candles, i)).collect()
-}
-fn average(values: Vec<f64>) -> Result<f64, String> {
-    (!values.is_empty()).then_some(values.iter().sum::<f64>() / values.len() as f64).ok_or_else(|| "empty SMA".into())
-}
-fn ema(values: Vec<f64>, period: usize) -> f64 {
-    let alpha = 2.0 / (period as f64 + 1.0);
-    values.into_iter().fold(0.0, |state, v| if state == 0.0 { v } else { alpha * v + (1.0 - alpha) * state })
-}
-fn feature(name: &str, candles: &[Bar], at: usize) -> Result<f64, String> {
-    let c = candles.get(at).ok_or_else(|| "feature index out of range".to_string())?;
-    match name {
-        "open" => Ok(c.open),
-        "high" => Ok(c.high),
-        "low" => Ok(c.low),
-        "close" => Ok(c.close),
-        "volume" => Ok(c.volume),
-        "hlc3" => Ok(c.hlc3()),
-        "return" => Ok(if at == 0 { 0.0 } else { c.close / candles[at - 1].close - 1.0 }),
-        "canonical_entry_signal" | "canonical_protective_exit" => Ok(0.0),
-        _ => Err(format!("unsupported equation feature: {name}")),
+fn expression_history(expression: &EquationExpr) -> usize {
+    match expression {
+        EquationExpr::Feature(_) | EquationExpr::Constant(_) => 1,
+        EquationExpr::Add(left, right)
+        | EquationExpr::Sub(left, right)
+        | EquationExpr::Mul(left, right)
+        | EquationExpr::Div(left, right)
+        | EquationExpr::Min(left, right)
+        | EquationExpr::Max(left, right) => expression_history(left).max(expression_history(right)),
+        EquationExpr::Abs(inner) => expression_history(inner),
+        EquationExpr::Lag(inner, window) => expression_history(inner).saturating_add(*window),
+        // A rolling operator evaluates its child at every position in the
+        // window.  Nested lag/rolling expressions therefore need the child's
+        // history plus the outer window, not merely the larger of the two.
+        EquationExpr::Sma(inner, window) | EquationExpr::Ema(inner, window) => {
+            expression_history(inner).saturating_add(window.saturating_sub(1))
+        }
+        EquationExpr::Atr(window) => (*window).max(2),
     }
-}
-fn atr(candles: &[Bar], at: usize, period: usize) -> f64 {
-    let start = at.saturating_add(1).saturating_sub(period);
-    let mut sum = 0.0;
-    let mut count = 0;
-    for i in start..=at {
-        let prev = i.checked_sub(1).map(|j| candles[j].close).unwrap_or(candles[i].open);
-        sum +=
-            (candles[i].high - candles[i].low).max((candles[i].high - prev).abs()).max((candles[i].low - prev).abs());
-        count += 1;
-    }
-    sum / count as f64
 }
 
 /// Bounds attached to every literal/window in a generated equation.
@@ -455,17 +457,53 @@ mod tests {
     }
     #[test]
     fn rolling_and_division_are_safe() {
-        let bars = vec![Bar::new(1, 1.0, 2.0, 0.5, 1.0, 1.0)];
+        let bars = vec![Bar::new(1, 1.0, 2.0, 0.5, 1.0, 1.0), Bar::new(2, 1.0, 2.0, 0.5, 1.0, 1.0)];
+        let features = bars
+            .iter()
+            .enumerate()
+            .map(|(index, _)| {
+                features_at(&bars, index)
+                    .unwrap_or(JepaFeatures { values: [0.0; FEATURE_COUNT], regime: JepaRegime::Unknown })
+            })
+            .collect::<Vec<_>>();
+        let context = EquationContext::new(&features, &bars).unwrap();
         let e = EquationExpr::Sma(Box::new(EquationExpr::Feature("close".into())), 2);
-        assert_eq!(eval(&e, &bars, 0).unwrap(), 1.0);
-        assert_eq!(
-            eval(
-                &EquationExpr::Div(Box::new(EquationExpr::Constant(1.0)), Box::new(EquationExpr::Constant(0.0))),
-                &bars,
-                0
-            )
-            .unwrap(),
-            0.0
+        assert!(context.evaluate_at_completed(&e, 0).is_err());
+        assert!(
+            context
+                .evaluate_at_completed(
+                    &EquationExpr::Div(Box::new(EquationExpr::Constant(1.0)), Box::new(EquationExpr::Constant(0.0))),
+                    1,
+                )
+                .is_err()
         );
+    }
+
+    #[test]
+    fn nested_rolling_expression_requires_nested_history() {
+        let expression =
+            EquationExpr::Sma(Box::new(EquationExpr::Lag(Box::new(EquationExpr::Feature("close".into())), 2)), 2);
+        assert_eq!(expression_history(&expression), 4);
+    }
+
+    #[test]
+    fn equation_replay_reports_mark_to_market_drawdown() {
+        let bars = vec![
+            Bar::new(1, 100.0, 101.0, 99.0, 100.0, 1.0),
+            Bar::new(2, 100.0, 101.0, 99.0, 100.0, 1.0),
+            Bar::new(3, 80.0, 81.0, 69.0, 70.0, 1.0),
+        ];
+        let rewrite = EquationRewrite {
+            strategy_id: "drawdown-test".into(),
+            entry_long: EquationExpr::Constant(1.0),
+            entry_short: None,
+            exit: EquationExpr::Constant(-1.0),
+            rationale: "drawdown-test".into(),
+            parent_commit: "test".into(),
+            data_manifest: "test".into(),
+        };
+        let out = run_equation_backtest(&rewrite, "TEST", 4, &bars, &StrategyParams::default(), 1_000.0, 0.5, 0.0, 0.0)
+            .unwrap();
+        assert!(out.max_drawdown > 0.0, "equation replay must expose open-position drawdown");
     }
 }

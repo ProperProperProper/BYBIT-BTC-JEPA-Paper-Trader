@@ -480,6 +480,14 @@ impl PaperTradingBot {
         } else if let Err(e) = bot.persist_state() {
             tracing::warn!("Canonical BTCUSDT paper state migration could not be saved: {e:#}");
         }
+        // State restoration contains the previous runtime projection for
+        // crash recovery, but the persisted promotion record is authoritative
+        // for a flat account. Re-apply it after restore so a restart cannot
+        // silently resume an older strategy. `reload_config` preserves the
+        // active snapshot when a position is open.
+        if let Err(e) = bot.reload_config() {
+            tracing::warn!("Promoted paper strategy could not be reloaded after state restore: {e:#}");
+        }
         if !bot.positions.is_empty()
             && let Ok(mut sys) = load_trading_system(&bot.config_root)
         {
@@ -997,6 +1005,13 @@ impl PaperTradingBot {
         }
         let _sys = load_trading_system(&self.config_root)?;
         self.active_symbol = tr_data::BYBIT_SYMBOL.to_string();
+        if self.has_any_open_position() {
+            // An open position owns the strategy snapshot used for its
+            // exits. Never replace it with a newly promoted config during
+            // startup or a hot reload.
+            self.sync_active_projections();
+            return Ok(());
+        }
         // A live position owns its entry snapshot, so do not hot-swap the
         // active strategy underneath it during a restart.  Once flat, the
         // newest complete unified winner is authoritative; the compatibility
@@ -1009,8 +1024,7 @@ impl PaperTradingBot {
         // SQLite is authoritative only when its promotion is newer than the
         // operator-visible paper config. A stale winner must not shadow a
         // newer paper promotion on restart.
-        if !self.has_any_open_position()
-            && let Some((interval, long_params, _short_params, _result, created_at)) = sqlite_winner
+        if let Some((interval, long_params, _short_params, _result, created_at)) = sqlite_winner
             && created_at > paper_updated_at
         {
             self.active_interval = normalize_strategy_interval(interval);
@@ -1111,6 +1125,16 @@ impl PaperTradingBot {
         }
         if !is_promotion_eligible(result) {
             bail!("HARD RULE: backtest result is not promotion-qualified");
+        }
+        let persisted_evidence_matches = load_latest_unified_promoted(&self.config_root, &bybit_sym).is_some_and(
+            |(stored_interval, stored_params, _stored_short, stored_result)| {
+                stored_interval == norm_iv
+                    && stored_params == params
+                    && serde_json::to_vec(&stored_result).ok() == serde_json::to_vec(result).ok()
+            },
+        );
+        if !persisted_evidence_matches {
+            bail!("HARD RULE: promotion result is not the latest persisted qualified replay");
         }
         let config = SymbolPaperConfig {
             symbol: bybit_sym.clone(),
@@ -3722,6 +3746,38 @@ mod tests {
     }
 
     #[test]
+    fn startup_reloads_latest_paper_strategy_after_restoring_older_runtime_state() {
+        let root = std::env::temp_dir().join(format!(
+            "tr_bot_startup_strategy_precedence_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+
+        let mut winning_params = StrategyParams::default();
+        winning_params.entry_ema_fast += 7;
+        save_symbol_strategy(
+            &root,
+            &SymbolPaperConfig {
+                symbol: tr_data::BYBIT_SYMBOL.to_string(),
+                interval: 4,
+                mode: "PAPER".into(),
+                params: winning_params.clone(),
+                run_id: "LATEST-PAPER-WINNER".into(),
+                updated_at: chrono::Utc::now().to_rfc3339(),
+            },
+        )
+        .unwrap();
+
+        let mut old_bot = PaperTradingBot::new(root.clone());
+        old_bot.active_params = StrategyParams::default();
+        old_bot.persist_state().unwrap();
+
+        let restarted = PaperTradingBot::new(root.clone());
+        assert_eq!(restarted.active_params, winning_params);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn test_one_position_per_symbol_constraint() {
         let temp_dir =
             std::env::temp_dir().join(format!("tr_bot_test_{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)));
@@ -3849,6 +3905,7 @@ mod tests {
 
         let mut first = PaperTradingBot::new(temp_dir.clone());
         first.active_symbol = tr_data::BYBIT_SYMBOL.to_string();
+        first.active_params.entry_ema_fast = 7;
         first.paper_balance = 42.15;
         let pending_signal = crate::model::StrategySignal {
             bar_time: 1_796_016_600,
@@ -3916,6 +3973,7 @@ mod tests {
 
         let restored = PaperTradingBot::new(temp_dir.clone());
         assert_eq!(restored.active_symbol, tr_data::BYBIT_SYMBOL);
+        assert_eq!(restored.active_params.entry_ema_fast, 7);
         assert_eq!(restored.paper_balance, 42.15);
         assert_eq!(restored.positions[tr_data::BYBIT_SYMBOL].qty, 0.375);
         assert_eq!(restored.positions[tr_data::BYBIT_SYMBOL].peak_price, 154.40);

@@ -1,10 +1,13 @@
-//! Bounded alternative entries for the EMA/grid research harness.
+//! Bounded alternative entries for the legacy EMA/grid research harness.
 //!
 //! Every family uses completed candles only and emits an entry signal for the
 //! following candle.  The grid itself continues to use [`EmaGridParams`]:
 //! equal-size targets are placed from the filled entry price, while the
 //! existing stop and EMA-cross-down rules remain unchanged.  Keeping the
-//! grid constant makes comparisons attribute differences to entry logic.
+//! grid constant makes comparisons attribute differences to entry logic. This
+//! module is not part of the app scheduler; the staged app path uses the
+//! broader `alternative_grid` model and persists this harness only when an
+//! explicit research caller requests it.
 
 use crate::ema_grid_optimizer::EmaGridParams;
 use crate::exits::PaperOrderEngine;
