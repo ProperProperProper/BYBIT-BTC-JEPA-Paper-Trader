@@ -55,6 +55,7 @@ impl StrategyPaneState {
             mode: "PAPER".into(),
             params: StrategyParams::default(),
             alternative_params: None,
+            campaign_replay_origin_ts: None,
             run_id: "DEFAULT".into(),
             updated_at: String::new(),
         });
@@ -142,6 +143,7 @@ fn seed_strategy_config(root: &std::path::Path) {
             mode: "PAPER".to_string(),
             params: StrategyParams::default(),
             alternative_params: None,
+            campaign_replay_origin_ts: None,
             run_id: "DEFAULT".to_string(),
             updated_at: String::new(),
         });
@@ -756,6 +758,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                         mode: "PAPER".into(),
                         params: state.active_params.clone(),
                         alternative_params: None,
+                        campaign_replay_origin_ts: None,
                         run_id: format!("{}-MANUAL", state.symbol.replace('.', "-")),
                         updated_at: chrono::Utc::now().to_rfc3339(),
                     };

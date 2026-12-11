@@ -330,6 +330,8 @@ pub struct SymbolPaperConfig {
     #[serde(default)]
     pub alternative_params: Option<crate::alternative_grid::AlternativeGridParams>,
     #[serde(default)]
+    pub campaign_replay_origin_ts: Option<i64>,
+    #[serde(default)]
     pub run_id: String,
     #[serde(default)]
     pub updated_at: String,

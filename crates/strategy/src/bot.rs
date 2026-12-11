@@ -224,6 +224,8 @@ struct PersistedPaperState {
     active_params: StrategyParams,
     #[serde(default)]
     active_alternative_params: Option<AlternativeGridParams>,
+    #[serde(default)]
+    campaign_replay_origin_ts: Option<i64>,
     running: bool,
     positions: HashMap<String, PaperPosition>,
     #[serde(default)]
@@ -364,6 +366,8 @@ pub struct PaperTradingBot {
     pub active_interval: usize,
     pub active_params: StrategyParams,
     pub active_alternative_params: Option<AlternativeGridParams>,
+    /// Fixed completed-4m origin of the promoted staged campaign.
+    pub campaign_replay_origin_ts: Option<i64>,
     pub session_phase: MarketSessionPhase,
     pub running: bool,
     /// Active positions tracked by symbol. Invariant: at most ONE BTCUSDT position globally.
@@ -447,6 +451,7 @@ impl PaperTradingBot {
             active_interval: STRATEGY_INTERVALS[0],
             active_params: StrategyParams::default(),
             active_alternative_params: None,
+            campaign_replay_origin_ts: None,
             session_phase: MarketSessionPhase::OpenSessionActive,
             running: true,
             positions: HashMap::new(),
@@ -926,6 +931,7 @@ impl PaperTradingBot {
             active_interval: self.active_interval,
             active_params: self.active_params.clone(),
             active_alternative_params: self.active_alternative_params,
+            campaign_replay_origin_ts: self.campaign_replay_origin_ts,
             running: self.running,
             positions: self.positions.clone(),
             paper_orders: self.paper_orders.clone(),
@@ -962,6 +968,7 @@ impl PaperTradingBot {
         self.active_interval = normalize_strategy_interval(state.active_interval);
         self.active_params = state.active_params;
         self.active_alternative_params = state.active_alternative_params;
+        self.campaign_replay_origin_ts = state.campaign_replay_origin_ts;
         // Migrate older persisted BTC paper states that predate mandatory
         // trailing protection. Existing state must not silently disable the
         // new risk layer after a restart.
@@ -1195,6 +1202,7 @@ impl PaperTradingBot {
             mode: "PAPER".to_string(),
             params: StrategyParams::default(),
             alternative_params: None,
+            campaign_replay_origin_ts: None,
             run_id: format!("{}-INIT", normalized.replace('.', "-")),
             updated_at: chrono::Utc::now().to_rfc3339(),
         });
@@ -1204,10 +1212,12 @@ impl PaperTradingBot {
             self.active_interval = normalize_strategy_interval(interval);
             self.active_params = long_params;
             self.active_alternative_params = strat.alternative_params;
+            self.campaign_replay_origin_ts = strat.campaign_replay_origin_ts;
         } else {
             self.active_interval = normalize_strategy_interval(strat.interval);
             self.active_params = strat.params;
             self.active_alternative_params = strat.alternative_params;
+            self.campaign_replay_origin_ts = strat.campaign_replay_origin_ts;
         }
 
         self.sync_active_projections();
@@ -1270,6 +1280,7 @@ impl PaperTradingBot {
             mode: "PAPER".to_string(),
             params: params.clone(),
             alternative_params: None,
+            campaign_replay_origin_ts: None,
             run_id: format!("{}-SWEEP-{}", bybit_sym.replace('.', "-"), chrono::Utc::now().format("%Y%m%d-%H%M%S")),
             updated_at: chrono::Utc::now().to_rfc3339(),
         };
@@ -1320,6 +1331,7 @@ impl PaperTradingBot {
                     .map(|candidate| candidate.params)
                     .ok_or_else(|| anyhow::anyhow!("staged winner combination evidence missing"))?,
             ),
+            campaign_replay_origin_ts: Some(report.start_ts),
             run_id: format!("{}-STAGED-{}", report.symbol, chrono::Utc::now().timestamp()),
             updated_at: chrono::Utc::now().to_rfc3339(),
         };
@@ -1327,6 +1339,7 @@ impl PaperTradingBot {
         self.active_interval = config.interval;
         self.active_params = config.params;
         self.active_alternative_params = config.alternative_params;
+        self.campaign_replay_origin_ts = config.campaign_replay_origin_ts;
         self.last_strategy_promotion_ts = Some(chrono::Utc::now().timestamp());
         self.sync_active_projections();
         self.persist_state()
@@ -2624,6 +2637,7 @@ impl PaperTradingBot {
                                 mode: "PAPER".to_string(),
                                 params: winner_long.clone(),
                                 alternative_params: None,
+                                campaign_replay_origin_ts: None,
                                 run_id: format!(
                                     "{}-SWEEP-{}",
                                     norm_sym.replace('.', "-"),
@@ -3072,6 +3086,14 @@ impl PaperTradingBot {
                     signal_bars.iter().filter(|bar| bar.ts >= rolling_start).cloned().collect()
                 })
                 .unwrap_or_default();
+            let replay_signal_bars: Vec<Bar> = if self.active_alternative_params.is_some() {
+                match self.campaign_replay_origin_ts {
+                    Some(origin) => signal_bars.iter().filter(|bar| bar.ts >= origin).cloned().collect(),
+                    None => Vec::new(),
+                }
+            } else {
+                rolling_signal_bars.clone()
+            };
             // Every paper decision is made from the trailing five-day scored
             // window plus real warmup, and only from completed 4m candles.
             // The forming aggregate bucket is intentionally excluded.
@@ -3118,7 +3140,13 @@ impl PaperTradingBot {
             // canonical replay transition stream. Do not let the legacy risk
             // tracker add a second, different exit/accounting decision.
             if let Some(alternative_params) = self.active_alternative_params {
-                if let Err(error) = self.apply_alternative_replay(&sym, &rolling_signal_bars, alternative_params) {
+                if replay_signal_bars.is_empty()
+                    || replay_signal_bars.first().is_none_or(|bar| Some(bar.ts) != self.campaign_replay_origin_ts)
+                {
+                    self.status_message = "PAPER PAUSED: fixed JEPA campaign replay origin is unavailable".to_string();
+                    continue;
+                }
+                if let Err(error) = self.apply_alternative_replay(&sym, &replay_signal_bars, alternative_params) {
                     self.status_message = format!("PAPER PAUSED: alternative replay failed: {error}");
                     tracing::error!(%error, symbol = %sym, "alternative paper replay blocked");
                 } else {
@@ -3944,6 +3972,7 @@ mod tests {
                 mode: "PAPER".into(),
                 params: paper_params.clone(),
                 alternative_params: None,
+                campaign_replay_origin_ts: None,
                 run_id: "NEWER-PAPER-PROMOTION".into(),
                 updated_at: "2099-01-01T00:00:00Z".into(),
             },
@@ -3974,6 +4003,7 @@ mod tests {
                 mode: "PAPER".into(),
                 params: winning_params.clone(),
                 alternative_params: None,
+                campaign_replay_origin_ts: None,
                 run_id: "LATEST-PAPER-WINNER".into(),
                 updated_at: chrono::Utc::now().to_rfc3339(),
             },
@@ -3986,6 +4016,37 @@ mod tests {
 
         let restarted = PaperTradingBot::new(root.clone());
         assert_eq!(restarted.active_params, winning_params);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn campaign_replay_origin_survives_restart_and_cannot_move() {
+        let root = std::env::temp_dir()
+            .join(format!("tr_bot_campaign_origin_{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()));
+        let _ = std::fs::remove_dir_all(&root);
+        let origin = 1_700_000_000;
+        let mut bot = PaperTradingBot::new(root.clone());
+        bot.active_alternative_params = Some(AlternativeGridParams::default());
+        bot.campaign_replay_origin_ts = Some(origin);
+        save_symbol_strategy(
+            &root,
+            &SymbolPaperConfig {
+                symbol: tr_data::BYBIT_SYMBOL.to_string(),
+                interval: 4,
+                mode: "PAPER".into(),
+                params: bot.active_params.clone(),
+                alternative_params: bot.active_alternative_params,
+                campaign_replay_origin_ts: Some(origin),
+                run_id: "ORIGIN-TEST".into(),
+                updated_at: chrono::Utc::now().to_rfc3339(),
+            },
+        )
+        .unwrap();
+        bot.persist_state().unwrap();
+
+        let restarted = PaperTradingBot::new(root.clone());
+        assert_eq!(restarted.campaign_replay_origin_ts, Some(origin));
+        assert_eq!(restarted.active_alternative_params, bot.active_alternative_params);
         let _ = std::fs::remove_dir_all(root);
     }
 

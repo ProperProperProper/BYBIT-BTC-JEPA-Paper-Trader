@@ -990,6 +990,7 @@ pub fn load_symbol_strategy(root: &Path, symbol: &str) -> Result<SymbolPaperConf
             mode: "PAPER".to_string(),
             params: long_params,
             alternative_params: None,
+            campaign_replay_origin_ts: None,
             run_id: "DEFAULT".to_string(),
             updated_at: chrono::Utc::now().to_rfc3339(),
         })
@@ -1072,6 +1073,7 @@ mod profitable_seed_tests {
             mode: "PAPER".to_string(),
             params: StrategyParams::default(),
             alternative_params: None,
+            campaign_replay_origin_ts: Some(1_700_000_000),
             run_id: "PAIR-TEST".to_string(),
             updated_at: String::new(),
         };
@@ -1081,6 +1083,7 @@ mod profitable_seed_tests {
         assert!(!raw.contains("short_params"));
         assert_eq!(loaded.interval, STRATEGY_INTERVALS[0]);
         assert_eq!(loaded.params.direction, crate::model::TradeDirection::Long);
+        assert_eq!(loaded.campaign_replay_origin_ts, Some(1_700_000_000));
         let _ = std::fs::remove_dir_all(root);
     }
 
