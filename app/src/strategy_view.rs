@@ -908,7 +908,7 @@ mod tests {
     }
 
     #[test]
-    fn unified_ui_backtest_uses_warmup_but_scores_only_trailing_twelve_hours() {
+    fn unified_ui_backtest_uses_warmup_but_scores_only_trailing_five_days() {
         let start = 1_700_000_000_i64;
         let bars: Vec<Bar> = (0..(tr_data::REQUIRED_ONE_MINUTE_BARS + 20))
             .map(|i| {

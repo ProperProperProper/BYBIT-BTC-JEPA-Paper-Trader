@@ -1630,8 +1630,9 @@ impl PaperTradingBot {
         Ok((best_params, best_result))
     }
 
-    /// Runs backtesting and optimization using the active qualification rules:
-    /// positive net return; drawdown, trade count, and win rate are informational.
+    /// Runs backtesting and optimization using the hard promotion rule:
+    /// at least one completed trade, positive net return, and no losing trade.
+    /// Drawdown and additional trade count are telemetry, not vetoes.
     /// If it fails to meet the qualification requirements, it is flagged as culled in the result while keeping
     /// the symbol in `trading_system.json` so all watchlist symbols continue to be monitored 24x7.
     pub fn auto_optimize_and_promote(&mut self, symbol: &str, bars: &[Bar]) -> Result<BacktestResult> {
@@ -1642,14 +1643,16 @@ impl PaperTradingBot {
             let _ = crate::storage::save_backtest_stats(&self.config_root, symbol, &result);
         }
         // Apply the shared evidence gate after the complete causal replay and cost model.
-        if result.total_return_pct < 5.0 || result.max_drawdown > 15.0 {
+        // The current hard rule is one profitable completed trade and zero
+        // losing trades. Do not reintroduce the retired stricter gates.
+        if !crate::optimizer::is_promotion_eligible(&result) {
             let request = serde_json::json!({
                 "symbol": symbol,
                 "interval": result.interval,
                 "return_pct": result.total_return_pct,
                 "trades": result.total_trades,
                 "drawdown_pct": result.max_drawdown,
-                "reason": if result.total_return_pct < 5.0 { "CUMULATIVE_RETURN_BELOW_5_PCT" } else { "DRAWDOWN_ABOVE_15_PCT" },
+                "reason": "NO_PROFITABLE_COMPLETED_TRADE_WITH_ZERO_LOSSES",
                 "action": "JEPA_MUST_REVIEW_AND_PROPOSE_STRATEGY_CHANGE"
             });
             let _ = std::fs::write(

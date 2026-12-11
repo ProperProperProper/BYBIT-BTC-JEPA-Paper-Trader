@@ -2,7 +2,7 @@
 
 Rust/macOS desktop terminal and research engine for BTCUSDT USDT-margined linear perpetuals on Bybit.
 
-The local paper engine is the sole strategy authority. The application is currently paper-only: live order placement and paper-to-live mirroring are disabled until 12 hours of solid, validated paper data are collected.
+The local paper engine is the sole strategy authority. The application is currently paper-only: live order placement and paper-to-live mirroring remain disabled until explicitly authorized after the five-day paper validation window.
 
 ## Operating rules
 
@@ -57,7 +57,7 @@ Important stores:
 
 ### How the backtest and paper results work
 
-The optimizer searches long parameters only on completed 4-minute candles and promotes only the long result that passes the active drawdown/return rules.
+The optimizer searches long parameters only on completed 4-minute candles and promotes only the long result that has at least one completed profitable trade and no losing trades.
 
 The backtest banner identifies the result as the long-only causal replay. The sidebar reports the same long-only audit result used by paper trading.
 

@@ -121,7 +121,7 @@ impl TerminalApp {
         p.rect_filled(badge, 10.0, fill);
         p.galley(badge.center() - badge_text.size() / 2.0, badge_text, Color32::WHITE);
         let tip = if live_mode {
-            "Paper-only validation: live order placement is disabled until 12 hours of solid paper data."
+            "Paper-only validation: live order placement is disabled until the five-day paper window is complete and explicitly authorized."
         } else {
             "PAPER ONLY: Bybit BTCUSDT perpetual; live order placement is disabled."
         };

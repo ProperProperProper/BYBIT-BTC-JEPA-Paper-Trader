@@ -30,8 +30,9 @@ reconciliation. Stored target-grid geometry is compatibility/chart state; grid
 crossings are not independent signal triggers.
 
 The optimizer uses the same causal replay contract as paper execution, searches
-the fixed 4m interval, scores the trailing 12 hours plus indicator warmup, and
-promotes only a profitable long result below the 15% drawdown limit. A cleared
+the fixed 4m interval, scores the trailing five days plus indicator warmup, and
+promotes only a result with at least one completed profitable trade and zero
+losing trades. A cleared
 or unqualified research store does not authorize paper entry.
 
 ## Intentionally retained compatibility code

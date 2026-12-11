@@ -23,8 +23,8 @@
 
 ## 5. Execution Hard Rule (Paper-Signal Authority)
 - **Paper Signal Is the Sole Decision Source:** The local paper engine is the only execution authority. Entries/exits must pass the core breakout strategy, risk, one-position, sizing, and isolated-11x simulation rules.
-- **Current mode:** `PAPER_ONLY=true` and `LIVE_MIRROR_ENABLED=false` until at least 12 hours of solid, validated paper data is available. No order path may place or mirror live orders during this validation period.
-- **Fail Closed:** Live order placement is disabled during paper validation, regardless of credentials or UI mode. Re-enabling it requires an explicit user instruction after the 12-hour validation period.
+- **Current mode:** `PAPER_ONLY=true` and `LIVE_MIRROR_ENABLED=false` until explicitly authorized after the five-day paper validation window. No order path may place or mirror live orders during this validation period.
+- **Fail Closed:** Live order placement is disabled during paper validation, regardless of credentials or UI mode. Re-enabling it requires an explicit user instruction after the five-day validation period.
 - **No Duplicate Exposure:** The paper engine still enforces one position and reduce-only semantics for exits so its fills remain representative of the future live execution model.
 
 ## 6. Market Data Hard Rule (Real Data Only — No Synthetic or Fake Data)
@@ -33,7 +33,7 @@
 
 ### 6.1 WebSocket-First Market Data
 - **WebSockets Wherever Possible:** Use Bybit WebSockets for live klines, BBO/order-book updates, trades, and funding updates wherever the feed is available.
-- **REST Is Recovery/Backfill:** Use REST for initial 12-hour historical backfill plus real indicator warmup candles, snapshots, metadata, reconnect recovery, and authenticated read-only account data only.
+- **REST Is Recovery/Backfill:** Use REST for initial five-day historical backfill plus real indicator warmup candles, snapshots, metadata, reconnect recovery, and authenticated read-only account data only.
 - **Feed Integrity:** WebSocket consumers must implement heartbeat handling, reconnect/backoff, stale-feed detection, and sequence/snapshot recovery where applicable. Stale or incomplete data must not drive entries.
 
 ### 6.2 Persistent-Data Hard Rule
@@ -41,17 +41,17 @@
 - **No Memory-Only State:** In-memory values may be used only as short-lived processing buffers or caches. Candles, quotes/BBO, order books, trades, funding, paper orders, fills, positions, balances, strategy state, and logs must survive process restart through database persistence. Runtime state uses `BYBIT_BTC_GRID_DATA_DIR` when set, otherwise the long-only platform application-data directory; no shared or short-project runtime path is used.
 - **Write Before Decision:** WebSocket events must be persisted before they are eligible to drive strategy decisions or paper fills. On restart, state must be restored from SQLite; missing or corrupt state must fail closed.
 
-## 7. Backtest & Optimization Window Hard Rule (Past 12 Hours Only)
-- **12-Hour Rolling Window:** Backtesting and optimization must score only real `BTCUSDT` market data from the **past 12 hours** (`now_ts - 12 * 3_600` / trailing `720` `1m` bars), preceded only by real warmup candles required by the causal indicators.
-- **No Older History in Optimization:** Never score candles older than 12 hours in parameter sweeps, walk-forward folds, or promotion scoring; warmup candles may initialize state but cannot create trades or count toward results.
+## 7. Backtest & Optimization Window Hard Rule (Past Five Days Only)
+- **Five-Day Rolling Window:** Backtesting and optimization must score only real `BTCUSDT` market data from the **past five days** (`now_ts - 5 * 86_400` / trailing `7,200` `1m` bars), preceded only by real warmup candles required by the causal indicators.
+- **No Older History in Optimization:** Never score candles older than five days in parameter sweeps, walk-forward folds, or promotion scoring; warmup candles may initialize state but cannot create trades or count toward results.
 
 ## 8. Interval & Local Candle Storage Hard Rule (`4m` local aggregate)
 - **Single `4m` Interval:** Backtesting, optimization, and paper execution must use only 4-minute candles, aggregated locally from the persisted 1m feed.
-- **Local Bybit Candle Cache:** Fetch real `BTCUSDT` Perpetual `1m` candles from Bybit (`GET /v5/market/kline`) for the trailing 12 hours plus indicator warmup and **store them locally** in `bars.sqlite3` so all 4m strategy aggregation, backtesting, and optimization run against locally persisted Bybit data.
+- **Local Bybit Candle Cache:** Fetch real `BTCUSDT` Perpetual `1m` candles from Bybit (`GET /v5/market/kline`) for the trailing five days plus indicator warmup and **store them locally** in `bars.sqlite3` so all 4m strategy aggregation, backtesting, and optimization run against locally persisted Bybit data.
 
 ## 9. Deterministic Strategy Hard Rule
 - JEPA is the sole bounded research proposer. Its observations and proposals are causal and research-only; JEPA, AI, LLM, prompts, agents, or internet research cannot place orders, create/veto signals, or bypass validation.
-- The only executable entry is a JEPA-proposed hypothesis that passes the completed-4m causal replay, chronological validation, untouched final holdout, minimum trade sample, nearby-parameter, and cost-sensitivity gates. If no proposal passes, no new strategy is promoted.
+- The only executable entry is a JEPA-proposed hypothesis that passes the completed-4m causal replay and cost model. Promotion requires at least one completed profitable trade and zero losing trades; drawdown and additional trade count are telemetry, not vetoes. If no proposal passes, no new strategy is promoted.
 - The executable entry state machine uses the completed-4m breakout contract: prior Donchian breakout, ATR expansion, efficiency ratio, EMA direction, VWAP displacement, volume, fee/slippage hurdle, and quantity floor.
 - The only exit authority is the shared pure `PaperOrderEngine`: STOP_MARKET, TP1 LIMIT, breakeven amend, completed-close trailing amend, cancellation, EOD, and restart reconciliation.
 
@@ -65,7 +65,7 @@
 ## 9.1 Continuous Operation & Adaptive Interval Rule
 - **24x7 Operation:** The paper-trading bot runs continuously across the crypto market, with reconnect and restart recovery.
 - **Fixed Interval:** The active interval is fixed at 4m and its evidence must be persisted in SQLite.
-- **Safe Promotion:** Re-evaluate 4m parameters on the rolling 12-hour scored window plus warmup, but do not replace an active strategy while a position is open. A failed or incomplete evaluation leaves the last persisted valid 4m strategy active.
+- **Safe Promotion:** Re-evaluate 4m parameters on the rolling five-day scored window plus warmup, but do not replace an active strategy while a position is open. A failed or incomplete evaluation leaves the last persisted valid 4m strategy active.
 
 ## 10. Clean-Slate Hard Rule (BTCUSDT State Only)
 - **No legacy trading state:** The active project must not read legacy QFEX, equity, Yahoo, internet-research, Congress, AI, or external-project strategy state. JEPA research state is allowed only from the current BTCUSDT research store and is never an execution authority.
@@ -93,7 +93,7 @@
 - **Exchange:** Bybit v5 Unified Trading Account (`api.bybit.com` / `stream.bybit.com`).
 - **Credentials:** Loaded from macOS Keychain (`BYBIT_API_KEY`, `BYBIT_API_SECRET`) or environment variables; never logged or committed.
 - **Fees (VIP 0 USDT Perpetual):** `0.0200%` Maker / `0.0550%` Taker, 8h funding rate only (no hourly margin borrow interest).
-- **Order Execution:** Paper and backtest use taker-fee parity (`0.0550%`). Live order placement and paper-to-live mirroring are disabled until the 12-hour paper validation requirement is met. No independent live strategy decision is permitted.
+- **Order Execution:** Paper and backtest use taker-fee parity (`0.0550%`). Live order placement and paper-to-live mirroring are disabled until the five-day paper validation requirement is met and explicit authorization is given. No independent live strategy decision is permitted.
 
 ## 16. Capital & Position Rules
 - **Minimum Order Cash Gate:** Cancel/skip any new `BUY` order if available wallet balance is `<= $5.00 USD` (`MIN_ORDER_CASH_USD = 5.0`).
