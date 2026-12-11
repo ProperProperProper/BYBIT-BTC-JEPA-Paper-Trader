@@ -183,4 +183,25 @@ mod tests {
         .unwrap();
         assert!(r.events.iter().all(|e| e.timestamp >= b[40].ts));
     }
+
+    #[test]
+    fn paper_adapter_matches_canonical_event_and_final_state_hashes() {
+        let b = bars();
+        let params = AlternativeGridParams::default();
+        let range = ReplayRange { score_start: 1, score_end: b.len(), activation_ts: None };
+        let research =
+            replay("BTCUSDT", &b, StrategySpec::AlternativeGrid(params), 1_000.0, 0.95, 2.0, 0.0006, range).unwrap();
+        let mut paper =
+            crate::alternative_paper::AlternativePaperAdapter::new(params, 1_000.0, 0.95, 2.0, 0.0006).unwrap();
+        let (paper_events, paper_position) = paper.on_completed_event_stream("BTCUSDT", &b).unwrap();
+        assert_eq!(event_hash(&research.events), event_hash(&paper_events));
+        let paper_state = FinalState {
+            open_position: paper_position.as_ref().map(Into::into),
+            ending_equity: research.final_state.ending_equity,
+            realized_pnl: research.final_state.realized_pnl,
+            total_fees: research.final_state.total_fees,
+            event_count: paper_events.len(),
+        };
+        assert_eq!(final_state_hash(&research.final_state), final_state_hash(&paper_state));
+    }
 }
