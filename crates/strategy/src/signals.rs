@@ -401,7 +401,7 @@ mod tests {
             .collect();
         let falling: Vec<Bar> = (0..120)
             .map(|i| {
-                let close = 220.0 - i as f64;
+                let close = 220.0 - 2.0 * i as f64;
                 Bar { ts: i, open: close, high: close + 0.5, low: close - 1.5, close, volume: 1.0 }
             })
             .collect();
@@ -441,8 +441,8 @@ mod tests {
             .collect();
         let falling: Vec<Bar> = (0..120)
             .map(|i| {
-                let close = 220.0 - i as f64;
-                Bar { ts: i, open: close, high: close + 1.0, low: close - 1.0, close, volume: 1.0 }
+                let close = 220.0 - 2.0 * i as f64;
+                Bar { ts: i, open: close, high: close + 0.5, low: close - 1.5, close, volume: 1.0 }
             })
             .collect();
         let params = StrategyParams { entry_ema_fast: 8, entry_ema_slow: 20, ..StrategyParams::default() };
@@ -461,8 +461,13 @@ mod tests {
         assert!(long_signals.iter().any(|signal| signal.grid_regime == GridRegime::Long));
         assert!(long_signals.iter().all(|signal| !signal.grid_short_cross));
         assert_eq!(short_signal.grid_regime, GridRegime::Short);
-        assert!(short_signals.iter().any(|signal| signal.short_signal));
         assert!(short_signals.iter().all(|signal| !signal.long_signal));
+        assert!((46..falling.len()).any(|i| hypothesis_entry_direction(
+            &falling,
+            i,
+            &short_params,
+            TradeDirection::Short
+        )));
         assert!(short_signals.iter().all(|signal| !signal.grid_long_cross));
     }
 

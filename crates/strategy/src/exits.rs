@@ -511,6 +511,17 @@ mod tests {
     }
 
     #[test]
+    fn same_candle_bracket_collision_resolves_stop_first() {
+        let mut long = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, StrategyParams::default());
+        // The backtester probes the adverse side before the favorable side;
+        // once the stop is touched, a later target touch cannot resurrect it.
+        assert_eq!(long.evaluate_intrabar_exit(97.0), Some("STOP_LOSS"));
+
+        let mut short = RiskTracker::new_short("BTCUSDT".into(), 100.0, 1.0, StrategyParams::default());
+        assert_eq!(short.evaluate_intrabar_exit(103.0), Some("STOP_LOSS"));
+    }
+
+    #[test]
     fn partial_exit_rounding_preserves_minimum_lot() {
         assert_eq!(rounded_partial_qty(0.001, 0.5), 0.0);
         assert_eq!(rounded_partial_qty(0.002, 0.5), 0.001);
