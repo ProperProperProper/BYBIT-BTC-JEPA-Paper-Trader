@@ -10,6 +10,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+use crate::agents::AgentOrchestrator;
 use crate::bot::PaperTradingBot;
 use crate::model::{MarketSessionPhase, PaperPosition, SignalAlert, StrategyParams, Trade};
 
@@ -42,10 +43,11 @@ pub struct BotSnapshot {
     pub status_message: String,
     pub last_tick_ts: i64,
     pub tick_count: u64,
+    pub agent_state: crate::agents::SharedAgentState,
 }
 
 impl BotSnapshot {
-    pub fn from_bot(bot: &PaperTradingBot, tick_count: u64) -> Self {
+    pub fn from_bot(bot: &PaperTradingBot, tick_count: u64, agent_state: crate::agents::SharedAgentState) -> Self {
         Self {
             running: bot.running,
             active_symbol: bot.active_symbol.clone(),
@@ -73,6 +75,7 @@ impl BotSnapshot {
             status_message: bot.status_message.clone(),
             last_tick_ts: chrono::Utc::now().timestamp(),
             tick_count,
+            agent_state,
         }
     }
 }
@@ -115,7 +118,7 @@ impl PaperTradingRunner {
                             bot.stop();
                             bot.status_message = "Paper runner already active; second instance blocked".into();
                             tracing::error!(path = %lock_path.display(), "Refusing to start a second paper runner");
-                            let snapshot = Arc::new(RwLock::new(BotSnapshot::from_bot(&bot, 0)));
+                            let snapshot = Arc::new(RwLock::new(BotSnapshot::from_bot(&bot, 0, Default::default())));
                             return Self { cmd_tx, snapshot };
                         }
                     }
@@ -125,7 +128,7 @@ impl PaperTradingRunner {
                     bot.stop();
                     bot.status_message = format!("Paper runner lock unavailable: {error}");
                     tracing::error!(%error, path = %lock_path.display(), "Refusing to start paper runner");
-                    let snapshot = Arc::new(RwLock::new(BotSnapshot::from_bot(&bot, 0)));
+                    let snapshot = Arc::new(RwLock::new(BotSnapshot::from_bot(&bot, 0, Default::default())));
                     return Self { cmd_tx, snapshot };
                 }
             };
@@ -140,7 +143,9 @@ impl PaperTradingRunner {
             tracing::error!("Failed to initialize persistent paper state: {e:#}");
         }
 
-        let initial_snapshot = BotSnapshot::from_bot(&bot, 0);
+        let mut agents = AgentOrchestrator::default();
+        agents.step(bot.running, !bot.positions.is_empty(), false);
+        let initial_snapshot = BotSnapshot::from_bot(&bot, 0, agents.state.clone());
         let snapshot = Arc::new(RwLock::new(initial_snapshot));
         let snapshot_clone = snapshot.clone();
 
@@ -214,7 +219,8 @@ impl PaperTradingRunner {
                                         let _ = bot.tick().await;
                                     }
                                 }
-                                let snap = BotSnapshot::from_bot(&bot, tick_count);
+                                agents.step(bot.running, !bot.positions.is_empty(), false);
+                                let snap = BotSnapshot::from_bot(&bot, tick_count, agents.state.clone());
                                 if let Ok(mut lock) = snapshot_clone.write() {
                                     *lock = snap;
                                 }
@@ -226,7 +232,8 @@ impl PaperTradingRunner {
                                         tracing::warn!("Bot tick error: {}", e);
                                     }
 
-                                let snap = BotSnapshot::from_bot(&bot, tick_count);
+                                agents.step(bot.running, !bot.positions.is_empty(), false);
+                                let snap = BotSnapshot::from_bot(&bot, tick_count, agents.state.clone());
                                 if let Ok(mut lock) = snapshot_clone.write() {
                                     *lock = snap;
                                 }
