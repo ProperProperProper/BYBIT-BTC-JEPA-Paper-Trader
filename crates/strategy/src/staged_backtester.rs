@@ -171,10 +171,7 @@ pub struct StagedBacktestReport {
     pub next_candle_execution: bool,
     pub shared_order_engine: bool,
     pub completed_candles_only: bool,
-    /// The research replay uses the shared paper-order primitives, but the
-    /// production paper loop currently executes `StrategyParams` signals,
-    /// not `AlternativeGridParams`. Keep this explicit so a structurally
-    /// different research result cannot be activated by accident.
+    /// The paper loop executes the persisted AlternativeGridParams winner.
     pub paper_execution_compatible: bool,
     pub entry_search: Vec<StagedCandidateResult>,
     pub exit_search: Vec<StagedCandidateResult>,
@@ -264,7 +261,7 @@ pub fn run_staged_backtest(
         next_candle_execution: true,
         shared_order_engine: true,
         completed_candles_only: true,
-        paper_execution_compatible: false,
+        paper_execution_compatible: true,
         entry_search,
         exit_search,
         combination_search,
@@ -535,7 +532,7 @@ mod tests {
         assert_eq!(report.selection_candle_count, 1200);
         assert_eq!(report.final_oos_candle_count, 600);
         assert!(report.final_oos.untouched);
-        assert!(!report.paper_execution_compatible);
+        assert!(report.paper_execution_compatible);
         assert!(STAGED_WARMUP_CANDLE_COUNT < report.selection_candle_count);
         assert!(report.entry_search.iter().all(|candidate| candidate.params.validate().is_ok()));
         assert_eq!(report.final_oos.selection_candle_end_exclusive, 1200);

@@ -989,6 +989,7 @@ pub fn load_symbol_strategy(root: &Path, symbol: &str) -> Result<SymbolPaperConf
             interval: STRATEGY_INTERVALS[0],
             mode: "PAPER".to_string(),
             params: long_params,
+            alternative_params: None,
             run_id: "DEFAULT".to_string(),
             updated_at: chrono::Utc::now().to_rfc3339(),
         })
@@ -1070,6 +1071,7 @@ mod profitable_seed_tests {
             interval: 4,
             mode: "PAPER".to_string(),
             params: StrategyParams::default(),
+            alternative_params: None,
             run_id: "PAIR-TEST".to_string(),
             updated_at: String::new(),
         };

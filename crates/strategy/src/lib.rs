@@ -6,6 +6,7 @@
 
 pub mod agents;
 pub mod alternative_grid;
+pub mod alternative_paper;
 pub mod backtest;
 pub mod bot;
 pub mod ema_grid_entries;
@@ -36,9 +37,10 @@ pub use alternative_grid::{
     ALT_GRID_ATR_MULTIPLIER_BOUNDS, ALT_GRID_ATR_PERIOD_BOUNDS, ALT_GRID_CONFIRMATION_BOUNDS,
     ALT_GRID_ENTRY_LOOKBACK_BOUNDS, ALT_GRID_HOLD_BARS_BOUNDS, ALT_GRID_LEVEL_BOUNDS, ALT_GRID_PERCENT_SPACING_BOUNDS,
     ALT_GRID_VOL_FACTOR_BOUNDS, ALT_GRID_VOL_LOOKBACK_BOUNDS, AlternativeEntry, AlternativeGridCandidateEvaluation,
-    AlternativeGridParams, CrossDownOverride, GridActivation, GridConstruction, GridExitFamily, RatchetMode,
+    AlternativeGridEvent, AlternativeGridEventKind, AlternativeGridOpenPosition, AlternativeGridParams,
+    AlternativeGridReplay, CrossDownOverride, GridActivation, GridConstruction, GridExitFamily, RatchetMode,
     TrancheSizing, bounded_alternative_grid_candidates, evaluate_alternative_grid_candidates,
-    run_alternative_grid_backtest, run_alternative_grid_backtest_range,
+    run_alternative_grid_backtest, run_alternative_grid_backtest_range, run_alternative_grid_event_stream_range,
 };
 pub use backtest::{
     parse_causal_bbo_snapshots, run_backtest, run_backtest_range, stitch_walk_forward_results, trades_to_markers,

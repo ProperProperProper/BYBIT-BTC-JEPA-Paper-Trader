@@ -284,6 +284,48 @@ struct OpenPosition {
     ratchet_stop: Option<f64>,
 }
 
+/// A causal fill/state transition emitted by the alternative-grid replay.
+///
+/// The event stream is produced by the same replay loop as
+/// [`run_alternative_grid_backtest_range`]. `position_qty` is the quantity
+/// remaining immediately after the event, making the stream suitable for
+/// paper-account reconstruction and restart snapshots.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlternativeGridEvent {
+    pub timestamp: i64,
+    pub kind: AlternativeGridEventKind,
+    pub price: f64,
+    pub quantity: f64,
+    pub fee: f64,
+    pub slippage: f64,
+    pub position_qty: f64,
+    pub position_entry_price: Option<f64>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlternativeGridEventKind {
+    Entry,
+    PartialExit,
+    FullExit,
+}
+
+#[derive(Debug, Clone)]
+pub struct AlternativeGridReplay {
+    pub result: BacktestResult,
+    pub events: Vec<AlternativeGridEvent>,
+    pub open_position: Option<AlternativeGridOpenPosition>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlternativeGridOpenPosition {
+    pub entry_timestamp: i64,
+    pub entry_price: f64,
+    pub initial_quantity: f64,
+    pub remaining_quantity: f64,
+    pub entry_fee: f64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum PendingAction {
     Entry { spacing: SpacingSnapshot },
@@ -338,6 +380,65 @@ pub fn run_alternative_grid_backtest_range(
     score_start: usize,
     score_end: usize,
 ) -> Result<BacktestResult, String> {
+    Ok(run_alternative_grid_replay_range(
+        symbol,
+        interval,
+        candles,
+        params,
+        capital,
+        allocation,
+        slippage_bps,
+        commission,
+        score_start,
+        score_end,
+    )?
+    .result)
+}
+
+/// Runs the exact same causal replay as `run_alternative_grid_backtest_range`
+/// and exposes every account-relevant transition. No second signal or fill
+/// implementation exists: the ordinary backtest is a projection of this
+/// replay's result.
+#[allow(clippy::too_many_arguments)]
+pub fn run_alternative_grid_event_stream_range(
+    symbol: &str,
+    interval: usize,
+    candles: &[Bar],
+    params: AlternativeGridParams,
+    capital: f64,
+    allocation: f64,
+    slippage_bps: f64,
+    commission: f64,
+    score_start: usize,
+    score_end: usize,
+) -> Result<AlternativeGridReplay, String> {
+    run_alternative_grid_replay_range(
+        symbol,
+        interval,
+        candles,
+        params,
+        capital,
+        allocation,
+        slippage_bps,
+        commission,
+        score_start,
+        score_end,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_alternative_grid_replay_range(
+    symbol: &str,
+    interval: usize,
+    candles: &[Bar],
+    params: AlternativeGridParams,
+    capital: f64,
+    allocation: f64,
+    slippage_bps: f64,
+    commission: f64,
+    score_start: usize,
+    score_end: usize,
+) -> Result<AlternativeGridReplay, String> {
     let params = params.validate()?;
     if interval != 4 {
         return Err("alternative grids require completed 4-minute candles".into());
@@ -399,6 +500,7 @@ pub fn run_alternative_grid_backtest_range(
     let mut pending = None;
     let mut engine = PaperOrderEngine::default();
     let mut trades = Vec::new();
+    let mut events = Vec::new();
     let mut peak_equity = capital;
     let mut max_drawdown = 0.0;
 
@@ -418,6 +520,7 @@ pub fn run_alternative_grid_backtest_range(
                 &mut position,
                 &mut engine,
                 &mut trades,
+                &mut events,
             );
         }
         mark_drawdown(&mut peak_equity, &mut max_drawdown, equity(cash, position.as_ref(), candles[i].close, leverage));
@@ -511,7 +614,19 @@ pub fn run_alternative_grid_backtest_range(
         let price = last.close * (1.0 - slip);
         engine.end_of_data(open.qty, price, last.ts);
         let qty = open.qty;
-        record_exit(&mut open, qty, price, last.ts, "END_OF_DATA", fee_rate, leverage, &mut cash, &mut trades);
+        record_exit(
+            &mut open,
+            qty,
+            price,
+            last.ts,
+            "END_OF_DATA",
+            fee_rate,
+            leverage,
+            &mut cash,
+            &mut trades,
+            &mut events,
+            slip,
+        );
     }
     let ending_equity = cash;
     let wins = trades.iter().filter(|trade| trade.net_pnl > 0.0).count();
@@ -523,7 +638,7 @@ pub fn run_alternative_grid_backtest_range(
         entry_ema_slow: slow_period.unwrap_or(StrategyParams::default().entry_ema_slow),
         ..Default::default()
     };
-    Ok(BacktestResult {
+    let result = BacktestResult {
         symbol: symbol.to_string(),
         interval,
         params: strategy_params,
@@ -536,7 +651,15 @@ pub fn run_alternative_grid_backtest_range(
         sharpe: 0.0,
         ending_equity,
         funding_pnl: 0.0,
-    })
+    };
+    let open_position = position.map(|open| AlternativeGridOpenPosition {
+        entry_timestamp: open.entry_ts,
+        entry_price: open.entry_price,
+        initial_quantity: open.initial_qty,
+        remaining_quantity: open.qty,
+        entry_fee: open.entry_fee,
+    });
+    Ok(AlternativeGridReplay { result, events, open_position })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -554,6 +677,7 @@ fn execute_pending(
     position: &mut Option<OpenPosition>,
     engine: &mut PaperOrderEngine,
     trades: &mut Vec<Trade>,
+    events: &mut Vec<AlternativeGridEvent>,
 ) {
     match action {
         PendingAction::Entry { spacing } => {
@@ -586,6 +710,17 @@ fn execute_pending(
                 hold_bars: 0,
                 ratchet_stop: None,
             });
+            events.push(AlternativeGridEvent {
+                timestamp: ts,
+                kind: AlternativeGridEventKind::Entry,
+                price: fill,
+                quantity: qty,
+                fee: entry_fee,
+                slippage: fill - open_price,
+                position_qty: qty,
+                position_entry_price: Some(fill),
+                reason: None,
+            });
         }
         PendingAction::Partial { start, count, stop } => {
             if let Some(open) = position.as_mut() {
@@ -606,6 +741,8 @@ fn execute_pending(
                         leverage,
                         cash,
                         trades,
+                        events,
+                        slip,
                     );
                 }
             }
@@ -629,7 +766,7 @@ fn execute_pending(
                     );
                 }
                 let qty = open.qty;
-                record_exit(&mut open, qty, exit_price, ts, reason, fee_rate, leverage, cash, trades);
+                record_exit(&mut open, qty, exit_price, ts, reason, fee_rate, leverage, cash, trades, events, slip);
             }
         }
     }
@@ -646,6 +783,8 @@ fn record_exit(
     leverage: f64,
     cash: &mut f64,
     trades: &mut Vec<Trade>,
+    events: &mut Vec<AlternativeGridEvent>,
+    slip: f64,
 ) {
     let exit_fee = exit_price * qty * fee_rate;
     let gross = (exit_price - open.entry_price) * qty;
@@ -666,6 +805,17 @@ fn record_exit(
         strategy_snapshot: None,
     });
     open.qty = (open.qty - qty).max(0.0);
+    events.push(AlternativeGridEvent {
+        timestamp: ts,
+        kind: if open.qty == 0.0 { AlternativeGridEventKind::FullExit } else { AlternativeGridEventKind::PartialExit },
+        price: exit_price,
+        quantity: qty,
+        fee: exit_fee,
+        slippage: exit_price * slip,
+        position_qty: open.qty,
+        position_entry_price: (open.qty > 0.0).then_some(open.entry_price),
+        reason: Some(reason.to_string()),
+    });
 }
 
 fn tranche_qty(sizing: TrancheSizing, open: &OpenPosition, index: usize, stop: bool) -> f64 {
@@ -873,6 +1023,15 @@ fn entry_signal(
             i >= slope_bars && candles[i].close > ema[i] && ema[i] / ema[i - slope_bars] - 1.0 >= min_slope_pct
         }
     }
+}
+
+/// Causal entry decision shared by the staged replay and paper tick loop.
+/// `i` is a completed candle; callers execute on the following candle.
+pub fn alternative_entry_signal_at(entry: AlternativeEntry, i: usize, candles: &[Bar]) -> bool {
+    let closes: Vec<f64> = candles.iter().map(|bar| bar.close).collect();
+    let fast = entry_fast_period(entry).map(|period| ema_series(&closes, period));
+    let slow = entry_slow_period(entry).map(|period| ema_series(&closes, period));
+    entry_signal(entry, i, candles, fast.as_deref(), slow.as_deref())
 }
 
 fn spacing_at_signal(
@@ -1108,6 +1267,89 @@ mod tests {
         assert!(!result.trades.is_empty());
         assert_eq!(result.trades[0].entry_price, 77.0154);
         assert!(result.trades[0].costs > 0.0);
+    }
+
+    #[test]
+    fn event_stream_reconstructs_trade_results() {
+        let mut params = base();
+        params.construction = GridConstruction::Percentage { spacing_pct: 0.005 };
+        let source = bars(&[100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 106.0, 105.0, 104.0, 103.0, 102.0]);
+        let result = run_alternative_grid_backtest("BTCUSDT", 4, &source, params, 10_000.0, 0.5, 2.0, 0.00055).unwrap();
+        let replay = run_alternative_grid_event_stream_range(
+            "BTCUSDT",
+            4,
+            &source,
+            params,
+            10_000.0,
+            0.5,
+            2.0,
+            0.00055,
+            1,
+            source.len(),
+        )
+        .unwrap();
+        assert_eq!(result.trades.len(), replay.result.trades.len());
+        for (left, right) in result.trades.iter().zip(&replay.result.trades) {
+            assert_eq!(left.entry_time, right.entry_time);
+            assert_eq!(left.exit_time, right.exit_time);
+            assert_eq!(left.entry_price, right.entry_price);
+            assert_eq!(left.exit_price, right.exit_price);
+            assert_eq!(left.qty, right.qty);
+            assert_eq!(left.net_pnl, right.net_pnl);
+        }
+        let exits: Vec<_> =
+            replay.events.iter().filter(|event| !matches!(event.kind, AlternativeGridEventKind::Entry)).collect();
+        assert_eq!(exits.len(), result.trades.len());
+        for (event, trade) in exits.iter().zip(&result.trades) {
+            assert_eq!(event.timestamp.to_string(), trade.exit_time);
+            assert_eq!(event.price, trade.exit_price);
+            assert_eq!(event.quantity, trade.qty);
+            assert_eq!(event.reason.as_deref(), Some(trade.reason.as_str()));
+            assert!(event.fee.is_finite() && event.slippage.is_finite());
+        }
+    }
+
+    #[test]
+    fn event_state_is_restart_safe_after_partial_exit() {
+        let mut params = base();
+        params.levels = 3;
+        params.construction = GridConstruction::Percentage { spacing_pct: 0.005 };
+        let source = bars(&[100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 106.0, 105.0, 104.0, 103.0, 102.0]);
+        let replay = run_alternative_grid_event_stream_range(
+            "BTCUSDT",
+            4,
+            &source,
+            params,
+            10_000.0,
+            0.5,
+            2.0,
+            0.00055,
+            1,
+            source.len(),
+        )
+        .unwrap();
+        let mut restored_qty = 0.0;
+        let mut restored_entry = None;
+        for event in &replay.events {
+            match event.kind {
+                AlternativeGridEventKind::Entry => {
+                    restored_qty = event.position_qty;
+                    restored_entry = event.position_entry_price;
+                }
+                AlternativeGridEventKind::PartialExit | AlternativeGridEventKind::FullExit => {
+                    assert!(event.position_qty <= restored_qty + f64::EPSILON);
+                    restored_qty = event.position_qty;
+                    if restored_qty > 0.0 {
+                        assert_eq!(event.position_entry_price, restored_entry);
+                    } else {
+                        restored_entry = None;
+                    }
+                }
+            }
+        }
+        assert_eq!(restored_qty, 0.0);
+        assert!(restored_entry.is_none());
+        assert!(replay.events.windows(2).all(|pair| pair[0].timestamp <= pair[1].timestamp));
     }
 
     #[test]

@@ -1,4 +1,7 @@
-use crate::alternative_grid::{AlternativeGridParams, CrossDownOverride, GridExitFamily, RatchetMode};
+use crate::alternative_grid::{
+    AlternativeGridEventKind, AlternativeGridParams, CrossDownOverride, GridExitFamily, RatchetMode,
+    run_alternative_grid_event_stream_range,
+};
 use crate::backtest::run_backtest_range;
 use crate::exits::{
     AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
@@ -6,8 +9,8 @@ use crate::exits::{
 };
 use crate::model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, MarketSessionPhase, PaperOrder, PaperOrderEvent, PaperPosition,
-    PendingPaperEntry, PromotionGate, SignalAlert, SignalAlertType, StrategyParams, SymbolPaperConfig, Trade,
-    TradeDirection, TradeStrategySnapshot,
+    PendingPaperEntry, PromotionGate, SignalAlert, SignalAlertType, StrategyParams, StrategySignal, SymbolPaperConfig,
+    Trade, TradeDirection, TradeStrategySnapshot,
 };
 use crate::optimizer::{
     STRATEGY_INTERVALS, aggregate_bars, format_interval_label, generate_technical_informed_candidates,
@@ -220,6 +223,8 @@ struct PersistedPaperState {
     active_symbol: String,
     active_interval: usize,
     active_params: StrategyParams,
+    #[serde(default)]
+    active_alternative_params: Option<AlternativeGridParams>,
     running: bool,
     positions: HashMap<String, PaperPosition>,
     #[serde(default)]
@@ -236,6 +241,8 @@ struct PersistedPaperState {
     last_alerted_bar_time: HashMap<String, i64>,
     #[serde(default)]
     pending_entries: HashMap<String, PendingPaperEntry>,
+    #[serde(default)]
+    alternative_event_cursor: HashMap<String, i64>,
     #[serde(default)]
     last_backtest_completed_ts: Option<i64>,
     #[serde(default)]
@@ -355,6 +362,7 @@ pub struct PaperTradingBot {
     pub active_symbol: String,
     pub active_interval: usize,
     pub active_params: StrategyParams,
+    pub active_alternative_params: Option<AlternativeGridParams>,
     pub session_phase: MarketSessionPhase,
     pub running: bool,
     /// Active positions tracked by symbol. Invariant: at most ONE BTCUSDT position globally.
@@ -377,6 +385,8 @@ pub struct PaperTradingBot {
     /// Completed-candle entries waiting for the first quote in the next
     /// aggregate bucket. Persisted to survive restart without re-firing.
     pub pending_entries: HashMap<String, PendingPaperEntry>,
+    /// Last canonical alternative-grid replay event consumed per symbol.
+    pub alternative_event_cursor: HashMap<String, i64>,
     /// Accumulated 1-minute candle history per symbol (seeded with 1,000 candles, appending new ones).
     pub candle_history: HashMap<String, Vec<Bar>>,
     last_saved_1m_sig: HashMap<String, (i64, u64, u64, u64, u64, u64)>,
@@ -432,6 +442,7 @@ impl PaperTradingBot {
             active_symbol: tr_data::BYBIT_SYMBOL.to_string(),
             active_interval: STRATEGY_INTERVALS[0],
             active_params: StrategyParams::default(),
+            active_alternative_params: None,
             session_phase: MarketSessionPhase::OpenSessionActive,
             running: true,
             positions: HashMap::new(),
@@ -451,6 +462,7 @@ impl PaperTradingBot {
             last_traded_bar_time: HashMap::new(),
             last_alerted_bar_time: HashMap::new(),
             pending_entries: HashMap::new(),
+            alternative_event_cursor: HashMap::new(),
             candle_history: HashMap::new(),
             last_saved_1m_sig: HashMap::new(),
             optimization_runtime: Arc::new(OptimizationRuntime::default()),
@@ -795,6 +807,110 @@ impl PaperTradingBot {
         self.paper_order_events.extend(engine.events);
     }
 
+    /// Applies the canonical alternative-grid event stream to the durable
+    /// paper ledger. The cursor is timestamp based, so replaying the same
+    /// completed-candle window after a restart is idempotent.
+    fn apply_alternative_replay(
+        &mut self,
+        symbol: &str,
+        candles: &[Bar],
+        params: AlternativeGridParams,
+    ) -> Result<(), String> {
+        if candles.len() < 2 {
+            return Ok(());
+        }
+        let replay = run_alternative_grid_event_stream_range(
+            symbol,
+            4,
+            candles,
+            params,
+            DEFAULT_TESTING_BALANCE,
+            Self::PAPER_ALLOCATION,
+            tr_data::PAPER_SLIPPAGE_BPS,
+            tr_data::TAKER_FEE_RATE,
+            1,
+            candles.len(),
+        )?;
+        let cursor = self.alternative_event_cursor.get(symbol).copied().unwrap_or(i64::MIN);
+        for event in replay
+            .events
+            .into_iter()
+            .filter(|event| event.timestamp > cursor && event.reason.as_deref() != Some("END_OF_DATA"))
+        {
+            match event.kind {
+                AlternativeGridEventKind::Entry => {
+                    if self.positions.contains_key(symbol) {
+                        continue;
+                    }
+                    self.paper_balance = (self.paper_balance
+                        - event.price * event.quantity / tr_data::ISOLATED_LEVERAGE as f64
+                        - event.fee)
+                        .max(0.0);
+                    self.positions.insert(
+                        symbol.to_string(),
+                        PaperPosition {
+                            symbol: symbol.to_string(),
+                            qty: event.quantity,
+                            initial_qty: event.quantity,
+                            entry_price: event.price,
+                            entry_fee: event.fee,
+                            peak_price: event.price,
+                            trailing_armed: false,
+                            trailing_stop_price: None,
+                            entry_time: event.timestamp.to_string(),
+                            strategy_snapshot: None,
+                            exit_stage: 0,
+                            last_exit_bar_time: None,
+                            realized_gross_pnl: 0.0,
+                            realized_costs: 0.0,
+                            applied_funding_ts: Vec::new(),
+                            funding_pnl: 0.0,
+                        },
+                    );
+                }
+                AlternativeGridEventKind::PartialExit | AlternativeGridEventKind::FullExit => {
+                    let Some(mut pos) = self.positions.remove(symbol) else {
+                        continue;
+                    };
+                    let qty = event.quantity.min(pos.qty);
+                    let gross = (event.price - pos.entry_price) * qty;
+                    let (_, costs, net, released, _) = exit_fill_accounting(
+                        pos.entry_price,
+                        event.price,
+                        qty,
+                        pos.initial_qty,
+                        pos.entry_fee,
+                        event.fee,
+                        tr_data::ISOLATED_LEVERAGE as f64,
+                    );
+                    self.paper_balance += released + gross - event.fee;
+                    pos.qty = (pos.qty - qty).max(0.0);
+                    pos.exit_stage = pos.exit_stage.saturating_add(1);
+                    pos.realized_gross_pnl += gross;
+                    pos.realized_costs += costs;
+                    self.trade_history.push(Trade {
+                        entry_time: pos.entry_time.clone(),
+                        exit_time: event.timestamp.to_string(),
+                        entry_price: pos.entry_price,
+                        exit_price: event.price,
+                        qty,
+                        gross_pnl: gross,
+                        costs,
+                        net_pnl: net,
+                        return_pct: if released > 0.0 { net / released * 100.0 } else { 0.0 },
+                        reason: event.reason.clone().unwrap_or_else(|| "ALTERNATIVE_EXIT".into()),
+                        strategy_snapshot: pos.strategy_snapshot.clone(),
+                    });
+                    if pos.qty >= tr_data::EXECUTION_QTY_STEP && event.kind == AlternativeGridEventKind::PartialExit {
+                        self.positions.insert(symbol.to_string(), pos);
+                    }
+                }
+            }
+            self.alternative_event_cursor.insert(symbol.to_string(), event.timestamp);
+        }
+        Ok(())
+    }
+
     /// Atomically persists the complete local paper account. Remote alerts are deliberately
     /// excluded from this transaction: execution never waits for notification delivery.
     pub fn persist_state(&self) -> Result<()> {
@@ -804,6 +920,7 @@ impl PaperTradingBot {
             active_symbol: self.active_symbol.clone(),
             active_interval: self.active_interval,
             active_params: self.active_params.clone(),
+            active_alternative_params: self.active_alternative_params,
             running: self.running,
             positions: self.positions.clone(),
             paper_orders: self.paper_orders.clone(),
@@ -817,6 +934,7 @@ impl PaperTradingBot {
             last_traded_bar_time: self.last_traded_bar_time.clone(),
             last_alerted_bar_time: self.last_alerted_bar_time.clone(),
             pending_entries: self.pending_entries.clone(),
+            alternative_event_cursor: self.alternative_event_cursor.clone(),
             last_backtest_completed_ts: self.last_backtest_completed_ts,
             last_session_open: self.last_session_open,
             strategy_lock_until_ts: self.strategy_lock_until_ts,
@@ -837,6 +955,7 @@ impl PaperTradingBot {
         self.active_symbol = tr_data::BYBIT_SYMBOL.to_string();
         self.active_interval = normalize_strategy_interval(state.active_interval);
         self.active_params = state.active_params;
+        self.active_alternative_params = state.active_alternative_params;
         // Migrate older persisted BTC paper states that predate mandatory
         // trailing protection. Existing state must not silently disable the
         // new risk layer after a restart.
@@ -879,6 +998,7 @@ impl PaperTradingBot {
         self.last_traded_bar_time = state.last_traded_bar_time;
         self.last_alerted_bar_time = state.last_alerted_bar_time;
         self.pending_entries = state.pending_entries.into_iter().collect();
+        self.alternative_event_cursor = state.alternative_event_cursor;
         // A queued entry is valid only when it contains an actual long signal
         // and points exactly to the immediately following 4-minute bucket.
         // Older builds could persist a false/stale signal here.
@@ -1069,6 +1189,7 @@ impl PaperTradingBot {
             interval: STRATEGY_INTERVALS[0],
             mode: "PAPER".to_string(),
             params: StrategyParams::default(),
+            alternative_params: None,
             run_id: format!("{}-INIT", normalized.replace('.', "-")),
             updated_at: chrono::Utc::now().to_rfc3339(),
         });
@@ -1077,9 +1198,11 @@ impl PaperTradingBot {
         {
             self.active_interval = normalize_strategy_interval(interval);
             self.active_params = long_params;
+            self.active_alternative_params = strat.alternative_params;
         } else {
             self.active_interval = normalize_strategy_interval(strat.interval);
             self.active_params = strat.params;
+            self.active_alternative_params = strat.alternative_params;
         }
 
         self.sync_active_projections();
@@ -1141,6 +1264,7 @@ impl PaperTradingBot {
             interval: norm_iv,
             mode: "PAPER".to_string(),
             params: params.clone(),
+            alternative_params: None,
             run_id: format!("{}-SWEEP-{}", bybit_sym.replace('.', "-"), chrono::Utc::now().format("%Y%m%d-%H%M%S")),
             updated_at: chrono::Utc::now().to_rfc3339(),
         };
@@ -1159,20 +1283,48 @@ impl PaperTradingBot {
         Ok(())
     }
 
-    /// Future adapter hook for an exact staged-paper executor. At present the
-    /// staged grid report is intentionally rejected because the paper loop
-    /// accepts `StrategyParams`, not `AlternativeGridParams`.
+    /// Promote the exact staged winner. The legacy StrategyParams projection
+    /// remains for old dashboards, but the paper loop receives and persists
+    /// the AlternativeGridParams that produced the replay evidence.
     pub fn promote_staged_winner(
         &mut self,
         report: &crate::staged_backtester::StagedBacktestReport,
         baseline: &BacktestResult,
     ) -> Result<()> {
-        if !report.paper_execution_compatible {
-            bail!("staged winner uses AlternativeGridParams, but the paper executor accepts StrategyParams only");
-        }
         let gate = crate::staged_backtester::evaluate_staged_oos_promotion_gate(report, baseline);
+        if !gate.allowed {
+            bail!("staged winner failed exact replay gate: {}", gate.reason);
+        }
         let result = &report.final_oos.result;
-        self.promote_winner(&report.symbol, result.interval, result.params.clone(), result, &gate)
+        if result.symbol != report.symbol || result.interval != report.interval_minutes {
+            bail!("staged winner evidence identity mismatch");
+        }
+        if load_latest_unified_promoted(&self.config_root, &report.symbol).is_none() {
+            bail!("staged winner has no persisted unified replay evidence");
+        }
+        let config = SymbolPaperConfig {
+            symbol: tr_data::normalize_bybit_symbol(&report.symbol),
+            interval: report.interval_minutes,
+            mode: "PAPER".into(),
+            params: result.params.clone(),
+            alternative_params: Some(
+                report
+                    .combination_search
+                    .iter()
+                    .find(|candidate| candidate.candidate_id == report.selected_combination_id)
+                    .map(|candidate| candidate.params)
+                    .ok_or_else(|| anyhow::anyhow!("staged winner combination evidence missing"))?,
+            ),
+            run_id: format!("{}-STAGED-{}", report.symbol, chrono::Utc::now().timestamp()),
+            updated_at: chrono::Utc::now().to_rfc3339(),
+        };
+        save_symbol_strategy(&self.config_root, &config)?;
+        self.active_interval = config.interval;
+        self.active_params = config.params;
+        self.active_alternative_params = config.alternative_params;
+        self.last_strategy_promotion_ts = Some(chrono::Utc::now().timestamp());
+        self.sync_active_projections();
+        self.persist_state()
     }
 
     /// Runs the staged JEPA research contract for BTCUSDT.  The staged
@@ -2466,6 +2618,7 @@ impl PaperTradingBot {
                                 interval: winner_interval,
                                 mode: "PAPER".to_string(),
                                 params: winner_long.clone(),
+                                alternative_params: None,
                                 run_id: format!(
                                     "{}-SWEEP-{}",
                                     norm_sym.replace('.', "-"),
@@ -2921,10 +3074,51 @@ impl PaperTradingBot {
             // A signal is actionable only on the newest completed aggregate
             // candle. Never carry a historical cross forward into a later tick.
             let latest_long_signal = long_signals.iter().rev().find(|signal| signal.bar_time == decision_bar_time);
+            let alternative_signal = self.active_alternative_params.and_then(|params| {
+                (decision_bar_time > 0
+                    && crate::alternative_grid::alternative_entry_signal_at(
+                        params.entry,
+                        rolling_signal_bars.len().saturating_sub(1),
+                        &rolling_signal_bars,
+                    ))
+                .then(|| {
+                    let bar = rolling_signal_bars.last().expect("decision bar exists");
+                    StrategySignal {
+                        bar_time: bar.ts,
+                        open: bar.open,
+                        high: bar.high,
+                        low: bar.low,
+                        close: bar.close,
+                        buy_signal: true,
+                        close_signal: false,
+                        long_signal: true,
+                        short_signal: false,
+                        reverse_signal: false,
+                        exit_signal: false,
+                        entry_strategy: "ALTERNATIVE_GRID_JEPA".into(),
+                        exit_mode: "ALTERNATIVE_GRID_JEPA".into(),
+                    }
+                })
+            });
             let direction_mode = PaperDirectionMode::from_mode_and_params(&configured_mode, &long_params);
-            let entry_signal = latest_long_signal
+            let entry_signal = alternative_signal
+                .as_ref()
+                .or(latest_long_signal)
                 .filter(|signal| direction_mode.allows_long_entry(signal) || direction_mode.allows_short_entry(signal));
             let is_short_mode = matches!(direction_mode, PaperDirectionMode::Short);
+
+            // Alternative JEPA strategies are executed exclusively from the
+            // canonical replay transition stream. Do not let the legacy risk
+            // tracker add a second, different exit/accounting decision.
+            if let Some(alternative_params) = self.active_alternative_params {
+                if let Err(error) = self.apply_alternative_replay(&sym, &rolling_signal_bars, alternative_params) {
+                    self.status_message = format!("PAPER PAUSED: alternative replay failed: {error}");
+                    tracing::error!(%error, symbol = %sym, "alternative paper replay blocked");
+                } else {
+                    let _ = self.persist_state();
+                }
+                continue;
+            }
 
             // A. Check exit if this symbol currently holds an open position
             if let Some(mut pos) = self.positions.get(&sym).cloned() {
@@ -3733,6 +3927,7 @@ mod tests {
                 interval: 4,
                 mode: "PAPER".into(),
                 params: paper_params.clone(),
+                alternative_params: None,
                 run_id: "NEWER-PAPER-PROMOTION".into(),
                 updated_at: "2099-01-01T00:00:00Z".into(),
             },
@@ -3762,6 +3957,7 @@ mod tests {
                 interval: 4,
                 mode: "PAPER".into(),
                 params: winning_params.clone(),
+                alternative_params: None,
                 run_id: "LATEST-PAPER-WINNER".into(),
                 updated_at: chrono::Utc::now().to_rfc3339(),
             },

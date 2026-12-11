@@ -324,6 +324,11 @@ pub struct SymbolPaperConfig {
     #[serde(default = "default_mode")]
     pub mode: String,
     pub params: StrategyParams,
+    /// Exact staged JEPA winner used by the paper executor.  This is kept
+    /// alongside the legacy projection for backward-compatible state files;
+    /// new paper entries must prefer this field when present.
+    #[serde(default)]
+    pub alternative_params: Option<crate::alternative_grid::AlternativeGridParams>,
     #[serde(default)]
     pub run_id: String,
     #[serde(default)]
