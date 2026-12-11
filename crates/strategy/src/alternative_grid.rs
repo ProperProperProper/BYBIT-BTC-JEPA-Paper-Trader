@@ -473,8 +473,14 @@ fn run_alternative_grid_replay_range(
             || bar.low <= 0.0
             || bar.close <= 0.0
             || bar.high < bar.low
+            || bar.high < bar.open
+            || bar.high < bar.close
+            || bar.low > bar.open
+            || bar.low > bar.close
+            || !bar.volume.is_finite()
+            || bar.volume < 0.0
     }) {
-        return Err("candles contain invalid OHLC values".into());
+        return Err("candles contain invalid OHLCV values".into());
     }
 
     let closes: Vec<f64> = candles.iter().map(|bar| bar.close).collect();
@@ -1271,6 +1277,8 @@ mod tests {
         params.construction = GridConstruction::Percentage { spacing_pct: 0.005 };
         let mut source = bars(&[100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 106.0, 105.0, 104.0, 103.0, 102.0]);
         source[5].open = 77.0;
+        source[5].high = 104.0;
+        source[5].low = 77.0;
         let result = run_alternative_grid_backtest("BTCUSDT", 4, &source, params, 10_000.0, 0.5, 2.0, 0.00055).unwrap();
         assert!(!result.trades.is_empty());
         assert_eq!(result.trades[0].entry_price, 77.0154);

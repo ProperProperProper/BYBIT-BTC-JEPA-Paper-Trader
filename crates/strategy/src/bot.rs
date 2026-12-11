@@ -856,6 +856,13 @@ impl PaperTradingBot {
                 && event.timestamp > activation_ts
                 && event.reason.as_deref() != Some("END_OF_DATA")
         }) {
+            // Advance the durable cursor before applying the transition.  In
+            // particular, a restored position may already represent an Entry
+            // event; skipping that event without advancing the cursor causes
+            // it to be reconsidered on every tick and makes restart progress
+            // depend on the current ledger shape.
+            self.alternative_event_cursor.insert(symbol.to_string(), event.timestamp);
+            self.alternative_event_sequence.insert(symbol.to_string(), (event.timestamp, event_index));
             match event.kind {
                 AlternativeGridEventKind::Entry => {
                     if self.positions.contains_key(symbol) {
@@ -930,8 +937,6 @@ impl PaperTradingBot {
                     }
                 }
             }
-            self.alternative_event_cursor.insert(symbol.to_string(), event.timestamp);
-            self.alternative_event_sequence.insert(symbol.to_string(), (event.timestamp, event_index));
         }
         Ok(())
     }
@@ -3148,7 +3153,9 @@ impl PaperTradingBot {
             // The forming aggregate bucket is intentionally excluded.
             // The production engine evaluates only the promoted long strategy.
             let long_signals = evaluate_signals(&rolling_signal_bars, &long_params);
-            let decision_bar_time = rolling_signal_bars.last().map(|bar| bar.ts).unwrap_or(0);
+            let decision_bars =
+                if self.active_alternative_params.is_some() { &replay_signal_bars } else { &rolling_signal_bars };
+            let decision_bar_time = decision_bars.last().map(|bar| bar.ts).unwrap_or(0);
             // A signal is actionable only on the newest completed aggregate
             // candle. Never carry a historical cross forward into a later tick.
             let latest_long_signal = long_signals.iter().rev().find(|signal| signal.bar_time == decision_bar_time);
@@ -3156,11 +3163,11 @@ impl PaperTradingBot {
                 (decision_bar_time > 0
                     && crate::alternative_grid::alternative_entry_signal_at(
                         params.entry,
-                        rolling_signal_bars.len().saturating_sub(1),
-                        &rolling_signal_bars,
+                        decision_bars.len().saturating_sub(1),
+                        decision_bars,
                     ))
                 .then(|| {
-                    let bar = rolling_signal_bars.last().expect("decision bar exists");
+                    let bar = decision_bars.last().expect("decision bar exists");
                     StrategySignal {
                         bar_time: bar.ts,
                         open: bar.open,

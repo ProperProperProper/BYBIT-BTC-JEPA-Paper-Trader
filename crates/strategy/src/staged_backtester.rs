@@ -419,6 +419,12 @@ fn validate_exact_window(candles: &[Bar]) -> Result<(), String> {
             || bar.open <= 0.0
             || bar.high < bar.low
             || bar.low <= 0.0
+            || bar.high < bar.open
+            || bar.high < bar.close
+            || bar.low > bar.open
+            || bar.low > bar.close
+            || !bar.volume.is_finite()
+            || bar.volume < 0.0
     }) {
         return Err("staged backtest contains invalid completed candle data".into());
     }
@@ -492,6 +498,20 @@ mod tests {
         let mut source = bars();
         source[900].ts += 60;
         assert!(run_staged_backtest("BTCUSDT", &source, &config()).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_ohlcv_values() {
+        for mutate in [
+            |bar: &mut Bar| bar.volume = -1.0,
+            |bar: &mut Bar| bar.volume = f64::NAN,
+            |bar: &mut Bar| bar.high = bar.open - 1.0,
+            |bar: &mut Bar| bar.low = bar.close + 1.0,
+        ] {
+            let mut source = bars();
+            mutate(&mut source[300]);
+            assert!(run_staged_backtest("BTCUSDT", &source, &config()).is_err());
+        }
     }
 
     #[test]

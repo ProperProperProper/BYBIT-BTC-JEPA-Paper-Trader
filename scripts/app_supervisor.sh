@@ -34,9 +34,9 @@ while true; do
         index($0, executable) {
             pid=$1
             sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "")
-            if ($0 == executable) { print pid; exit }
+            if ($0 == executable && !found) { print pid; found=1 }
         }
-    ' | head -n 1)"
+    ')"
     if [[ "$existing_pid" =~ ^[0-9]+$ ]] && [[ "$existing_pid" != "$$" ]]; then
         printf '[%s] supervisor found existing app pid %s; waiting instead of duplicating it\n' \
             "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$existing_pid" >> "$DATA_ROOT/trader.log"
