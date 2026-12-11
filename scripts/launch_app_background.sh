@@ -21,10 +21,24 @@ if ! mkdir "$LAUNCH_LOCK" 2>/dev/null; then
 fi
 trap 'rmdir "$LAUNCH_LOCK" 2>/dev/null || true' EXIT
 
-if ps -axo command= | awk -v executable="$EXEC" 'index($0, executable) > 0 { found=1 } END { exit(found ? 0 : 1) }'; then
-    pgrep -f "$EXEC" | head -n 1 > "$PID_FILE"
+exact_pid() {
+    ps -axo pid=,command= | awk -v executable="$EXEC" '
+        {
+            pid=$1
+            command=$0
+            sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", command)
+            if (command == executable) { print pid; exit }
+        }
+    '
+}
+
+if existing_pid="$(exact_pid)"; [[ "$existing_pid" =~ ^[0-9]+$ ]]; then
+    printf '%s\n' "$existing_pid" > "$PID_FILE"
     exit 0
 fi
+
+# Never leave a dead or unrelated PID looking like a live paper process.
+rm -f "$PID_FILE"
 
 # Start through LaunchServices so AppKit owns the application lifecycle. A
 # detached direct executable can initialize successfully and then disappear
@@ -35,8 +49,8 @@ if [ ! -x "$EXEC" ]; then
 fi
 /usr/bin/open -a "$APP"
 for _ in {1..80}; do
-    if ps -axo command= | awk -v executable="$EXEC" 'index($0, executable) > 0 { found=1 } END { exit(found ? 0 : 1) }'; then
-        pgrep -f "$EXEC" | head -n 1 > "$PID_FILE"
+    if existing_pid="$(exact_pid)"; [[ "$existing_pid" =~ ^[0-9]+$ ]]; then
+        printf '%s\n' "$existing_pid" > "$PID_FILE"
         exit 0
     fi
     sleep 0.25

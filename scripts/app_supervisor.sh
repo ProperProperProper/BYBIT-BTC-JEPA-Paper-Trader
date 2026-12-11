@@ -47,6 +47,10 @@ while true; do
         continue
     fi
 
+    # The GUI may have been launched manually after a previous supervisor
+    # exited. Remove a stale PID before taking ownership of the next process.
+    rm -f "$PID_FILE"
+
     # Own the GUI process directly from launchd. Waiting on the child keeps it
     # attached to this supervisor and prevents detached-shell races, duplicate
     # LaunchServices registrations, and AppKit Abort trap: 6 failures.
