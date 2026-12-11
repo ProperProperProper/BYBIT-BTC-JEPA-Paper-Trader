@@ -2967,7 +2967,9 @@ impl PaperTradingBot {
             // template or in-memory defaults for a new entry. Existing
             // positions may still be managed from their persisted snapshot.
             let persisted_winner = load_latest_unified_promoted(&self.config_root, &sym);
-            let paper_entry_authorized = persisted_winner.is_some() && self.last_backtest_completed_ts.is_some();
+            let paper_entry_authorized = persisted_winner.is_some()
+                && self.last_backtest_completed_ts.is_some()
+                && self.active_alternative_params.is_some();
             let latest_unified = if !self.has_any_open_position() { persisted_winner.clone() } else { None };
             let (raw_interval, strat_params) =
                 if let Some((interval, long_params, _short_params, _result)) = latest_unified.as_ref() {
@@ -3117,6 +3119,15 @@ impl PaperTradingBot {
                 } else {
                     let _ = self.persist_state();
                 }
+                continue;
+            }
+
+            // BTC paper trading is intentionally JEPA/agent-only. A legacy
+            // StrategyParams config is not an equivalent execution model and
+            // must never open a position while the canonical alternative
+            // strategy is absent.
+            if sym == tr_data::BYBIT_SYMBOL {
+                self.status_message = "PAPER PAUSED: waiting for a qualified JEPA/agent strategy promotion".to_string();
                 continue;
             }
 
