@@ -186,8 +186,10 @@ EOF
   cargo xtask bundle-macos --bin target/release/bybit-btc-trader
   git diff --check
   sync_repository_if_due
-  pkill -f '/Applications/Bybit BTC JEPA Paper Trader.app/Contents/MacOS/bybit-btc-trader' || true
   ditto 'target/release/Bybit BTC JEPA Paper Trader.app' '/Applications/Bybit BTC JEPA Paper Trader.app'
-  "$ROOT/scripts/launch_app_background.sh"
+  # launchd/app_supervisor.sh is the sole owner of the GUI process. Do not
+  # pkill or launch a second copy here; concurrent AppKit registration causes
+  # macOS SIGABRT crashes. Restart the supervisor once after deployment.
+  launchctl kickstart -k "gui/$(id -u)/com.properproper.bybit-btc-app" 2>/dev/null || true
   git status --short
 done

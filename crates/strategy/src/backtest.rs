@@ -1048,6 +1048,14 @@ mod tests {
         assert!((stitched.ending_equity - ledger_equity).abs() < 1e-9);
         let expected_ret = ((stitched.ending_equity - 100.0) / 100.0) * 100.0;
         assert!((stitched.total_return_pct - expected_ret).abs() < 1e-6);
+        // The reported campaign metrics must come from the stitched execution
+        // ledger, not from a zeroed summary placeholder. This catches the
+        // historical aggregation defect where trade count/win rate/profit
+        // factor were silently reported as zero despite executed trades.
+        let (campaigns, win_rate, profit_factor) = stitched.campaign_metrics();
+        assert_eq!(stitched.total_trades, campaigns);
+        assert_eq!(stitched.win_rate.to_bits(), win_rate.to_bits());
+        assert_eq!(stitched.profit_factor.to_bits(), profit_factor.to_bits());
 
         let duplicated =
             stitch_walk_forward_results("ANT-USD", 1, &params, 100.0, &[folds[0].clone(), folds[0].clone()]);
