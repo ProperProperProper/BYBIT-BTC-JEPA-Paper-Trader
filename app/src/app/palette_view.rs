@@ -305,7 +305,7 @@ impl TerminalApp {
             }
             // Whatever the command line would do with the query, offered as-is.
             match command::parse(q) {
-                // An indicator with custom parameters (`SMA 200`, `BB 20 3`).
+                // An indicator with custom parameters (`BB 20 3`).
                 Some(command::Command::Function(Function::Indicator(spec)))
                     if !offered(&v) && spec.def().is_some_and(|d| IndicatorSpec::of(d) != spec) =>
                 {

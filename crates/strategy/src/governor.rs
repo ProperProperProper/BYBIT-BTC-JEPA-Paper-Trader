@@ -1,5 +1,5 @@
 //! Apple Silicon core topology, thermal throttling monitor and Darwin background QoS cooling governor.
-//! Inspired by NASDAQ-US-ANT-TRADER cooling and resource management architecture.
+//! Resource and cooldown management for the BTC strategy runtime.
 
 use std::process::Command;
 use std::time::Duration;
@@ -97,6 +97,17 @@ pub fn detect_cpu_topology() -> CpuTopology {
             is_apple_silicon: false,
         }
     }
+}
+
+/// Number of research workers reserved for the machine's efficiency cores.
+///
+/// Research/backtest work is deliberately scheduled as background work so it
+/// does not compete with the UI, market-data, or paper-order paths on the
+/// performance cores.  The value is detected at runtime rather than persisted
+/// in a config file, so it remains correct when the app is moved to another
+/// Apple Silicon machine.
+pub fn preferred_research_workers() -> usize {
+    detect_cpu_topology().e_cores.max(1)
 }
 
 pub fn check_thermal_status() -> (ThermalStatus, Option<f64>) {

@@ -1,6 +1,6 @@
 //! Bloomberg-style command line: `<SECURITY> [<FUNCTION> args] <GO>`.
 //!
-//! Examples: `AAPL`, `AAPL US EQUITY <GO>`, `5`, `1W`, `RSI`, `SMA 50`, `ICHIMOKU`, `IND MOMENTUM`,
+//! Examples: `AAPL`, `AAPL US EQUITY <GO>`, `5`, `1W`, `RSI`, `ICHIMOKU`, `IND MOMENTUM`,
 //! `CMP MSFT`, `AAPL CONG`, `CONG`, `POL PELOSI`, `TRACK PELOSI`, `LAYOUT 4`, `FIB`, `HELP`.
 //! Hyperliquid HIP-3 perps go by their venue key (`xyz:AAPL`), and `AAPL PERP` opens the perp
 //! linked to a security.
@@ -11,12 +11,9 @@ use tr_chart::scene::ChartType;
 pub use tr_core::indicators::registry::Spec as IndicatorSpec;
 use tr_core::{Security, Timeframe, YellowKey};
 
-/// Indicators on every new strategy chart: Price Grid plus long-side SMA overlays.
+/// No legacy grid or SMA overlays are injected into strategy charts.
 pub fn default_indicators() -> Vec<IndicatorSpec> {
-    let mut indicators = IndicatorSpec::new("PGRID", &[45.0]).into_iter().collect::<Vec<_>>();
-    indicators.extend(IndicatorSpec::new("SMA", &[5.0]));
-    indicators.extend(IndicatorSpec::new("SMA", &[9.0]));
-    indicators
+    Vec::new()
 }
 
 /// Views of the brokerage portfolio pane (`PORT`, `ACCT`, `POS`, `ORD`, `ACTV`).
@@ -572,7 +569,6 @@ mod tests {
             Some(Command::Function(Function::Indicator(IndicatorSpec::new(code, params).unwrap())))
         };
         assert_eq!(parse("rsi"), ind("RSI", &[14.0]));
-        assert_eq!(parse("SMA 50"), ind("SMA", &[50.0]));
         assert_eq!(parse("bb 20 2.5"), ind("BB", &[20.0, 2.5]));
         assert_eq!(parse("MACD"), ind("MACD", &[12.0, 26.0, 9.0]));
         assert_eq!(parse("ichimoku"), ind("ICHIMOKU", &[]));
@@ -743,7 +739,6 @@ mod tests {
     fn indicator_identity() {
         let spec = |code: &str, params: &[f64]| IndicatorSpec::new(code, params).unwrap();
         assert!(spec("RSI", &[14.0]).same_kind(&spec("RSI", &[21.0])));
-        assert!(!spec("SMA", &[20.0]).same_kind(&spec("SMA", &[50.0])));
         assert!(spec("MACD", &[]).is_pane());
     }
 

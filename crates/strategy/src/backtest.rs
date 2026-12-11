@@ -1,9 +1,9 @@
 use crate::exits::{
     AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
-    rounded_partial_qty,
+    long_stop_fill_price, long_trigger_fill_price,
 };
-use crate::grid::evaluate_signals;
-use crate::model::{BacktestResult, StrategyMarker, StrategyParams, Trade};
+use crate::model::{BacktestResult, StrategyMarker, StrategyParams, Trade, TradeDirection};
+use crate::signals::evaluate_signals;
 use chrono::DateTime;
 use serde::Deserialize;
 use tr_core::Bar;
@@ -22,6 +22,10 @@ pub struct HistoricalBboSnapshot {
     pub bid: f64,
     pub ask: f64,
 }
+
+/// Historical quotes older than this cannot represent the execution quote.
+/// Replay falls back to the explicit slippage model when the book is stale.
+pub const MAX_HISTORICAL_BBO_AGE_SECONDS: i64 = 60;
 
 #[derive(Debug, Deserialize)]
 struct RawBboSnapshot {
@@ -62,15 +66,30 @@ fn causal_bbo_fill(
 ) -> f64 {
     let bbo =
         snapshots.partition_point(|snapshot| snapshot.ts <= ts).checked_sub(1).and_then(|index| snapshots.get(index));
-    match bbo {
-        Some(snapshot) if is_buy => snapshot.ask,
-        Some(snapshot) => snapshot.bid,
+    match bbo.filter(|snapshot| ts.saturating_sub(snapshot.ts) <= MAX_HISTORICAL_BBO_AGE_SECONDS) {
+        // Historical BBOs are the reference quote, not a free fill. Apply the
+        // same adverse impact used by the paper executor so replay and paper
+        // cannot diverge merely because a quote snapshot is available.
+        Some(snapshot) if is_buy => snapshot.ask * (1.0 + fallback_slip),
+        Some(snapshot) => snapshot.bid * (1.0 - fallback_slip),
         None if is_buy => fallback * (1.0 + fallback_slip),
         None => fallback * (1.0 - fallback_slip),
     }
 }
 
-fn dynamic_entry_params(
+fn signed_gross_pnl(direction: crate::model::TradeDirection, entry: f64, exit: f64, qty: f64) -> f64 {
+    if matches!(direction, crate::model::TradeDirection::Short) { (entry - exit) * qty } else { (exit - entry) * qty }
+}
+
+fn execution_fee(notional: f64, commission_rate: f64) -> f64 {
+    if commission_rate > 0.0 {
+        notional * commission_rate
+    } else {
+        tr_data::calculate_bybit_execution_fee(notional, false)
+    }
+}
+
+fn entry_risk_params(
     params: &crate::model::StrategyParams,
     completed: &[Bar],
     entry_price: f64,
@@ -78,14 +97,14 @@ fn dynamic_entry_params(
     stop_cap_pct: Option<f64>,
 ) -> crate::model::StrategyParams {
     let mut adjusted = params.clone();
-    if let Some((stop, target)) = crate::grid::atr_exit_distances(entry_price, completed) {
+    if let Some((stop, target)) = crate::signals::hypothesis_exit_distances(entry_price, completed, params) {
         adjusted.stop_loss_pct = stop;
-        adjusted.take_profit_pct = target.max(crate::grid::minimum_profitable_tp_pct());
+        adjusted.take_profit_pct = target.max(crate::signals::minimum_profitable_tp_pct());
         adjusted.trailing_activation_pct = adjusted.take_profit_pct;
         adjusted.trailing_stop_pct = stop;
     } else {
         adjusted.take_profit_pct =
-            target_cap_pct.unwrap_or(adjusted.take_profit_pct).max(crate::grid::minimum_profitable_tp_pct());
+            target_cap_pct.unwrap_or(adjusted.take_profit_pct).max(crate::signals::minimum_profitable_tp_pct());
         adjusted.stop_loss_pct = stop_cap_pct.unwrap_or(adjusted.stop_loss_pct);
     }
     adjusted
@@ -109,26 +128,27 @@ fn mask_allows(mask: &[bool], candle_index: usize) -> bool {
 pub fn trades_to_markers(trades: &[Trade]) -> Vec<StrategyMarker> {
     let mut markers = Vec::new();
     for t in trades {
+        let is_short =
+            t.strategy_snapshot.as_ref().is_some_and(|snapshot| snapshot.params.direction == TradeDirection::Short);
         let entry_ts = parse_trade_timestamp(&t.entry_time);
         let exit_ts = parse_trade_timestamp(&t.exit_time);
         if entry_ts > 0 {
             markers.push(StrategyMarker {
                 ts: entry_ts,
                 price: t.entry_price,
-                is_buy: true,
-                label: format!("LONG ENTRY @ ${:.2}", t.entry_price),
+                is_buy: !is_short,
+                label: format!("{} ENTRY @ ${:.2}", if is_short { "SHORT" } else { "LONG" }, t.entry_price),
                 pnl_pct: None,
             });
         }
         if exit_ts > 0 {
-            let partial = t.reason.contains("PARTIAL");
             markers.push(StrategyMarker {
                 ts: exit_ts,
                 price: t.exit_price,
-                is_buy: false,
+                is_buy: is_short,
                 label: format!(
                     "{} {} @ ${:.2}",
-                    if partial { "LONG PARTIAL EXIT" } else { "LONG EXIT" },
+                    if is_short { "SHORT EXIT" } else { "LONG EXIT" },
                     t.reason,
                     t.exit_price
                 ),
@@ -140,7 +160,7 @@ pub fn trades_to_markers(trades: &[Trade]) -> Vec<StrategyMarker> {
     markers
 }
 
-/// Replays completed candles through the long-only grid-cross strategy with
+/// Replays completed candles through the causal long breakout strategy with
 /// causal risk exits, using the shared `PaperOrderEngine`. Every candle is
 /// allowed to enter; see [`run_backtest_range`] for masked/windowed replay.
 #[allow(clippy::too_many_arguments)]
@@ -187,6 +207,25 @@ pub fn run_backtest_range(
     oos_start_ts: Option<i64>,
     oos_end_ts: Option<i64>,
 ) -> BacktestResult {
+    // BTCUSDT production evidence is accepted only at the canonical 4-minute
+    // aggregation.  Returning an empty result makes stale 1m/5m/7m callers
+    // fail closed instead of silently creating promotable evidence.
+    if symbol.eq_ignore_ascii_case("BTCUSDT") && interval != 4 {
+        return BacktestResult {
+            symbol: symbol.to_string(),
+            interval,
+            params: params.clone(),
+            trades: Vec::new(),
+            total_return_pct: 0.0,
+            win_rate: 0.0,
+            profit_factor: 0.0,
+            max_drawdown: 0.0,
+            total_trades: 0,
+            sharpe: 0.0,
+            ending_equity: capital,
+            funding_pnl: 0.0,
+        };
+    }
     let signals = evaluate_signals(candles, params);
     let mut cash = capital;
     let mut position_qty = 0.0;
@@ -199,9 +238,10 @@ pub fn run_backtest_range(
     let mut exit_stage = 0_u8;
     let mut last_exit_bar_time = None;
     let mut entry_time = String::new();
-    let mut entry_grid = None;
-    let mut exit_grid = None;
+    let mut entry_signal_time = None;
     let mut risk_tracker: Option<RiskTracker> = None;
+    let is_short = matches!(params.direction, crate::model::TradeDirection::Short);
+    let mut favorable_extreme = 0.0_f64;
     let mut paper_orders = PaperOrderEngine::default();
     let mut trades = Vec::new();
     let slip = slippage_bps / 10000.0;
@@ -210,22 +250,18 @@ pub fn run_backtest_range(
     let first_ts = oos_start_ts.unwrap_or_else(|| candles.first().map(|bar| bar.ts).unwrap_or(0));
     let last_ts = oos_end_ts.unwrap_or_else(|| candles.last().map(|bar| bar.ts).unwrap_or(first_ts));
     let funding_events = persisted_funding_events(first_ts, last_ts);
-    let bbo_events = if !cfg!(test) {
-        tr_data::BarCache::open(tr_data::runtime_dir().join("bars.sqlite3"))
-            .ok()
-            .and_then(|cache| cache.load_market_events("bbo", first_ts, last_ts).ok())
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    let bbo_events = tr_data::BarCache::open(tr_data::runtime_dir().join("bars.sqlite3"))
+        .ok()
+        .and_then(|cache| cache.load_market_events("bbo", first_ts, last_ts).ok())
+        .unwrap_or_default();
     let bbo_snapshots = parse_causal_bbo_snapshots(&bbo_events);
     let mut funding_index = 0usize;
     let mut funding_pnl = 0.0;
     // Signals are known only after their candle closes.  Queue them for the
     // next candle so the simulator matches paper execution on the next live
     // quote/open instead of filling on the signal candle's close.
-    let mut pending_exit_signal = false;
     let mut pending_entry = false;
+    let mut pending_signal_time = None;
     for (candle_index, candle) in candles.iter().enumerate() {
         let sig = signals.iter().find(|signal| signal.bar_time == candle.ts);
         if let Some(cutoff) = oos_start_ts
@@ -239,15 +275,19 @@ pub fn run_backtest_range(
             break;
         }
         let execution_open = candle.open;
-        let execute_exit_signal = std::mem::take(&mut pending_exit_signal);
         let execute_entry = std::mem::take(&mut pending_entry);
+        let execute_signal_time = pending_signal_time.take();
         // Bybit funding is settled at the persisted event timestamp. Apply it
         // once, before this candle's execution, using the same mark proxy and
         // sign convention as paper: positive funding is paid by longs.
         while funding_index < funding_events.len() && funding_events[funding_index].ts <= candle.ts {
             if position_qty > 0.0 {
                 let event = funding_events[funding_index];
-                let signed = crate::model::funding_cashflow(candle.close * position_qty, event.rate);
+                let signed = if is_short {
+                    -crate::model::funding_cashflow(candle.close * position_qty, event.rate)
+                } else {
+                    crate::model::funding_cashflow(candle.close * position_qty, event.rate)
+                };
                 cash += signed;
                 funding_pnl += signed;
             }
@@ -259,19 +299,12 @@ pub fn run_backtest_range(
             if let Some(tracker) = risk_tracker.as_mut() {
                 tracker.exit_stage = exit_stage;
             }
-            if let Some(tracker) = risk_tracker.as_mut() {
+            if is_short {
+                favorable_extreme =
+                    if favorable_extreme == 0.0 { candle.close } else { favorable_extreme.min(candle.close) };
+            } else if let Some(tracker) = risk_tracker.as_mut() {
                 tracker.peak_price = tracker.peak_price.max(candle.close);
             }
-            if exit_stage >= 1
-                && let Some(tracker) = risk_tracker.as_ref()
-            {
-                paper_orders.amend_trailing(candle.close, tracker.entry_atr, candle.ts);
-            }
-            exit_grid = Some(crate::grid::target_grid(
-                entry_price,
-                entry_price * (1.0 + position_params.take_profit_pct),
-                position_params.grid_intervals,
-            ));
             let mut risk_reason = None;
             let mut hard_exit_price = None;
 
@@ -279,8 +312,7 @@ pub fn run_backtest_range(
             // levels: long stops are hit on the low before a high target;
             // short stops are hit on the high before a low target.
             if let Some(tracker) = risk_tracker.as_mut() {
-                let intrabar_path = [candle.low, candle.high];
-                for price in intrabar_path {
+                for price in [candle.low, candle.high] {
                     if let Some(r) = tracker.evaluate_intrabar_exit(price) {
                         risk_reason = Some(r);
                         hard_exit_price = Some(tracker.executable_exit_price(r, price));
@@ -289,9 +321,8 @@ pub fn run_backtest_range(
                 }
             }
 
-            // Note: Positions are NOT closed at end of session (ride overnight/swing trades).
-            // `exit_signal` is already direction-aware and mirrors the configured
-            // ExitMode for shorts instead of reusing the opposite entry signal.
+            // Positions are not closed at a session boundary; only the causal
+            // ATR14 risk state can close an open long.
             let action = adaptive_exit_decision(AdaptiveExitInput {
                 entry_price,
                 current_price: hard_exit_price.unwrap_or(candle.close),
@@ -301,45 +332,42 @@ pub fn run_backtest_range(
                 bar_time: candle.ts,
                 last_exit_bar_time,
                 risk_reason,
-                strategy_exit: execute_exit_signal,
+                strategy_exit: false,
                 reversal: false,
             });
             let (exit_qty, reason, full_exit) = match action {
                 AdaptiveExitAction::Hold => (0.0, "", false),
-                AdaptiveExitAction::Partial { fraction, reason } => {
-                    let qty = rounded_partial_qty(position_qty, fraction);
-                    if qty > 0.0 { (qty, reason, false) } else { (position_qty, "FULL_MINIMUM_LOT_EXIT", true) }
-                }
                 AdaptiveExitAction::Full { reason } => (position_qty, reason, true),
             };
 
             if exit_qty > 0.0 {
                 if reason == "TAKE_PROFIT" {
-                    paper_orders.fill_tp1(exit_qty, hard_exit_price.unwrap_or(candle.close), entry_price, candle.ts);
+                    paper_orders.fill_tp1_signed(
+                        params.direction,
+                        exit_qty,
+                        hard_exit_price.unwrap_or(candle.close),
+                        entry_price,
+                        candle.ts,
+                    );
                 } else if full_exit {
                     paper_orders.fill_stop(exit_qty, hard_exit_price.unwrap_or(candle.close), candle.ts);
                 }
-                // A queued strategy exit executes at the next candle/open;
-                // hard intrabar risk exits fill at their causal trigger level.
-                let base_exit = if execute_exit_signal {
-                    // Strategy exits are known only after the prior candle closes
-                    // and execute at the next candle's available open, matching paper.
-                    causal_bbo_fill(&bbo_snapshots, candle.ts, false, execution_open, slip)
+                // Replay uses the same marketable execution model as paper for
+                // every trigger exit. In particular, TP1 must not be treated
+                // as a maker-like limit fill while paper charges taker impact.
+                let base_exit = hard_exit_price.unwrap_or(candle.close);
+                let exit_p = if is_short && reason == "STOP_LOSS" {
+                    (base_exit.max(candle.high)) * (1.0 + slip)
+                } else if reason == "STOP_LOSS" {
+                    long_stop_fill_price(base_exit, candle.low, slippage_bps)
+                } else if reason == "TAKE_PROFIT" {
+                    long_trigger_fill_price(base_exit, slippage_bps)
                 } else {
-                    // A protective exit is triggered intrabar. Do not replace
-                    // its trigger with the candle-start BBO: doing so can turn
-                    // a genuine TP into a fee-only loss. Historical BBO is
-                    // keyed to candle timestamps, while the trigger has a
-                    // finer intrabar timestamp that is not available here.
-                    hard_exit_price.unwrap_or(candle.close)
+                    base_exit * (1.0 - slip)
                 };
-                let exit_p = if execute_exit_signal { base_exit } else { base_exit * (1.0 - slip) };
-                let exit_comm = if commission > 0.0 {
-                    commission
-                } else {
-                    tr_data::calculate_bybit_execution_fee(exit_p * exit_qty, false)
-                };
-                let (gross, costs, net, released_margin, _) = exit_fill_accounting(
+                let fee_rate = if commission > 0.0 { commission } else { tr_data::TAKER_FEE_RATE };
+                let exit_comm = execution_fee(exit_p * exit_qty, fee_rate);
+                let (_gross, costs, _net, released_margin, _) = exit_fill_accounting(
                     entry_price,
                     exit_p,
                     exit_qty,
@@ -348,6 +376,8 @@ pub fn run_backtest_range(
                     exit_comm,
                     tr_data::ISOLATED_LEVERAGE as f64,
                 );
+                let gross = signed_gross_pnl(params.direction, entry_price, exit_p, exit_qty);
+                let net = gross - costs;
                 cash += released_margin + gross - exit_comm;
                 let ret_pct = if released_margin > 0.0 { (net / released_margin) * 100.0 } else { 0.0 };
 
@@ -362,16 +392,13 @@ pub fn run_backtest_range(
                     net_pnl: net,
                     return_pct: ret_pct,
                     reason: reason.to_string(),
-                    strategy_snapshot: entry_grid.clone().map(|grid| crate::model::TradeStrategySnapshot {
+                    strategy_snapshot: Some(crate::model::TradeStrategySnapshot {
                         symbol: symbol.to_string(),
                         interval,
                         params: position_params.clone(),
                         target_cap_pct,
                         stop_cap_pct,
-                        entry_grid: grid,
-                        // The raw signal grid is not the TP grid. Preserve the
-                        // causal target grid frozen when the position opened.
-                        exit_grid: exit_grid.clone(),
+                        signal_time: entry_signal_time,
                     }),
                 });
 
@@ -386,9 +413,8 @@ pub fn run_backtest_range(
                     position_params = params.clone();
                     exit_stage = 0;
                     last_exit_bar_time = None;
-                    entry_grid = None;
-                    exit_grid = None;
                     risk_tracker = None;
+                    favorable_extreme = 0.0;
                 }
                 exit_occurred = true;
             }
@@ -399,11 +425,14 @@ pub fn run_backtest_range(
             // Match paper's marketable execution side: long buys pay the ask
             // and short sells hit the bid. The fixed impact is the fallback
             // when historical BBO snapshots are unavailable.
-            let fill_p = causal_bbo_fill(&bbo_snapshots, candle.ts, true, execution_open, slip);
-            let fee_rate = if commission > 0.0 { 0.0 } else { tr_data::TAKER_FEE_RATE };
+            let fill_p = causal_bbo_fill(&bbo_snapshots, candle.ts, !is_short, execution_open, slip);
+            let fee_rate = if commission > 0.0 { commission } else { tr_data::TAKER_FEE_RATE };
             let leverage = tr_data::ISOLATED_LEVERAGE as f64;
+            // `commission` is a fee rate per fill. The default zero selects
+            // the configured Bybit taker rate; custom values are rates too,
+            // never absolute cash deductions.
             let unit_cost = fill_p * (1.0 / leverage + fee_rate);
-            let spend = if commission > 0.0 { (cash * allocation - commission).max(0.0) } else { cash * allocation };
+            let spend = cash * allocation;
             // Bybit BTCUSDT perpetual lot size is 0.001 with isolated 11x sizing.
             let qty = if unit_cost > 0.0 {
                 (spend / unit_cost / tr_data::EXECUTION_QTY_STEP).floor() * tr_data::EXECUTION_QTY_STEP
@@ -413,12 +442,15 @@ pub fn run_backtest_range(
             if qty > 0.0 {
                 // The signal was generated by the preceding completed candle.
                 // The execution candle is not observable at entry and must not
-                // influence the position-specific TP/SL/grid adaptation.
-                let effective_params = dynamic_entry_params(params, &candles[..candle_index], fill_p, None, None);
+                // influence the position-specific ATR14 risk snapshot.
+                // The entry executes on candle t+1. The exclusive end at
+                // candle_index therefore includes the completed signal candle
+                // t while excluding the execution candle, matching paper's
+                // completed-candle snapshot without look-ahead.
+                let effective_params = entry_risk_params(params, &candles[..candle_index], fill_p, None, None);
                 position_params = effective_params.clone();
                 let notional = qty * fill_p;
-                let entry_comm =
-                    if commission > 0.0 { commission } else { tr_data::calculate_bybit_execution_fee(notional, false) };
+                let entry_comm = execution_fee(notional, fee_rate);
                 cash -= notional / leverage + entry_comm;
                 position_qty = qty;
                 initial_qty = qty;
@@ -427,11 +459,18 @@ pub fn run_backtest_range(
                 exit_stage = 0;
                 last_exit_bar_time = None;
                 entry_time = candle.ts.to_string();
-                let target = fill_p * (1.0 + effective_params.take_profit_pct);
-                entry_grid = Some(crate::grid::target_grid(fill_p, target, effective_params.grid_intervals));
-                exit_grid = entry_grid.clone();
-                risk_tracker = Some(RiskTracker::new(symbol.to_string(), fill_p, qty, effective_params));
-                paper_orders.place_long(symbol, fill_p, qty, fill_p * position_params.stop_loss_pct / 1.5, candle.ts);
+                entry_signal_time = execute_signal_time;
+                favorable_extreme = fill_p;
+                risk_tracker =
+                    Some(RiskTracker::new_signed(params.direction, symbol.to_string(), fill_p, qty, effective_params));
+                paper_orders.place_signed(
+                    params.direction,
+                    symbol,
+                    fill_p,
+                    qty,
+                    risk_tracker.as_ref().unwrap().entry_atr,
+                    candle.ts,
+                );
             }
         }
 
@@ -440,13 +479,18 @@ pub fn run_backtest_range(
         // TECHNICAL is predictive/vetting telemetry and a protective-exit input. It
         // is not an unconditional entry veto; paper and backtest must share the
         // same core-signal entry contract.
-        let _technical_vetting = mask_allows(entry_mask, candle_index);
-        if position_qty == 0.0 && !exit_occurred && sig.is_some_and(|signal| signal.long_signal) {
+        let technical_vetting = mask_allows(entry_mask, candle_index);
+        if position_qty == 0.0
+            && !exit_occurred
+            && technical_vetting
+            && sig.is_some_and(|signal| if is_short { signal.short_signal } else { signal.long_signal })
+        {
             pending_entry = true;
+            pending_signal_time = sig.map(|signal| signal.bar_time);
         }
 
         // Track running equity and drawdown
-        let unrealized = (candle.close - entry_price) * position_qty;
+        let unrealized = signed_gross_pnl(params.direction, entry_price, candle.close, position_qty);
         let current_equity = cash + (entry_price * position_qty / tr_data::ISOLATED_LEVERAGE as f64) + unrealized;
         if current_equity > peak_equity {
             peak_equity = current_equity;
@@ -457,7 +501,7 @@ pub fn run_backtest_range(
         }
     }
 
-    // Close any trailing position at the final available candle (never past
+    // Close any remaining position at the final available candle (never past
     // oos_end_ts), not at the last candle that happened to emit a signal.
     // Otherwise a quiet tail after the last signal is silently omitted from
     // the reported P&L and diverges from the paper account's mark-to-market.
@@ -466,13 +510,10 @@ pub fn run_backtest_range(
         && let Some(last_candle) = final_candle
     {
         paper_orders.end_of_data(position_qty, last_candle.close, last_candle.ts);
-        let exit_p = last_candle.close * (1.0 - slip);
-        let exit_comm = if commission > 0.0 {
-            commission
-        } else {
-            tr_data::calculate_bybit_execution_fee(exit_p * position_qty, false)
-        };
-        let (gross, costs, net, released_margin, _) = exit_fill_accounting(
+        let exit_p = if is_short { last_candle.close * (1.0 + slip) } else { last_candle.close * (1.0 - slip) };
+        let fee_rate = if commission > 0.0 { commission } else { tr_data::TAKER_FEE_RATE };
+        let exit_comm = execution_fee(exit_p * position_qty, fee_rate);
+        let (_gross, costs, _net, released_margin, _) = exit_fill_accounting(
             entry_price,
             exit_p,
             position_qty,
@@ -481,6 +522,8 @@ pub fn run_backtest_range(
             exit_comm,
             tr_data::ISOLATED_LEVERAGE as f64,
         );
+        let gross = signed_gross_pnl(params.direction, entry_price, exit_p, position_qty);
+        let net = gross - costs;
         let ret_pct = if released_margin > 0.0 { (net / released_margin) * 100.0 } else { 0.0 };
 
         trades.push(Trade {
@@ -494,35 +537,24 @@ pub fn run_backtest_range(
             net_pnl: net,
             return_pct: ret_pct,
             reason: "END_OF_DATA".to_string(),
-            strategy_snapshot: entry_grid.map(|grid| {
-                let fallback_grid = grid.clone();
-                crate::model::TradeStrategySnapshot {
-                    symbol: symbol.to_string(),
-                    interval,
-                    params: position_params.clone(),
-                    target_cap_pct,
-                    stop_cap_pct,
-                    entry_grid: grid,
-                    exit_grid: exit_grid.clone().or(Some(fallback_grid)),
-                }
+            strategy_snapshot: Some(crate::model::TradeStrategySnapshot {
+                symbol: symbol.to_string(),
+                interval,
+                params: position_params.clone(),
+                target_cap_pct,
+                stop_cap_pct,
+                signal_time: entry_signal_time,
             }),
         });
     }
 
     // A trade is an execution record, not a chart marker. Guard against exact
-    // duplicates introduced by replay/stitching while preserving real partial
-    // exits (different quantity or exit price).
+    // duplicates introduced by replay/stitching. The engine is single-position
+    // and forbids same-candle re-entry, so one entry timestamp can have only
+    // one full-exit execution record.
     let mut unique_trades = Vec::with_capacity(trades.len());
     for trade in trades {
-        let duplicate = unique_trades.iter().any(|existing: &Trade| {
-            existing.entry_time == trade.entry_time
-                && existing.exit_time == trade.exit_time
-                && (existing.entry_price - trade.entry_price).abs() < f64::EPSILON
-                && (existing.exit_price - trade.exit_price).abs() < f64::EPSILON
-                && (existing.qty - trade.qty).abs() < f64::EPSILON
-                && (existing.net_pnl - trade.net_pnl).abs() < f64::EPSILON
-                && existing.reason == trade.reason
-        });
+        let duplicate = unique_trades.iter().any(|existing: &Trade| existing.entry_time == trade.entry_time);
         if !duplicate {
             unique_trades.push(trade);
         }
@@ -530,22 +562,35 @@ pub fn run_backtest_range(
     trades = unique_trades;
     let ending_equity = capital + trades.iter().map(|trade| trade.net_pnl).sum::<f64>() + funding_pnl;
     let total_return_pct = if capital > 0.0 { ((ending_equity - capital) / capital) * 100.0 } else { 0.0 };
-    let total_trades = trades.len();
-    let wins = trades.iter().filter(|t| t.net_pnl > 0.0).count();
-    let win_rate = if total_trades > 0 { (wins as f64 / total_trades as f64) * 100.0 } else { 0.0 };
-
-    let gross_profit: f64 = trades.iter().filter(|t| t.net_pnl > 0.0).map(|t| t.net_pnl).sum();
-    let gross_loss: f64 = trades.iter().filter(|t| t.net_pnl < 0.0).map(|t| t.net_pnl.abs()).sum();
-    let profit_factor = if gross_loss > 0.0 {
-        gross_profit / gross_loss
-    } else if gross_profit > 0.0 {
-        99.9
-    } else {
-        0.0
+    let summary = BacktestResult {
+        symbol: symbol.to_string(),
+        interval,
+        params: params.clone(),
+        trades: trades.clone(),
+        total_return_pct: 0.0,
+        win_rate: 0.0,
+        profit_factor: 0.0,
+        max_drawdown: 0.0,
+        total_trades: 0,
+        sharpe: 0.0,
+        ending_equity: 0.0,
+        funding_pnl: 0.0,
     };
+    let (total_trades, win_rate, profit_factor) = summary.campaign_metrics();
 
     // Sharpe approximation
-    let returns: Vec<f64> = trades.iter().map(|t| t.return_pct).collect();
+    let mut returns = Vec::new();
+    for entry in trades.iter().map(|t| (&t.entry_time, t.entry_price)).collect::<Vec<_>>() {
+        if !returns.iter().any(|(key, _): &(String, f64)| key == entry.0) {
+            let pnl: f64 = trades
+                .iter()
+                .filter(|t| &t.entry_time == entry.0 && t.entry_price.to_bits() == entry.1.to_bits())
+                .map(|t| t.return_pct)
+                .sum();
+            returns.push((entry.0.clone(), pnl));
+        }
+    }
+    let returns: Vec<f64> = returns.into_iter().map(|(_, value)| value).collect();
     let mean_ret = if !returns.is_empty() { returns.iter().sum::<f64>() / returns.len() as f64 } else { 0.0 };
     let var = if returns.len() > 1 {
         returns.iter().map(|r| (r - mean_ret).powi(2)).sum::<f64>() / (returns.len() - 1) as f64
@@ -667,12 +712,20 @@ pub fn stitch_walk_forward_results(
     folds: &[BacktestResult],
 ) -> BacktestResult {
     let mut all_trades = Vec::new();
+    let mut seen_entry_times = std::collections::HashSet::new();
     let mut max_dd_pct = 0.0_f64;
     let mut running_equity = initial_capital;
     let mut peak_equity = initial_capital;
 
     for fold in folds {
-        all_trades.extend(fold.trades.iter().cloned());
+        // Fold boundaries may overlap at the signal/entry candle. A causal
+        // one-position ledger can contain only one trade per entry timestamp;
+        // discard duplicate fold copies before calculating equity or PnL.
+        for trade in &fold.trades {
+            if seen_entry_times.insert(trade.entry_time.clone()) {
+                all_trades.push(trade.clone());
+            }
+        }
         max_dd_pct = max_dd_pct.max(fold.max_drawdown);
     }
 
@@ -695,18 +748,21 @@ pub fn stitch_walk_forward_results(
     let ending_equity = initial_capital + all_trades.iter().map(|trade| trade.net_pnl).sum::<f64>() + funding_pnl;
     let total_return_pct =
         if initial_capital > 0.0 { ((ending_equity - initial_capital) / initial_capital) * 100.0 } else { 0.0 };
-    let total_trades = all_trades.len();
-    let wins = all_trades.iter().filter(|t| t.net_pnl > 0.0).count();
-    let win_rate = if total_trades > 0 { (wins as f64 / total_trades as f64) * 100.0 } else { 0.0 };
-    let gross_profit: f64 = all_trades.iter().filter(|t| t.net_pnl > 0.0).map(|t| t.net_pnl).sum();
-    let gross_loss: f64 = all_trades.iter().filter(|t| t.net_pnl < 0.0).map(|t| t.net_pnl.abs()).sum();
-    let profit_factor = if gross_loss > 0.0 {
-        gross_profit / gross_loss
-    } else if gross_profit > 0.0 {
-        99.9
-    } else {
-        0.0
+    let summary = BacktestResult {
+        symbol: symbol.to_string(),
+        interval,
+        params: latest_params.clone(),
+        trades: all_trades.clone(),
+        total_return_pct: 0.0,
+        win_rate: 0.0,
+        profit_factor: 0.0,
+        max_drawdown: 0.0,
+        total_trades: 0,
+        sharpe: 0.0,
+        ending_equity: 0.0,
+        funding_pnl: 0.0,
     };
+    let (total_trades, win_rate, profit_factor) = summary.campaign_metrics();
     let returns: Vec<f64> = all_trades.iter().map(|t| t.return_pct).collect();
     let mean_ret = if !returns.is_empty() { returns.iter().sum::<f64>() / returns.len() as f64 } else { 0.0 };
     let var = if returns.len() > 1 {
@@ -767,17 +823,50 @@ mod tests {
     }
 
     #[test]
+    fn five_hundred_candle_replay_is_deterministic_for_parity_fixture() {
+        let bars = mk_bars(500);
+        let params = StrategyParams::default();
+        let first = run_backtest("BTCUSDT", 4, &bars, &params, 1000.0, 0.95, 0.0, 0.0);
+        let second = run_backtest("BTCUSDT", 4, &bars, &params, 1000.0, 0.95, 0.0, 0.0);
+        assert_eq!(first.trades.len(), second.trades.len());
+        assert_eq!(first.total_trades, second.total_trades);
+        assert_eq!(first.ending_equity.to_bits(), second.ending_equity.to_bits());
+        assert_eq!(first.total_return_pct.to_bits(), second.total_return_pct.to_bits());
+        for (a, b) in first.trades.iter().zip(second.trades.iter()) {
+            assert_eq!(a.entry_time, b.entry_time);
+            assert_eq!(a.exit_time, b.exit_time);
+            assert_eq!(a.entry_price.to_bits(), b.entry_price.to_bits());
+            assert_eq!(a.exit_price.to_bits(), b.exit_price.to_bits());
+        }
+    }
+
+    #[test]
+    fn signed_direction_pnl_is_symmetric() {
+        use crate::model::TradeDirection;
+        assert_eq!(signed_gross_pnl(TradeDirection::Long, 100.0, 101.0, 2.0), 2.0);
+        assert_eq!(signed_gross_pnl(TradeDirection::Short, 100.0, 99.0, 2.0), 2.0);
+        assert_eq!(signed_gross_pnl(TradeDirection::Short, 100.0, 101.0, 2.0), -2.0);
+    }
+
+    #[test]
+    fn custom_commission_is_a_rate_on_each_fill() {
+        assert_eq!(execution_fee(10_000.0, 0.00055), 5.5);
+        assert_eq!(execution_fee(10_000.0, 0.0), tr_data::calculate_bybit_execution_fee(10_000.0, false));
+    }
+
+    #[test]
     fn bbo_fill_uses_last_snapshot_at_or_before_execution_time() {
         let snapshots = vec![HistoricalBboSnapshot { ts: 100, bid: 99.0, ask: 101.0 }];
-        assert_eq!(causal_bbo_fill(&snapshots, 100, true, 110.0, 0.01), 101.0);
-        assert_eq!(causal_bbo_fill(&snapshots, 100, false, 110.0, 0.01), 99.0);
+        assert_eq!(causal_bbo_fill(&snapshots, 100, true, 110.0, 0.01), 102.01);
+        assert_eq!(causal_bbo_fill(&snapshots, 100, false, 110.0, 0.01), 98.01);
         assert_eq!(causal_bbo_fill(&snapshots, 99, true, 110.0, 0.01), 111.1);
+        assert_eq!(causal_bbo_fill(&snapshots, 100 + MAX_HISTORICAL_BBO_AGE_SECONDS + 1, true, 110.0, 0.01), 111.1);
     }
 
     #[test]
     fn technical_mask_aligns_by_bar_time_not_signal_offset() {
         let bars = mk_bars(80);
-        let params = StrategyParams { grid_lookback: 10, grid_intervals: 4, ..Default::default() };
+        let params = StrategyParams::default();
         let signals = evaluate_signals(&bars, &params);
         let Some(first_buy) = signals.iter().find(|s| s.long_signal) else { return };
         let first_buy_candle_idx = bars.iter().position(|b| b.ts == first_buy.bar_time).unwrap();
@@ -814,7 +903,7 @@ mod tests {
     #[test]
     fn strategy_signal_is_filled_only_on_a_later_candle() {
         let bars = mk_bars(120);
-        let params = StrategyParams { grid_lookback: 10, grid_intervals: 4, ..Default::default() };
+        let params = StrategyParams::default();
         let signals = evaluate_signals(&bars, &params);
         let Some(first_signal) = signals.iter().find(|signal| signal.long_signal) else { return };
         let result = run_backtest_with_technical_mask(
@@ -834,9 +923,22 @@ mod tests {
     }
 
     #[test]
+    fn entry_atr_snapshot_uses_signal_bar_not_execution_bar() {
+        let mut bars = mk_bars(20);
+        let signal_bar = bars.len() - 1;
+        let entry_bar = Bar::new(bars[signal_bar].ts + 60, 100.0, 140.0, 60.0, 100.0, 1_000.0);
+        bars.push(entry_bar);
+        let params = StrategyParams::default();
+        let signal_snapshot = entry_risk_params(&params, &bars[..signal_bar + 1], 100.0, None, None);
+        let leaked_snapshot = entry_risk_params(&params, &bars[..], 100.0, None, None);
+        assert_ne!(signal_snapshot.stop_loss_pct, leaked_snapshot.stop_loss_pct);
+        assert_ne!(signal_snapshot.take_profit_pct, leaked_snapshot.take_profit_pct);
+    }
+
+    #[test]
     fn oos_cutoff_ts_excludes_all_in_sample_trades() {
         let bars = mk_bars(120);
-        let params = StrategyParams { grid_lookback: 10, grid_intervals: 4, ..Default::default() };
+        let params = StrategyParams::default();
         let cutoff = bars[75].ts;
         let mask = vec![true; bars.len()];
         let oos_res = run_backtest_windowed_with_technical_mask(
@@ -860,7 +962,7 @@ mod tests {
     #[test]
     fn multi_fold_walk_forward_stitches_equity_and_respects_end_ts() {
         let bars = mk_bars(150);
-        let params = StrategyParams { grid_lookback: 10, grid_intervals: 4, ..Default::default() };
+        let params = StrategyParams::default();
         let mask = vec![true; bars.len()];
         let boundaries = [45usize, 80, 115, 150];
         let mut capital = 100.0;
@@ -897,5 +999,18 @@ mod tests {
         assert!((stitched.ending_equity - ledger_equity).abs() < 1e-9);
         let expected_ret = ((stitched.ending_equity - 100.0) / 100.0) * 100.0;
         assert!((stitched.total_return_pct - expected_ret).abs() < 1e-6);
+        // The reported campaign metrics must come from the stitched execution
+        // ledger, not from a zeroed summary placeholder. This catches the
+        // historical aggregation defect where trade count/win rate/profit
+        // factor were silently reported as zero despite executed trades.
+        let (campaigns, win_rate, profit_factor) = stitched.campaign_metrics();
+        assert_eq!(stitched.total_trades, campaigns);
+        assert_eq!(stitched.win_rate.to_bits(), win_rate.to_bits());
+        assert_eq!(stitched.profit_factor.to_bits(), profit_factor.to_bits());
+
+        let duplicated =
+            stitch_walk_forward_results("ANT-USD", 1, &params, 100.0, &[folds[0].clone(), folds[0].clone()]);
+        assert_eq!(duplicated.trades.len(), folds[0].trades.len());
+        assert_eq!(duplicated.total_trades, folds[0].total_trades);
     }
 }

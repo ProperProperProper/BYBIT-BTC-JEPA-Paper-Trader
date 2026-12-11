@@ -2,6 +2,12 @@
 .runtime/
 *.sqlite3
 *.sqlite3-*
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.log
+*.log.*
 /.env
 # Credentials and secrets: never commit local copies, keys, or tokens.
 /.env*
@@ -20,6 +26,14 @@ paper_trader_state.json
 agent_memory.json
 jepa_weights.json
 local_reasoning_adapter.jsonl
+*.swp
+*.swo
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+coverage.xml
+htmlcov/
 
 
 reference/

@@ -304,7 +304,7 @@ impl TerminalApp {
                     (&["1", "5", "1H", "D", "1W"], "Interval"),
                     (&["1D", "5D", "YTD", "1Y", "ALL"], "Quick range"),
                     (&["CANDLE", "BAR", "LINE", "AREA", "LOG"], "Chart type and log scale"),
-                    (&["SMA 50", "RSI", "IND"], "Indicators (see below)"),
+                    (&["RSI", "IND"], "Indicators (see below)"),
                     (&["CMP MSFT"], "Compare, rebased to the main symbol"),
                     (&["TL", "HL", "VL", "FIB", "MAGNET"], "Drawing tools and snapping"),
                 ],
@@ -319,7 +319,7 @@ impl TerminalApp {
                 ui,
                 "help-ind",
                 &[
-                    (&["RSI", "SMA 200", "BB 20 2.5"], "Toggle an indicator; numbers set its parameters"),
+                    (&["RSI", "BB 20 2.5"], "Toggle an indicator; numbers set its parameters"),
                     (&["IND", "IND VOLUME"], "Indicator picker: search by name, code or category"),
                     (&["AAPL ADX"], "Load a security and add the indicator"),
                     (&["CLEAR"], "Remove all indicators"),

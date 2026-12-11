@@ -4,16 +4,45 @@
 //! candles, the shared local paper-order state machine, and restart-safe paper
 //! execution. Live order adapters remain compiled but disabled by policy.
 
+pub mod agents;
+pub mod alternative_grid;
+pub mod alternative_paper;
 pub mod backtest;
 pub mod bot;
+pub mod canonical;
+pub mod ema_grid_entries;
+pub mod ema_grid_optimizer;
+pub mod equation;
+pub mod equation_backtest;
+pub mod equation_optimizer;
 pub mod exits;
 pub mod governor;
-pub mod grid;
+pub mod hypotheses;
+pub mod jepa;
 pub mod model;
 pub mod optimizer;
+pub mod parity;
+pub mod randomized_research;
 pub mod runner;
+pub mod signals;
+pub mod staged_backtester;
+pub mod staged_research;
+pub mod staged_telemetry;
 pub mod storage;
 
+pub use agents::{
+    AgentKind, AgentOrchestrator, AgentTask, EquationExpr, EquationRewrite, SharedAgentState,
+    propose_strategy_hypothesis,
+};
+pub use alternative_grid::{
+    ALT_GRID_ATR_MULTIPLIER_BOUNDS, ALT_GRID_ATR_PERIOD_BOUNDS, ALT_GRID_CONFIRMATION_BOUNDS,
+    ALT_GRID_ENTRY_LOOKBACK_BOUNDS, ALT_GRID_HOLD_BARS_BOUNDS, ALT_GRID_LEVEL_BOUNDS, ALT_GRID_PERCENT_SPACING_BOUNDS,
+    ALT_GRID_VOL_FACTOR_BOUNDS, ALT_GRID_VOL_LOOKBACK_BOUNDS, AlternativeEntry, AlternativeGridCandidateEvaluation,
+    AlternativeGridEvent, AlternativeGridEventKind, AlternativeGridOpenPosition, AlternativeGridParams,
+    AlternativeGridReplay, CrossDownOverride, GridActivation, GridConstruction, GridExitFamily, RatchetMode,
+    TrancheSizing, bounded_alternative_grid_candidates, evaluate_alternative_grid_candidates,
+    run_alternative_grid_backtest, run_alternative_grid_backtest_range, run_alternative_grid_event_stream_range,
+};
 pub use backtest::{
     parse_causal_bbo_snapshots, run_backtest, run_backtest_range, stitch_walk_forward_results, trades_to_markers,
 };
@@ -21,38 +50,92 @@ pub use bot::{
     PaperAccountSnapshot, PaperChartState, PaperTradingBot, PortfolioCullReport, load_paper_account_snapshot,
     load_paper_chart_state, publish_remote_alert,
 };
+pub use canonical::{
+    CAMPAIGN_FOUR_MINUTE_BARS, DEVELOPMENT_FOUR_MINUTE_BARS, FinalState, OOS_FOUR_MINUTE_BARS, ReplayRange,
+    ReplayResult, SOURCE_ONE_MINUTE_BARS, StrategySpec, WARMUP_FOUR_MINUTE_BARS, event_hash, final_state_hash,
+    replay as canonical_replay,
+};
+pub use ema_grid_entries::{
+    AlternativeEmaGridCandidate, AlternativeEntryFamily, AlternativeEntryFamilyKind, AlternativeEntrySearchSpace,
+    run_alternative_ema_grid_backtest,
+};
+pub use ema_grid_optimizer::{
+    DEFAULT_RESEARCH_CAPITAL, EmaGridCandidateEvaluation, EmaGridOptimizationResult, EmaGridParameterGrid,
+    EmaGridParams, FINAL_OOS_CANDLE_COUNT, FIVE_DAY_4M_CANDLE_COUNT, FOUR_MINUTES_SECONDS, FiveDayWalkForwardPlan,
+    WalkForwardFold, exact_trailing_five_day_4m, exact_trailing_five_day_4m_from_1m, optimize_ema_grid,
+    optimize_ema_grid_on_exact_window, run_ema_grid_backtest,
+};
+pub use equation::{EquationContext, EquationParameterBounds, EquationRewriteSpec};
+pub use equation_backtest::{
+    EquationParameterBound, EquationSearchSpace, equation_parameter_paths, evaluate_equation_rewrites,
+    run_equation_backtest,
+};
+pub use equation_optimizer::{
+    EquationCandidateEvaluation, EquationOptimizationResult, EquationSearchEvidence, MAX_EQUATION_OOS_DRAWDOWN_PCT,
+    MIN_EQUATION_OOS_TRADES, evaluate_equation_promotion_gate, optimize_select_equation_rewrite,
+    promote_equation_rewrite, rank_equation_rewrites, select_equation_rewrite,
+};
 pub use exits::{
     AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
-    rounded_partial_qty,
 };
 pub use governor::{
     CpuTopology, GovernorState, ThermalStatus, apply_cooling_qos, check_thermal_status, detect_cpu_topology,
-    get_governor_state, pace_for_cooling,
+    get_governor_state, pace_for_cooling, preferred_research_workers,
 };
-pub use grid::{
-    calculate_grid_levels, evaluate_signals, get_market_session_phase, market_adaptive_target, strategy_signal_latest,
-    target_grid, utc_to_us_eastern,
+pub use hypotheses::{
+    EntryFamily, ExitModel, RegisteredHypothesis, registered_hypotheses, select_validated_hypothesis,
+};
+pub use jepa::{
+    JepaFeatures, JepaForecast, JepaHorizonForecast, JepaRegime, JepaState, completed_features, forecast,
+    observe as jepa_observe, observe_completed, propose as jepa_propose,
+    refine_from_backtest as jepa_refine_from_backtest,
 };
 pub use model::{
-    BacktestResult, DEFAULT_TESTING_BALANCE, ExitMode, GridLevels, MIN_BACKTEST_TRADES, MarketSessionPhase,
-    PaperPosition, PromotionGate, SignalAlert, SignalAlertType, StrategyMarker, StrategyParams, StrategySignal,
-    SymbolPaperConfig, Trade, TradeDirection, TradingSystemConfig, symbol_promoted_stats,
+    BacktestResult, DEFAULT_TESTING_BALANCE, MIN_BACKTEST_TRADES, MarketSessionPhase, PaperPosition, PromotionGate,
+    SignalAlert, SignalAlertType, StrategyMarker, StrategyParams, StrategySignal, SymbolPaperConfig, Trade,
+    TradeDirection, TradingSystemConfig, symbol_promoted_stats,
 };
 pub use optimizer::optimizer_progress;
 pub use optimizer::{
-    MAX_PROMOTION_DRAWDOWN_PCT, QualificationResult, STRATEGY_INTERVALS, active_intervals_for_ts, aggregate_bars,
+    QualificationResult, STRATEGY_INTERVALS, active_intervals_for_ts, aggregate_bars,
     evaluate_alpha_strat_qualification, evaluate_promotion_gate, format_interval_label, generate_candidates,
     generate_ranked_proposals, generate_ranked_proposals_with_dir, generate_ranked_proposals_with_history,
     generate_technical_informed_candidates, is_active_promotion_eligible, is_promotion_eligible, merge_bar_series,
     normalize_strategy_interval, resolve_interval_bars, run_interval_sweep, run_interval_sweep_with_hourly,
     strategy_timeframe,
 };
+pub use parity::{
+    DataIntegrityReport, ExecutionLedgerRow, LedgerParityReport, ReplayManifest, build_replay_manifest,
+    compare_backtest_paper_results, compare_execution_ledgers, execution_ledger, inspect_one_minute_bars,
+    inspect_one_minute_source,
+};
+pub use randomized_research::{
+    ExitFamilyRanking, RANDOMIZED_RESEARCH_CANDLES, RandomizedCandidateEvaluation, RandomizedResearchBounds,
+    RandomizedResearchConfig, RandomizedResearchReport, RandomizedResearchWindow, persist_randomized_research_report,
+    rank_exit_families, run_randomized_exit_research, run_randomized_research, sample_randomized_candidates,
+    sample_randomized_exit_candidates,
+};
 pub use runner::{BotCommand, BotSnapshot, PaperTradingRunner};
+pub use signals::{evaluate_signals, get_market_session_phase, strategy_signal_latest, utc_to_us_eastern};
+pub use staged_backtester::{
+    OosConfirmation, STAGED_INTERVAL_MINUTES, STAGED_SELECTION_CANDLE_COUNT, StagedBacktestConfig,
+    StagedBacktestReport, StagedCandidateResult, StagedMetrics, StagedSearchStage, evaluate_staged_oos_promotion_gate,
+    run_staged_backtest,
+};
+pub use staged_research::{
+    ResearchStageKind, ResearchStageReport, StagedCandidateReport, StagedResearchConfig, StagedResearchReport,
+    StagedResearchWindow, persist_staged_research_report, run_staged_research,
+};
+pub use staged_telemetry::{
+    StagedOosTelemetry, StagedPromotionStatus, StagedResearchPhase, StagedResearchTelemetry, StagedStageTelemetry,
+};
 pub use storage::{
-    LiveExecutionFill, LivePositionRisk, load_latest_unified_directional_results, load_latest_unified_promoted,
-    load_live_execution_fills, load_live_position_risk, load_profitable_params, load_promoted_params,
-    load_promoted_params_for_direction, load_symbol_strategy, load_trading_system, load_unified_promoted_params,
-    save_live_execution_fills, save_live_position_risk, save_symbol_strategy, save_trading_system, symbol_slug,
+    LiveExecutionFill, LivePositionRisk, NewResearchTask, ResearchTask, ResearchTaskStatus, claim_research_task,
+    enqueue_research_task, finish_research_task, load_latest_unified_directional_results, load_latest_unified_promoted,
+    load_latest_unified_promoted_with_created_at, load_live_execution_fills, load_live_position_risk,
+    load_profitable_params, load_promoted_params, load_promoted_params_for_direction, load_symbol_strategy,
+    load_trading_system, load_unified_promoted_params, save_equation_winning_strategy, save_live_execution_fills,
+    save_live_position_risk, save_replay_manifest, save_symbol_strategy, save_trading_system, symbol_slug,
 };
 
 #[cfg(test)]
@@ -90,24 +173,11 @@ mod tests {
     }
 
     #[test]
-    fn test_grid_calculation() {
-        let highs = vec![100.0, 105.0, 110.0, 108.0, 112.0];
-        let lows = vec![95.0, 96.0, 98.0, 97.0, 99.0];
-        let grid = calculate_grid_levels(5, 4, &highs, &lows).expect("grid calculated");
-        assert_eq!(grid.bottom, 95.0);
-        assert_eq!(grid.top, 112.0);
-        assert_eq!(grid.lower_mid, 95.0 + 17.0 * 0.25);
-        assert_eq!(grid.upper_mid, 95.0 + 17.0 * 0.50);
-        assert_eq!(grid.levels.len(), 4);
-    }
-
-    #[test]
     fn test_signals_generation() {
         let bars = make_test_bars(60);
-        let params = StrategyParams { grid_lookback: 20, grid_intervals: 4, ..Default::default() };
+        let params = StrategyParams::default();
         let signals = evaluate_signals(&bars, &params);
         assert!(!signals.is_empty());
-        assert!(signals[0].grid.top > signals[0].grid.bottom);
     }
 
     #[test]
@@ -127,29 +197,13 @@ mod tests {
 
         // Before triggers
         assert_eq!(tracker.evaluate_intrabar_exit(101.0), None);
-        assert!(!tracker.is_trailing_armed());
-
-        // The first 1.5R target is reached at 101.5; the exit engine then
-        // advances to stage two after the guarded partial fill.
-        tracker.exit_stage = 1;
-        tracker.peak_price = 101.5;
-        assert!(tracker.is_trailing_armed());
-
-        // Price falls 1.6% from the 101.5 peak to 99.8 -> hard fee-covered stop
-        // takes precedence over the trailing stop.
-        assert_eq!(tracker.evaluate_intrabar_exit(99.8), Some("STOP_LOSS"));
+        assert_eq!(tracker.evaluate_intrabar_exit(98.4), Some("STOP_LOSS"));
     }
 
     #[test]
     fn test_backtest_runner() {
         let bars = make_test_bars(120);
-        let params = StrategyParams {
-            grid_lookback: 20,
-            grid_intervals: 4,
-            take_profit_pct: 0.03,
-            stop_loss_pct: 0.05,
-            ..Default::default()
-        };
+        let params = StrategyParams { take_profit_pct: 0.03, stop_loss_pct: 0.05, ..Default::default() };
         let res = run_backtest("US.ANT", 1, &bars, &params, 100_000.0, 0.95, tr_data::BACKTEST_SLIPPAGE_BPS, 0.0);
         assert_eq!(res.symbol, "US.ANT");
         assert!(res.ending_equity > 0.0);
@@ -158,13 +212,7 @@ mod tests {
     #[test]
     fn test_backtest_entry_waits_for_next_candle_open() {
         let bars = make_test_bars(120);
-        let params = StrategyParams {
-            grid_lookback: 20,
-            grid_intervals: 4,
-            take_profit_pct: 0.03,
-            stop_loss_pct: 0.05,
-            ..Default::default()
-        };
+        let params = StrategyParams { take_profit_pct: 0.03, stop_loss_pct: 0.05, ..Default::default() };
         let signals = evaluate_signals(&bars, &params);
         let res = run_backtest("US.ANT", 1, &bars, &params, 100_000.0, 0.95, 0.0, 0.0);
         if let Some(first_trade) = res.trades.first() {
@@ -246,7 +294,19 @@ mod tests {
             symbol: "MRNA-USD".into(),
             interval: STRATEGY_INTERVALS[0],
             params: StrategyParams::default(),
-            trades: vec![],
+            trades: vec![Trade {
+                entry_time: "1".into(),
+                exit_time: "2".into(),
+                entry_price: 100.0,
+                exit_price: 101.0,
+                qty: 1.0,
+                gross_pnl: 1.0,
+                costs: 0.0,
+                net_pnl: 1.0,
+                return_pct: 1.0,
+                reason: "TAKE_PROFIT".into(),
+                strategy_snapshot: None,
+            }],
             total_return_pct: 1.5,
             win_rate: 60.0,
             profit_factor: 1.5,
@@ -260,16 +320,16 @@ mod tests {
         let mut candidate = base.clone();
         candidate.total_return_pct = 3.2;
 
-        // Session and trade counts are informational for the rolling crypto run.
+        // One profitable completed trade with no losses is sufficient.
         let gate = evaluate_promotion_gate(&candidate, &base, 1);
         assert!(gate.allowed);
 
-        // A profitable result is not deleted merely because this short window
-        // currently contains no completed fill rows.
+        // Zero completed trades cannot promote.
         let mut low_trades = candidate.clone();
         low_trades.total_trades = 0;
+        low_trades.trades.clear();
         let gate_low_trades = evaluate_promotion_gate(&low_trades, &base, 5);
-        assert!(gate_low_trades.allowed);
+        assert!(!gate_low_trades.allowed);
 
         // A one-trade result remains eligible when return/drawdown qualify.
         let mut one_trade = candidate.clone();

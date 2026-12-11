@@ -1,19 +1,23 @@
-use crate::backtest::{run_backtest_range, stitch_walk_forward_results};
+use crate::alternative_grid::{
+    AlternativeGridEventKind, AlternativeGridParams, CrossDownOverride, GridExitFamily, RatchetMode,
+    run_alternative_grid_event_stream_range,
+};
+use crate::backtest::run_backtest_range;
 use crate::exits::{
     AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
-    long_trigger_fill_price, rounded_partial_qty,
+    long_stop_fill_price, long_trigger_fill_price,
 };
-use crate::grid::{evaluate_signals, get_market_session_phase, utc_to_us_eastern};
 use crate::model::{
-    BacktestResult, DEFAULT_TESTING_BALANCE, GridLevels, MarketSessionPhase, PaperOrder, PaperOrderEvent,
-    PaperPosition, PendingPaperEntry, SignalAlert, SignalAlertType, StrategyParams, SymbolPaperConfig, Trade,
-    TradeStrategySnapshot,
+    BacktestResult, DEFAULT_TESTING_BALANCE, MarketSessionPhase, PaperOrder, PaperOrderEvent, PaperPosition,
+    PendingPaperEntry, PromotionGate, SignalAlert, SignalAlertType, StrategyParams, StrategySignal, SymbolPaperConfig,
+    Trade, TradeDirection, TradeStrategySnapshot,
 };
 use crate::optimizer::{
     STRATEGY_INTERVALS, aggregate_bars, format_interval_label, generate_technical_informed_candidates,
     is_active_promotion_eligible, is_promotion_eligible, merge_bar_series, normalize_strategy_interval,
     resolve_interval_bars, strategy_timeframe,
 };
+use crate::signals::{evaluate_signals, get_market_session_phase, utc_to_us_eastern};
 use crate::storage::{
     load_latest_unified_promoted, load_symbol_strategy, load_trading_system, save_symbol_strategy, save_trading_system,
 };
@@ -45,12 +49,56 @@ struct OptimizationRuntime {
     attempted_at_ts: AtomicU64,
     /// Human-readable state from the detached research worker, surfaced by the UI bot.
     status: Mutex<String>,
+    /// Staged JEPA telemetry produced by the detached research worker.
+    staged_research: Mutex<crate::staged_telemetry::StagedResearchTelemetry>,
 }
 
 /// One paper decision is allowed per completed candle, including after a full
 /// exit.  The timestamp is persisted in `last_traded_bar_time`.
 fn can_act_on_completed_bar(last_traded_bar_time: Option<i64>, completed_bar_time: i64) -> bool {
     completed_bar_time > 0 && last_traded_bar_time != Some(completed_bar_time)
+}
+
+/// Paper-side directional mode for the BTC watchlist presentation.
+///
+/// The strategy engine remains the authority for signals and orders: this enum
+/// only selects which already-computed directional path the paper bot may use.
+/// In particular, Neutral never opens a position, and this long project never
+/// treats a short mode as permission to synthesize a long entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaperDirectionMode {
+    Neutral,
+    Long,
+    Short,
+}
+
+impl PaperDirectionMode {
+    fn from_mode_and_params(mode: &str, params: &StrategyParams) -> Self {
+        let normalized = mode.trim().to_ascii_lowercase().replace(['-', '_', ' '], "");
+        match normalized.as_str() {
+            "neutral" | "flat" => Self::Neutral,
+            "short" => Self::Short,
+            "long" => Self::Long,
+            // Existing persisted PAPER configs predate the directional mode
+            // field. Preserve their direction from the promoted parameters.
+            _ => match params.direction {
+                crate::model::TradeDirection::Long => Self::Long,
+                crate::model::TradeDirection::Short => Self::Short,
+            },
+        }
+    }
+
+    fn allows_long_entry(self, signal: &crate::model::StrategySignal) -> bool {
+        // Paper must consume the canonical directional signal produced by
+        // `evaluate_signals`, exactly as the backtester does.  Grid regime and
+        // cross fields are telemetry/legacy compatibility fields only; they
+        // must never gate an entry (nor synthesize one).
+        matches!(self, Self::Long) && signal.long_signal
+    }
+
+    fn allows_short_entry(self, signal: &crate::model::StrategySignal) -> bool {
+        matches!(self, Self::Short) && signal.short_signal
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -64,6 +112,9 @@ fn best_in_sample_candidate_serial(
     capital: f64,
     candidates: Vec<StrategyParams>,
 ) -> Option<(StrategyParams, bool, f64, BacktestResult)> {
+    // Every optimizer worker is background QoS work and is sized to the
+    // machine's E-core pool. This also covers the serial fallback.
+    crate::governor::apply_cooling_qos();
     let total_candidates = candidates.len();
     let started = std::time::Instant::now();
     let mut best: Option<(StrategyParams, bool, f64, BacktestResult)> = None;
@@ -171,6 +222,14 @@ struct PersistedPaperState {
     active_symbol: String,
     active_interval: usize,
     active_params: StrategyParams,
+    #[serde(default)]
+    active_alternative_params: Option<AlternativeGridParams>,
+    #[serde(default)]
+    campaign_replay_origin_ts: Option<i64>,
+    #[serde(default)]
+    campaign_replay_activation_ts: Option<i64>,
+    #[serde(default)]
+    staged_evidence_hash: Option<String>,
     running: bool,
     positions: HashMap<String, PaperPosition>,
     #[serde(default)]
@@ -187,6 +246,10 @@ struct PersistedPaperState {
     last_alerted_bar_time: HashMap<String, i64>,
     #[serde(default)]
     pending_entries: HashMap<String, PendingPaperEntry>,
+    #[serde(default)]
+    alternative_event_cursor: HashMap<String, i64>,
+    #[serde(default)]
+    alternative_event_sequence: HashMap<String, (i64, usize)>,
     #[serde(default)]
     last_backtest_completed_ts: Option<i64>,
     #[serde(default)]
@@ -306,6 +369,11 @@ pub struct PaperTradingBot {
     pub active_symbol: String,
     pub active_interval: usize,
     pub active_params: StrategyParams,
+    pub active_alternative_params: Option<AlternativeGridParams>,
+    /// Fixed completed-4m origin of the promoted staged campaign.
+    pub campaign_replay_origin_ts: Option<i64>,
+    pub campaign_replay_activation_ts: Option<i64>,
+    pub staged_evidence_hash: Option<String>,
     pub session_phase: MarketSessionPhase,
     pub running: bool,
     /// Active positions tracked by symbol. Invariant: at most ONE BTCUSDT position globally.
@@ -328,6 +396,11 @@ pub struct PaperTradingBot {
     /// Completed-candle entries waiting for the first quote in the next
     /// aggregate bucket. Persisted to survive restart without re-firing.
     pub pending_entries: HashMap<String, PendingPaperEntry>,
+    /// Last canonical alternative-grid replay event consumed per symbol.
+    pub alternative_event_cursor: HashMap<String, i64>,
+    /// Exact replay cursor. The ordinal is required because multiple fills can
+    /// legitimately share one completed-candle timestamp.
+    pub alternative_event_sequence: HashMap<String, (i64, usize)>,
     /// Accumulated 1-minute candle history per symbol (seeded with 1,000 candles, appending new ones).
     pub candle_history: HashMap<String, Vec<Bar>>,
     last_saved_1m_sig: HashMap<String, (i64, u64, u64, u64, u64, u64)>,
@@ -349,11 +422,19 @@ pub struct PaperTradingBot {
     pub backtest_cycle_status: String,
     pub top_six_candidates: Vec<BacktestResult>,
     pub status_message: String,
+    /// Read-only staged JEPA research telemetry. This never selects or
+    /// promotes a strategy; the existing guarded promotion path remains the
+    /// sole paper-activation authority.
+    pub staged_research: crate::staged_telemetry::StagedResearchTelemetry,
     /// Fail-closed network backoff after live quote/candle outages.
     pub network_retry_after_ts: Option<i64>,
     /// Last authenticated unified-wallet balance read, rate-limited to once
     /// per minute so sizing stays current without REST polling every tick.
     pub last_live_balance_sync_ts: Option<i64>,
+    /// Funding history is supplementary accounting data, not a per-tick feed.
+    last_funding_sync_ts: Option<i64>,
+    /// Prevent repeated REST candle recovery while the WebSocket is reconnecting.
+    last_candle_recovery_ts: Option<i64>,
     // Active symbol convenience projections for UI:
     pub position_qty: f64,
     pub entry_price: f64,
@@ -373,8 +454,12 @@ impl PaperTradingBot {
             bybit: tr_data::BybitClient::new(),
             config_root,
             active_symbol: tr_data::BYBIT_SYMBOL.to_string(),
-            active_interval: 4,
+            active_interval: STRATEGY_INTERVALS[0],
             active_params: StrategyParams::default(),
+            active_alternative_params: None,
+            campaign_replay_origin_ts: None,
+            campaign_replay_activation_ts: None,
+            staged_evidence_hash: None,
             session_phase: MarketSessionPhase::OpenSessionActive,
             running: true,
             positions: HashMap::new(),
@@ -394,6 +479,8 @@ impl PaperTradingBot {
             last_traded_bar_time: HashMap::new(),
             last_alerted_bar_time: HashMap::new(),
             pending_entries: HashMap::new(),
+            alternative_event_cursor: HashMap::new(),
+            alternative_event_sequence: HashMap::new(),
             candle_history: HashMap::new(),
             last_saved_1m_sig: HashMap::new(),
             optimization_runtime: Arc::new(OptimizationRuntime::default()),
@@ -411,14 +498,25 @@ impl PaperTradingBot {
             backtest_cycle_status: "Pending".to_string(),
             top_six_candidates: Vec::new(),
             status_message: "Initialized".to_string(),
+            staged_research: crate::staged_telemetry::StagedResearchTelemetry::default(),
             network_retry_after_ts: None,
             last_live_balance_sync_ts: None,
+            last_funding_sync_ts: None,
+            last_candle_recovery_ts: None,
         };
         let _ = bot.reload_config();
         if let Err(e) = bot.restore_state() {
             tracing::warn!("Paper state restore failed; retaining configured defaults: {e:#}");
         } else if let Err(e) = bot.persist_state() {
             tracing::warn!("Canonical BTCUSDT paper state migration could not be saved: {e:#}");
+        }
+        // State restoration contains the previous runtime projection for
+        // crash recovery, but the persisted promotion record is authoritative
+        // for a flat account. Re-apply it after restore so a restart cannot
+        // silently resume an older strategy. `reload_config` preserves the
+        // active snapshot when a position is open.
+        if let Err(e) = bot.reload_config() {
+            tracing::warn!("Promoted paper strategy could not be reloaded after state restore: {e:#}");
         }
         if !bot.positions.is_empty()
             && let Ok(mut sys) = load_trading_system(&bot.config_root)
@@ -492,14 +590,7 @@ impl PaperTradingBot {
                             params,
                             target_cap_pct: self.active_params.take_profit_pct,
                             stop_cap_pct: self.active_params.stop_loss_pct,
-                            entry_grid: GridLevels {
-                                bottom: entry_price,
-                                lower_mid: entry_price,
-                                upper_mid: entry_price,
-                                top: entry_price,
-                                levels: vec![entry_price],
-                            },
-                            exit_grid: None,
+                            signal_time: None,
                         }),
                         exit_stage: 0,
                         last_exit_bar_time: None,
@@ -541,7 +632,7 @@ impl PaperTradingBot {
         Ok(())
     }
 
-    async fn fetch_1m_bybit(&self, sym: &str, limit: usize) -> Vec<Bar> {
+    async fn fetch_1m_bybit(&mut self, sym: &str, limit: usize) -> Vec<Bar> {
         if sym.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL) {
             // The dedicated Bybit WebSocket persists each kline before the paper
             // loop wakes. Prefer that current cache so interval construction is
@@ -555,6 +646,14 @@ impl PaperTradingBot {
             {
                 return cached;
             }
+            let now = chrono::Utc::now().timestamp();
+            if self.last_candle_recovery_ts.is_some_and(|last| now - last < 30) {
+                return tr_data::BarCache::open(&cache_path)
+                    .ok()
+                    .and_then(|c| c.load(sym, Timeframe::M1, limit).ok())
+                    .unwrap_or_default();
+            }
+            self.last_candle_recovery_ts = Some(now);
             // Recovery is bounded and active: a transient websocket/REST
             // failure should repair the cache quickly instead of merely
             // pausing the strategy. Three short retries avoid both stale
@@ -570,6 +669,16 @@ impl PaperTradingBot {
                         .rev()
                         .collect::<Vec<_>>();
                     if bars.last().is_some_and(|bar| chrono::Utc::now().timestamp().saturating_sub(bar.ts) <= 180) {
+                        // REST recovery is part of the canonical market-data path too:
+                        // persist the repaired 1m window before it can be used for
+                        // aggregation, backtesting, or the next restart. Previously a
+                        // successful REST repair was returned only in memory, leaving
+                        // the authoritative cache stale indefinitely.
+                        if let Ok(mut cache) = tr_data::BarCache::open(&cache_path)
+                            && let Err(error) = cache.store_bybit_btc_1m(&bars)
+                        {
+                            tracing::warn!(%error, symbol = %sym, "failed to persist REST-recovered BTCUSDT candles");
+                        }
                         tracing::info!(symbol = %sym, attempt = attempt + 1, bars = bars.len(), "recovered fresh 1m candles via REST");
                         return bars;
                     }
@@ -592,6 +701,10 @@ impl PaperTradingBot {
             return self.bybit.fetch_last_price().await;
         }
         bail!("symbol {sym} is outside the fixed BTCUSDT universe")
+    }
+
+    fn long_mark_price(bbo: Option<(f64, f64)>, fallback: f64) -> f64 {
+        bbo.map(|(bid, _ask)| bid).unwrap_or(fallback)
     }
 
     fn merge_candles_map(map: &mut HashMap<String, Vec<Bar>>, symbol: &str, new_bars: Vec<Bar>) -> Vec<Bar> {
@@ -651,6 +764,26 @@ impl PaperTradingBot {
         self.paper_order_events.extend(engine.events);
     }
 
+    fn install_short_paper_orders(&mut self, symbol: &str, entry_price: f64, qty: f64, atr: f64) {
+        let mut engine = PaperOrderEngine::default();
+        engine.place_short(symbol, entry_price, qty, atr, chrono::Utc::now().timestamp_millis());
+        self.paper_orders.retain(|order| order.symbol != symbol);
+        self.paper_orders.extend(engine.orders);
+        self.paper_order_events.extend(engine.events);
+    }
+
+    fn apply_short_paper_order_transition(&mut self, action: &str, qty: f64, price: f64, entry: f64, ts: i64) {
+        let mut engine = PaperOrderEngine { orders: self.paper_orders.clone(), events: Vec::new() };
+        match action {
+            "TP1" => engine.fill_tp1_signed(TradeDirection::Short, qty, price, entry, ts),
+            "STOP" => engine.fill_stop(qty, price, ts),
+            "EOD" => engine.end_of_data(qty, price, ts),
+            _ => {}
+        }
+        self.paper_orders = engine.orders;
+        self.paper_order_events.extend(engine.events);
+    }
+
     fn reconcile_paper_orders(&mut self) {
         if !self.has_any_open_position() {
             let mut engine = PaperOrderEngine { orders: self.paper_orders.clone(), events: Vec::new() };
@@ -668,31 +801,149 @@ impl PaperTradingBot {
         if !open_stop {
             let atr =
                 pos.entry_price * pos.strategy_snapshot.as_ref().map(|s| s.params.stop_loss_pct).unwrap_or(0.02) / 1.5;
-            self.install_paper_orders(&pos.symbol, pos.entry_price, pos.qty, atr);
+            if pos
+                .strategy_snapshot
+                .as_ref()
+                .is_some_and(|snapshot| matches!(snapshot.params.direction, crate::model::TradeDirection::Short))
+            {
+                self.install_short_paper_orders(&pos.symbol, pos.entry_price, pos.qty, atr);
+            } else {
+                self.install_paper_orders(&pos.symbol, pos.entry_price, pos.qty, atr);
+            }
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn apply_paper_order_transition(
-        &mut self,
-        action: &str,
-        qty: f64,
-        price: f64,
-        entry: f64,
-        atr: f64,
-        ts: i64,
-        close: f64,
-    ) {
+    fn apply_paper_order_transition(&mut self, action: &str, qty: f64, price: f64, entry: f64, ts: i64) {
         let mut engine = PaperOrderEngine { orders: self.paper_orders.clone(), events: Vec::new() };
         match action {
             "TP1" => engine.fill_tp1(qty, price, entry, ts),
             "STOP" => engine.fill_stop(qty, price, ts),
-            "TRAIL" => engine.amend_trailing(close, atr, ts),
             "EOD" => engine.end_of_data(qty, price, ts),
             _ => {}
         }
         self.paper_orders = engine.orders;
         self.paper_order_events.extend(engine.events);
+    }
+
+    /// Applies the canonical alternative-grid event stream to the durable
+    /// paper ledger. Each event's cursor and ledger transition are persisted
+    /// together before the next event is considered. This makes a crash
+    /// between same-candle fills restart-safe: an already-applied exit cannot
+    /// be replayed, while an unapplied event remains available.
+    fn apply_alternative_replay(
+        &mut self,
+        symbol: &str,
+        candles: &[Bar],
+        params: AlternativeGridParams,
+    ) -> Result<(), String> {
+        if candles.len() < 2 {
+            return Ok(());
+        }
+        let replay = run_alternative_grid_event_stream_range(
+            symbol,
+            4,
+            candles,
+            params,
+            DEFAULT_TESTING_BALANCE,
+            Self::PAPER_ALLOCATION,
+            tr_data::PAPER_SLIPPAGE_BPS,
+            tr_data::TAKER_FEE_RATE,
+            // Keep the paper replay's indicator warm-up identical to the
+            // staged JEPA/backtest contract.  Starting at 1 would score the
+            // warm-up candles and can create a paper-only early position.
+            crate::staged_backtester::STAGED_WARMUP_CANDLE_COUNT,
+            candles.len(),
+        )?;
+        let legacy_cursor = self.alternative_event_cursor.get(symbol).copied().unwrap_or(i64::MIN);
+        let cursor = self.alternative_event_sequence.get(symbol).copied().unwrap_or((legacy_cursor, usize::MAX));
+        let activation_ts = self.campaign_replay_activation_ts.unwrap_or(i64::MIN);
+        for (event_index, event) in replay.events.into_iter().enumerate().filter(|(event_index, event)| {
+            (event.timestamp, *event_index) > cursor
+                && event.timestamp > activation_ts
+                && event.reason.as_deref() != Some("END_OF_DATA")
+        }) {
+            // Advance the durable cursor before applying the transition.  In
+            // particular, a restored position may already represent an Entry
+            // event; skipping that event without advancing the cursor causes
+            // it to be reconsidered on every tick and makes restart progress
+            // depend on the current ledger shape.
+            self.alternative_event_cursor.insert(symbol.to_string(), event.timestamp);
+            self.alternative_event_sequence.insert(symbol.to_string(), (event.timestamp, event_index));
+            match event.kind {
+                AlternativeGridEventKind::Entry => {
+                    if !self.positions.contains_key(symbol) {
+                        self.paper_balance = (self.paper_balance
+                            - event.price * event.quantity / tr_data::ISOLATED_LEVERAGE as f64
+                            - event.fee)
+                            .max(0.0);
+                        self.positions.insert(
+                            symbol.to_string(),
+                            PaperPosition {
+                                symbol: symbol.to_string(),
+                                qty: event.quantity,
+                                initial_qty: event.quantity,
+                                entry_price: event.price,
+                                entry_fee: event.fee,
+                                peak_price: event.price,
+                                trailing_armed: false,
+                                trailing_stop_price: None,
+                                entry_time: event.timestamp.to_string(),
+                                strategy_snapshot: None,
+                                exit_stage: 0,
+                                last_exit_bar_time: None,
+                                realized_gross_pnl: 0.0,
+                                realized_costs: 0.0,
+                                applied_funding_ts: Vec::new(),
+                                funding_pnl: 0.0,
+                            },
+                        );
+                    }
+                }
+                AlternativeGridEventKind::PartialExit | AlternativeGridEventKind::FullExit => {
+                    if let Some(mut pos) = self.positions.remove(symbol) {
+                        let qty = event.quantity.min(pos.qty);
+                        let gross = (event.price - pos.entry_price) * qty;
+                        let (_, costs, net, released, _) = exit_fill_accounting(
+                            pos.entry_price,
+                            event.price,
+                            qty,
+                            pos.initial_qty,
+                            pos.entry_fee,
+                            event.fee,
+                            tr_data::ISOLATED_LEVERAGE as f64,
+                        );
+                        self.paper_balance += released + gross - event.fee;
+                        pos.qty = (pos.qty - qty).max(0.0);
+                        pos.exit_stage = pos.exit_stage.saturating_add(1);
+                        pos.realized_gross_pnl += gross;
+                        pos.realized_costs += costs;
+                        self.trade_history.push(Trade {
+                            entry_time: pos.entry_time.clone(),
+                            exit_time: event.timestamp.to_string(),
+                            entry_price: pos.entry_price,
+                            exit_price: event.price,
+                            qty,
+                            gross_pnl: gross,
+                            costs,
+                            net_pnl: net,
+                            return_pct: if released > 0.0 { net / released * 100.0 } else { 0.0 },
+                            reason: event.reason.clone().unwrap_or_else(|| "ALTERNATIVE_EXIT".into()),
+                            strategy_snapshot: pos.strategy_snapshot.clone(),
+                        });
+                        // Preserve every residual quantity emitted by the canonical
+                        // replay, including a final sub-lot remainder.
+                        if pos.qty > 0.0 && event.kind == AlternativeGridEventKind::PartialExit {
+                            self.positions.insert(symbol.to_string(), pos);
+                        }
+                    }
+                }
+            }
+            // Cursor and account state are committed as one snapshot before
+            // processing another event. A failed write stops this replay and
+            // leaves the cursor at the last durable event.
+            self.persist_state().map_err(|error| format!("canonical paper event persistence failed: {error}"))?;
+        }
+        Ok(())
     }
 
     /// Atomically persists the complete local paper account. Remote alerts are deliberately
@@ -704,6 +955,10 @@ impl PaperTradingBot {
             active_symbol: self.active_symbol.clone(),
             active_interval: self.active_interval,
             active_params: self.active_params.clone(),
+            active_alternative_params: self.active_alternative_params,
+            campaign_replay_origin_ts: self.campaign_replay_origin_ts,
+            campaign_replay_activation_ts: self.campaign_replay_activation_ts,
+            staged_evidence_hash: self.staged_evidence_hash.clone(),
             running: self.running,
             positions: self.positions.clone(),
             paper_orders: self.paper_orders.clone(),
@@ -717,6 +972,8 @@ impl PaperTradingBot {
             last_traded_bar_time: self.last_traded_bar_time.clone(),
             last_alerted_bar_time: self.last_alerted_bar_time.clone(),
             pending_entries: self.pending_entries.clone(),
+            alternative_event_cursor: self.alternative_event_cursor.clone(),
+            alternative_event_sequence: self.alternative_event_sequence.clone(),
             last_backtest_completed_ts: self.last_backtest_completed_ts,
             last_session_open: self.last_session_open,
             strategy_lock_until_ts: self.strategy_lock_until_ts,
@@ -737,6 +994,10 @@ impl PaperTradingBot {
         self.active_symbol = tr_data::BYBIT_SYMBOL.to_string();
         self.active_interval = normalize_strategy_interval(state.active_interval);
         self.active_params = state.active_params;
+        self.active_alternative_params = state.active_alternative_params;
+        self.campaign_replay_origin_ts = state.campaign_replay_origin_ts;
+        self.campaign_replay_activation_ts = state.campaign_replay_activation_ts;
+        self.staged_evidence_hash = state.staged_evidence_hash;
         // Migrate older persisted BTC paper states that predate mandatory
         // trailing protection. Existing state must not silently disable the
         // new risk layer after a restart.
@@ -779,6 +1040,16 @@ impl PaperTradingBot {
         self.last_traded_bar_time = state.last_traded_bar_time;
         self.last_alerted_bar_time = state.last_alerted_bar_time;
         self.pending_entries = state.pending_entries.into_iter().collect();
+        self.alternative_event_cursor = state.alternative_event_cursor;
+        self.alternative_event_sequence = state.alternative_event_sequence;
+        // A queued entry is valid only when it contains an actual long signal
+        // and points exactly to the immediately following 4-minute bucket.
+        // Older builds could persist a false/stale signal here.
+        self.pending_entries.retain(|_, pending| {
+            pending.signal.long_signal
+                && pending.execution_bucket
+                    == pending.signal.bar_time + (normalize_strategy_interval(self.active_interval) as i64 * 60)
+        });
         // A restored open position owns the account. Never let a stale queued
         // entry survive alongside it and re-enter immediately after a later
         // exit tick.
@@ -806,10 +1077,6 @@ impl PaperTradingBot {
 
     pub fn strategy_is_locked(&self) -> bool {
         self.strategy_lock_until_ts.is_some_and(|until| chrono::Utc::now().timestamp() < until)
-    }
-
-    pub fn strategy_promotion_cooldown_active(&self) -> bool {
-        self.last_strategy_promotion_ts.is_some_and(|last| chrono::Utc::now().timestamp() - last < 12 * 3_600)
     }
 
     /// Returns a reference to the active position for a symbol if one exists.
@@ -841,7 +1108,7 @@ impl PaperTradingBot {
         emergency: bool,
         link_prefix: &str,
     ) -> Result<()> {
-        if cfg!(test) || !tr_data::LIVE_MIRROR_ENABLED {
+        if tr_data::PAPER_ONLY || !tr_data::LIVE_MIRROR_ENABLED {
             return Ok(());
         }
         if !self.bybit.has_read_credentials() {
@@ -895,26 +1162,42 @@ impl PaperTradingBot {
 
     /// Reloads portfolio and active symbol strategy from disk.
     pub fn reload_config(&mut self) -> Result<()> {
-        if self.strategy_is_locked() || self.strategy_promotion_cooldown_active() {
+        if self.strategy_is_locked() {
             self.sync_active_projections();
             return Ok(());
         }
         let _sys = load_trading_system(&self.config_root)?;
         self.active_symbol = tr_data::BYBIT_SYMBOL.to_string();
+        if self.has_any_open_position() {
+            // An open position owns the strategy snapshot used for its
+            // exits. Never replace it with a newly promoted config during
+            // startup or a hot reload.
+            self.sync_active_projections();
+            return Ok(());
+        }
         // A live position owns its entry snapshot, so do not hot-swap the
         // active strategy underneath it during a restart.  Once flat, the
-        // newest complete unified winner is authoritative; the compatibility
-        // paper config is only a fallback for a fresh/unpromoted install.
-        if !self.has_any_open_position()
-            && let Some((interval, long_params, _short_params, _result)) =
-                load_latest_unified_promoted(&self.config_root, &self.active_symbol)
-        {
-            self.active_interval = normalize_strategy_interval(interval);
-            self.active_params = long_params;
-        } else {
-            let strat = load_symbol_strategy(&self.config_root, &self.active_symbol)?;
+        // persisted paper config is authoritative only when it contains the
+        // exact AlternativeGridParams produced by staged JEPA. Legacy SQLite
+        // winners and legacy paper configs are audit data, never an entry
+        // strategy.
+        let strat = load_symbol_strategy(&self.config_root, &self.active_symbol)?;
+        if let Some(alternative_params) = strat.alternative_params {
             self.active_interval = normalize_strategy_interval(strat.interval);
             self.active_params = strat.params;
+            self.active_alternative_params = Some(alternative_params);
+            self.campaign_replay_origin_ts = strat.campaign_replay_origin_ts;
+            self.campaign_replay_activation_ts = strat.campaign_replay_activation_ts;
+            self.staged_evidence_hash = strat.staged_evidence_hash.clone();
+        } else {
+            // Keep the legacy projection visible for diagnostics, but make
+            // the executable strategy empty. The paper loop requires the
+            // exact JEPA representation before it can create a new entry.
+            self.active_interval = normalize_strategy_interval(strat.interval);
+            self.active_params = strat.params;
+            self.active_alternative_params = None;
+            self.campaign_replay_origin_ts = None;
+            self.campaign_replay_activation_ts = None;
         }
         self.sync_active_projections();
         let pos_str = if self.position_qty > 0.0 {
@@ -952,11 +1235,29 @@ impl PaperTradingBot {
             interval: STRATEGY_INTERVALS[0],
             mode: "PAPER".to_string(),
             params: StrategyParams::default(),
+            alternative_params: None,
+            campaign_replay_origin_ts: None,
+            campaign_replay_activation_ts: None,
+            staged_evidence_hash: None,
             run_id: format!("{}-INIT", normalized.replace('.', "-")),
             updated_at: chrono::Utc::now().to_rfc3339(),
         });
-        self.active_interval = normalize_strategy_interval(strat.interval);
-        self.active_params = strat.params;
+        if let Some((interval, long_params, _short_params, _result)) =
+            load_latest_unified_promoted(&self.config_root, &normalized)
+        {
+            self.active_interval = normalize_strategy_interval(interval);
+            self.active_params = long_params;
+            self.active_alternative_params = strat.alternative_params;
+            self.campaign_replay_origin_ts = strat.campaign_replay_origin_ts;
+            self.campaign_replay_activation_ts = strat.campaign_replay_activation_ts;
+            self.staged_evidence_hash = strat.staged_evidence_hash.clone();
+        } else {
+            self.active_interval = normalize_strategy_interval(strat.interval);
+            self.active_params = strat.params;
+            self.active_alternative_params = strat.alternative_params;
+            self.campaign_replay_origin_ts = strat.campaign_replay_origin_ts;
+            self.campaign_replay_activation_ts = strat.campaign_replay_activation_ts;
+        }
 
         self.sync_active_projections();
         let pos_str = if self.position_qty > 0.0 {
@@ -970,16 +1271,19 @@ impl PaperTradingBot {
         Ok(())
     }
 
-    /// Promotes an optimized winner to active paper strategy; enforces flat check on target symbol.
-    pub fn promote_winner(&mut self, symbol: &str, interval: usize, params: StrategyParams) -> Result<()> {
+    /// Promotes a qualified backtest winner to active paper strategy. Raw
+    /// parameters are intentionally insufficient: callers must provide the
+    /// exact result and an allowed evidence gate produced by the optimizer.
+    pub fn promote_winner(
+        &mut self,
+        symbol: &str,
+        interval: usize,
+        params: StrategyParams,
+        result: &BacktestResult,
+        gate: &PromotionGate,
+    ) -> Result<()> {
         if self.strategy_is_locked() {
             bail!("HARD RULE: active strategy is locked until {}", self.strategy_lock_until_ts.unwrap_or_default());
-        }
-        if self.strategy_promotion_cooldown_active() {
-            bail!(
-                "HARD RULE: strategy promotion cooldown is active until {}",
-                self.last_strategy_promotion_ts.unwrap_or_default() + 12 * 3_600
-            );
         }
         let bybit_sym = tr_data::normalize_bybit_symbol(symbol);
         if self.has_open_position(&bybit_sym) || self.has_open_position(symbol) {
@@ -987,11 +1291,37 @@ impl PaperTradingBot {
         }
 
         let norm_iv = normalize_strategy_interval(interval);
+        let result_symbol = tr_data::normalize_bybit_symbol(&result.symbol);
+        let result_symbol_matches = result_symbol == bybit_sym;
+        let result_params_match = result.params == params;
+        if !gate.allowed {
+            bail!("HARD RULE: promotion evidence gate rejected candidate: {}", gate.reason);
+        }
+        if !result_symbol_matches || result.interval != norm_iv || !result_params_match {
+            bail!("HARD RULE: promotion evidence does not match symbol, interval, or parameters");
+        }
+        if !is_promotion_eligible(result) {
+            bail!("HARD RULE: backtest result is not promotion-qualified");
+        }
+        let persisted_evidence_matches = load_latest_unified_promoted(&self.config_root, &bybit_sym).is_some_and(
+            |(stored_interval, stored_params, _stored_short, stored_result)| {
+                stored_interval == norm_iv
+                    && stored_params == params
+                    && serde_json::to_vec(&stored_result).ok() == serde_json::to_vec(result).ok()
+            },
+        );
+        if !persisted_evidence_matches {
+            bail!("HARD RULE: promotion result is not the latest persisted qualified replay");
+        }
         let config = SymbolPaperConfig {
             symbol: bybit_sym.clone(),
             interval: norm_iv,
             mode: "PAPER".to_string(),
             params: params.clone(),
+            alternative_params: None,
+            campaign_replay_origin_ts: None,
+            campaign_replay_activation_ts: None,
+            staged_evidence_hash: None,
             run_id: format!("{}-SWEEP-{}", bybit_sym.replace('.', "-"), chrono::Utc::now().format("%Y%m%d-%H%M%S")),
             updated_at: chrono::Utc::now().to_rfc3339(),
         };
@@ -1008,6 +1338,238 @@ impl PaperTradingBot {
             self.persist_state()?;
         }
         Ok(())
+    }
+
+    /// Promote the exact staged winner. The legacy StrategyParams projection
+    /// remains for old dashboards, but the paper loop receives and persists
+    /// the AlternativeGridParams that produced the replay evidence.
+    pub fn promote_staged_winner(
+        &mut self,
+        report: &crate::staged_backtester::StagedBacktestReport,
+        baseline: &BacktestResult,
+    ) -> Result<()> {
+        let gate = crate::staged_backtester::evaluate_staged_oos_promotion_gate(report, baseline);
+        if !gate.allowed {
+            bail!("staged winner failed exact replay gate: {}", gate.reason);
+        }
+        let result = &report.final_oos.result;
+        if result.symbol != report.symbol || result.interval != report.interval_minutes {
+            bail!("staged winner evidence identity mismatch");
+        }
+        let persisted = load_latest_unified_promoted(&self.config_root, &report.symbol)
+            .ok_or_else(|| anyhow::anyhow!("staged winner has no persisted unified replay evidence"))?;
+        let persisted_result = persisted.3;
+        if persisted.0 != report.interval_minutes
+            || persisted_result.symbol != result.symbol
+            || persisted_result.interval != result.interval
+            || persisted_result.params != result.params
+            || serde_json::to_vec(&persisted_result).ok() != serde_json::to_vec(result).ok()
+        {
+            bail!("staged winner persisted evidence does not match exact OOS result identity");
+        }
+        let config = SymbolPaperConfig {
+            symbol: tr_data::normalize_bybit_symbol(&report.symbol),
+            interval: report.interval_minutes,
+            mode: "PAPER".into(),
+            params: result.params.clone(),
+            alternative_params: Some(
+                report
+                    .combination_search
+                    .iter()
+                    .find(|candidate| candidate.candidate_id == report.selected_combination_id)
+                    .map(|candidate| candidate.params)
+                    .ok_or_else(|| anyhow::anyhow!("staged winner combination evidence missing"))?,
+            ),
+            campaign_replay_origin_ts: Some(report.start_ts),
+            campaign_replay_activation_ts: Some(report.end_ts),
+            staged_evidence_hash: Some(report.strategy_spec_hash.clone()),
+            run_id: format!("{}-STAGED-{}", report.symbol, chrono::Utc::now().timestamp()),
+            updated_at: chrono::Utc::now().to_rfc3339(),
+        };
+        save_symbol_strategy(&self.config_root, &config)?;
+        self.active_interval = config.interval;
+        self.active_params = config.params;
+        self.active_alternative_params = config.alternative_params;
+        self.campaign_replay_origin_ts = config.campaign_replay_origin_ts;
+        self.campaign_replay_activation_ts = config.campaign_replay_activation_ts;
+        self.staged_evidence_hash = config.staged_evidence_hash.clone();
+        self.last_strategy_promotion_ts = Some(chrono::Utc::now().timestamp());
+        self.sync_active_projections();
+        self.persist_state()
+    }
+
+    /// Runs the staged JEPA research contract for BTCUSDT.  The staged
+    /// research report supplies the entry/exit/ratchet finalists; the staged
+    /// backtester then replays those finalists and their combinations with the
+    /// exact untouched OOS boundary used by the guarded promotion adapter.
+    ///
+    /// This is intentionally the only BTC scheduler path that can produce a
+    /// staged promotion decision. The current alternative-grid replay remains
+    /// research-only until the production paper loop has an exact
+    /// `AlternativeGridParams` adapter; the generic optimizer cannot promote
+    /// around this boundary.
+    fn run_staged_optimization_for_symbol(&mut self, symbol: &str, bars_1m: &[Bar]) -> Result<BacktestResult> {
+        if !matches!(self.staged_research.phase, crate::staged_telemetry::StagedResearchPhase::Running) {
+            let pending_path = runtime_dir(&self.config_root).join("research/staged-jepa-running.json");
+            self.staged_research.begin(pending_path.display().to_string());
+        }
+        self.staged_research.enter_stage(crate::staged_research::ResearchStageKind::EntryFinalists);
+        let candles = crate::ema_grid_optimizer::exact_trailing_five_day_4m_from_1m(bars_1m).map_err(|error| {
+            self.staged_research.fail(error.clone());
+            anyhow::anyhow!(error)
+        })?;
+        let candidates_per_stage = if cfg!(test) { 8 } else { 128 };
+        let finalists_per_stage = if cfg!(test) { 2 } else { 8 };
+        let staged_config = crate::staged_research::StagedResearchConfig {
+            seed: crate::staged_research::StagedResearchConfig::default().seed,
+            candidates_per_stage,
+            finalists_per_stage,
+            capital: self.total_super_balance.max(DEFAULT_TESTING_BALANCE),
+            allocation: tr_data::EXECUTION_ALLOCATION,
+            slippage_bps: tr_data::BACKTEST_SLIPPAGE_BPS,
+            // Persist the effective taker fee, not the zero-valued override
+            // sentinel.  A zero override still falls back to this fee inside
+            // the canonical replay, but recording zero made the dashboard
+            // appear to show a fee-free backtest.
+            commission: if tr_data::EXECUTION_COMMISSION > 0.0 {
+                tr_data::EXECUTION_COMMISSION
+            } else {
+                tr_data::TAKER_FEE_RATE
+            },
+            ..Default::default()
+        };
+        let research = crate::staged_research::run_staged_research(
+            symbol,
+            &candles,
+            staged_config,
+            crate::randomized_research::RandomizedResearchBounds::default(),
+        )
+        .map_err(|error| {
+            self.staged_research.fail(error.clone());
+            anyhow::anyhow!(error)
+        })?;
+
+        let research_dir = runtime_dir(&self.config_root).join("research");
+        std::fs::create_dir_all(&research_dir)?;
+        let stamp = chrono::Utc::now().timestamp_millis();
+        let research_path = research_dir.join(format!("staged-jepa-{symbol}-{stamp}.json"));
+        crate::staged_research::persist_staged_research_report(&research_path, &research).map_err(|error| {
+            self.staged_research.fail(error.clone());
+            anyhow::anyhow!(error)
+        })?;
+        self.staged_research.complete(&research);
+        self.staged_research.report_path = Some(research_path.display().to_string());
+        self.staged_research.enter_stage(crate::staged_research::ResearchStageKind::UntouchedOosConfirmation);
+
+        let stage1 = research.stages.first().ok_or_else(|| anyhow::anyhow!("staged research missing stage 1"))?;
+        let stage2 = research.stages.get(1).ok_or_else(|| anyhow::anyhow!("staged research missing stage 2"))?;
+        let stage3 = research.stages.get(2).ok_or_else(|| anyhow::anyhow!("staged research missing stage 3"))?;
+        let mut entry_candidates = Vec::new();
+        let mut exit_candidates = Vec::new();
+        let mut combination_candidates = Vec::new();
+        for candidate in stage1.candidates.iter().filter(|candidate| candidate.selected_as_finalist) {
+            if !entry_candidates.contains(&candidate.params.entry) {
+                entry_candidates.push(candidate.params.entry);
+            }
+        }
+        for candidate in stage2.candidates.iter().filter(|candidate| candidate.selected_as_finalist) {
+            if !exit_candidates.contains(&candidate.params.exits) {
+                exit_candidates.push(candidate.params.exits);
+            }
+        }
+        for candidate in stage3.candidates.iter().filter(|candidate| candidate.selected_as_finalist) {
+            if !combination_candidates.contains(&candidate.params) {
+                combination_candidates.push(candidate.params);
+            }
+        }
+
+        // The randomized stage normally supplies these ratchet families. Keep
+        // a deterministic fallback so a narrow random draw cannot silently
+        // remove the explicit with/without-ratchet comparison.
+        for exit in [
+            GridExitFamily::Ladder,
+            GridExitFamily::CrossDownFull { min_profit_pct: 0.0 },
+            GridExitFamily::Ratchet {
+                activation_pct: 0.004,
+                step: 0.002,
+                offset: 0.006,
+                atr_period: 14,
+                mode: RatchetMode::Percentage,
+                cross_down_override: CrossDownOverride::FullTakeProfit,
+            },
+        ] {
+            if !exit_candidates.contains(&exit) {
+                exit_candidates.push(exit);
+            }
+        }
+        if entry_candidates.is_empty() || exit_candidates.is_empty() || combination_candidates.is_empty() {
+            return Err(anyhow::anyhow!("staged research produced no finalists for the guarded backtester"));
+        }
+
+        let baseline_alt = AlternativeGridParams::default();
+        let backtest_config = crate::staged_backtester::StagedBacktestConfig {
+            baseline: baseline_alt,
+            entry_candidates,
+            exit_candidates,
+            combination_candidates,
+            capital: staged_config.capital,
+            allocation: staged_config.allocation,
+            slippage_bps: staged_config.slippage_bps,
+            commission: staged_config.commission,
+        };
+        let staged =
+            crate::staged_backtester::run_staged_backtest(symbol, &candles, &backtest_config).map_err(|error| {
+                self.staged_research.fail(error.clone());
+                anyhow::anyhow!(error)
+            })?;
+        let staged_path = research_dir.join(format!("staged-backtest-{symbol}-{stamp}.json"));
+        let staged_bytes = serde_json::to_vec_pretty(&staged)?;
+        if let Err(error) = std::fs::write(&staged_path, staged_bytes) {
+            self.staged_research.fail(error.to_string());
+            return Err(error.into());
+        }
+        self.staged_research.backtest_report_path = Some(staged_path.display().to_string());
+
+        let baseline_params = self.active_params.clone();
+        let baseline = run_backtest_range(
+            symbol,
+            4,
+            &candles,
+            &baseline_params,
+            staged_config.capital,
+            staged_config.allocation,
+            staged_config.slippage_bps,
+            staged_config.commission,
+            &vec![true; candles.len()],
+            None,
+            None,
+        );
+        let gate = crate::staged_backtester::evaluate_staged_oos_promotion_gate(&staged, &baseline);
+        self.staged_research.update_oos(&staged.final_oos.result);
+        if gate.allowed {
+            match self.promote_staged_winner(&staged, &baseline) {
+                Ok(()) => {
+                    self.staged_research.set_promotion(
+                        crate::staged_telemetry::StagedPromotionStatus::Promoted,
+                        "Qualified untouched-OOS winner promoted to PAPER",
+                    );
+                    self.status_message = format!("Promoted guarded staged OOS winner for {symbol} to PAPER");
+                }
+                Err(error) => {
+                    self.staged_research.set_promotion(
+                        crate::staged_telemetry::StagedPromotionStatus::Rejected,
+                        format!("Guarded promotion failed: {error}"),
+                    );
+                    return Err(error);
+                }
+            }
+        } else {
+            self.staged_research
+                .set_promotion(crate::staged_telemetry::StagedPromotionStatus::Rejected, gate.reason.clone());
+            tracing::info!(symbol, reason = %gate.reason, "staged OOS winner rejected; paper configuration unchanged");
+        }
+        self.staged_research.finish();
+        Ok(staged.final_oos.result)
     }
 
     /// Executes a causal completed-candle backtest using Bybit isolated 11x sizing & taker fees.
@@ -1075,7 +1637,7 @@ impl PaperTradingBot {
         _legacy_bars_1h: Option<&[Bar]>,
         candidate_count: usize,
     ) -> Result<(StrategyParams, BacktestResult)> {
-        // Hard rule: use the real trailing 12-hour BTCUSDT window plus only
+        // Hard rule: use the real trailing five-day BTCUSDT window plus only
         // preceding real candles needed to warm technical indicators.
         const MAX_OPTIMIZATION_BARS: usize = tr_data::REQUIRED_ONE_MINUTE_BARS;
         let bars = if bars.len() > MAX_OPTIMIZATION_BARS { &bars[bars.len() - MAX_OPTIMIZATION_BARS..] } else { bars };
@@ -1088,6 +1650,41 @@ impl PaperTradingBot {
         let baseline_eval_bars = if initial_bars.len() < 10 { bars } else { &initial_bars };
         let baseline_wf_bounds = Self::compute_wf_bounds_ts(baseline_eval_bars, Some(score_start_ts));
         let initial_cutoff_ts = baseline_wf_bounds.first().copied().flatten();
+        // JEPA may seed the search only from observations strictly before the
+        // scored boundary. Feeding it the scored/OOS candles would leak future
+        // information into the candidate that is later evaluated there.
+        let mut jepa_state = crate::jepa::JepaState::default();
+        let jepa_train_end =
+            initial_cutoff_ts.map(|cutoff| baseline_eval_bars.partition_point(|bar| bar.ts < cutoff)).unwrap_or(0);
+        let jepa_train_bars = &baseline_eval_bars[..jepa_train_end.min(baseline_eval_bars.len())];
+        // Feed JEPA the complete causal prefix at each completed candle.  The
+        // prefix API prevents a later candle from entering a prior forecast,
+        // while retaining the legacy transition API only for old persisted
+        // callers.
+        for index in 1..jepa_train_bars.len() {
+            crate::jepa::observe_completed(&mut jepa_state, &jepa_train_bars[..=index]);
+        }
+        best_params = crate::jepa::propose(&jepa_state, &best_params);
+        // Evolve the registered strategy family as well as tuning parameters.
+        // The closed hypothesis vocabulary and the causal replay below remain
+        // the only path to promotion.
+        let research_cycle = chrono::Utc::now().timestamp().unsigned_abs();
+        let (hypothesis, hypothesis_params) = crate::agents::propose_strategy_hypothesis(research_cycle, &best_params);
+        best_params = hypothesis_params;
+        tracing::info!(hypothesis = hypothesis.id, "agent proposed structural strategy hypothesis");
+        // Every research cycle now carries an auditable equation rewrite. The
+        // bounded AST is validated before any candidate is replayed; malformed
+        // agent output cannot enter the optimizer or paper path.
+        let equation_rewrite = crate::agents::EquationRewrite::baseline(
+            format!("{}::{}", hypothesis.id, research_cycle),
+            option_env!("GIT_COMMIT").unwrap_or("workspace"),
+            format!("BTCUSDT-4m-five-day-{research_cycle}"),
+        );
+        equation_rewrite.validate().map_err(|error| anyhow::anyhow!("equation rewrite rejected: {error}"))?;
+        tracing::info!(
+            strategy_id = equation_rewrite.strategy_id,
+            "validated agent equation rewrite for causal replay"
+        );
         let baseline_mask = vec![true; baseline_eval_bars.len()];
         let disabled_baseline_mask = vec![false; baseline_eval_bars.len()];
         let baseline_result = run_backtest_range(
@@ -1107,6 +1704,79 @@ impl PaperTradingBot {
             initial_cutoff_ts,
             None,
         );
+        // JEPA equation lifecycle: generate bounded structural rewrites,
+        // replay every concrete parameter candidate on the same scored window,
+        // then select only a candidate that passes the independent OOS gate.
+        if let (Some(oos_start), Some(oos_end)) = (initial_cutoff_ts, baseline_eval_bars.last().map(|bar| bar.ts)) {
+            let oos_bars = &baseline_eval_bars[baseline_eval_bars.partition_point(|bar| bar.ts < oos_start)..];
+            if oos_bars.len() >= 2 {
+                match crate::equation::generate_and_replay_equations(
+                    &jepa_state,
+                    &best_params,
+                    format!("{}::{}", hypothesis.id, research_cycle),
+                    option_env!("GIT_COMMIT").unwrap_or("workspace"),
+                    format!("BTCUSDT-4m-five-day-{research_cycle}"),
+                    symbol,
+                    best_interval,
+                    oos_bars,
+                    capital,
+                    tr_data::EXECUTION_ALLOCATION,
+                    tr_data::BACKTEST_SLIPPAGE_BPS,
+                    tr_data::EXECUTION_COMMISSION,
+                    candidate_count.clamp(16, 256),
+                ) {
+                    Ok((generated, evaluations)) => {
+                        let evidence = crate::equation_optimizer::EquationSearchEvidence::from_search(
+                            &generated.search_space,
+                            evaluations.len(),
+                            Some(oos_start),
+                            Some(oos_end),
+                        );
+                        if let Ok(evidence) = evidence {
+                            let optimized = crate::equation_optimizer::rank_equation_rewrites(
+                                &evaluations,
+                                &baseline_result,
+                                &evidence,
+                            );
+                            if let Some(selected) = optimized.iter().find(|candidate| candidate.gate.allowed) {
+                                tracing::info!(
+                                    strategy_id = selected.rewrite.strategy_id,
+                                    candidates = generated.search_space.candidates.len(),
+                                    "JEPA equation rewrite selected for promotion"
+                                );
+                                if let Err(error) = crate::equation_optimizer::promote_equation_rewrite(
+                                    &self.config_root,
+                                    symbol,
+                                    selected,
+                                    &evidence,
+                                    0,
+                                    "jepa-equation-oos",
+                                ) {
+                                    tracing::warn!(error = %error, "selected equation rewrite was not persisted");
+                                } else {
+                                    // The equation replay is a research
+                                    // executor. The production paper loop
+                                    // still evaluates StrategyParams, so
+                                    // activating those params here would
+                                    // silently discard the rewrite that was
+                                    // actually tested.
+                                    tracing::info!(
+                                        strategy_id = selected.rewrite.strategy_id,
+                                        "equation rewrite persisted as research evidence; paper activation skipped until an equation paper adapter exists"
+                                    );
+                                }
+                            } else {
+                                tracing::info!(
+                                    candidates = generated.search_space.candidates.len(),
+                                    "no JEPA equation rewrite passed OOS promotion gate"
+                                );
+                            }
+                        }
+                    }
+                    Err(error) => tracing::warn!(error = %error, "JEPA equation search failed closed"),
+                }
+            }
+        }
         let mut best_result = baseline_result.clone();
         best_result.total_trades = 0;
         best_result.total_return_pct = 0.0;
@@ -1117,6 +1787,7 @@ impl PaperTradingBot {
         // one interval, replayed as one account. Never retain a standalone
         // directional winner for paper execution.
         let mut best_pair: Option<(StrategyParams, StrategyParams, usize, BacktestResult)> = None;
+        let mut best_observed: Option<(StrategyParams, StrategyParams, usize, BacktestResult)> = None;
 
         let count = candidate_count.clamp(16, 200_000);
         crate::optimizer::reset_optimizer_progress(count);
@@ -1132,7 +1803,7 @@ impl PaperTradingBot {
         let persisted_seeds = crate::storage::load_profitable_params(&self.config_root, symbol, 512);
         let warm_seeds: Vec<StrategyParams> = persisted_seeds.iter().map(|s| s.params.clone()).collect();
         let base_candidates =
-            generate_technical_informed_candidates(count, &self.active_params, technical_opt.as_ref(), &warm_seeds);
+            generate_technical_informed_candidates(count, &best_params, technical_opt.as_ref(), &warm_seeds);
         let mut any_interval_evaluated = false;
 
         let eval_intervals = crate::optimizer::active_intervals_for_ts(chrono::Utc::now().timestamp());
@@ -1173,7 +1844,6 @@ impl PaperTradingBot {
                 let mut running_cap = capital;
                 let mut long_running_cap = capital;
                 let mut short_running_cap = capital;
-                let mut latest_fold_params = self.active_params.clone();
 
                 // One blind walk-forward evaluation per candidate: train on the
                 // available prefix and score only the final unseen window. Do
@@ -1181,9 +1851,10 @@ impl PaperTradingBot {
                 // it multiple times in the 200,000-combination progress total.
                 for pair in iv_wf_bounds.windows(2).rev().take(1) {
                     let Some(start_ts) = pair[0] else { continue };
-                    let end_ts = pair[1];
+                    let validation_end_ts = pair[1];
                     let train_count = eval_bars.partition_point(|b| b.ts < start_ts);
-                    let end_count = end_ts.map_or(eval_bars.len(), |et| eval_bars.partition_point(|b| b.ts < et));
+                    let end_count =
+                        validation_end_ts.map_or(eval_bars.len(), |et| eval_bars.partition_point(|b| b.ts < et));
                     if train_count < 12 || end_count <= train_count {
                         continue;
                     }
@@ -1205,7 +1876,7 @@ impl PaperTradingBot {
                         &eval_long_ai_mask[..train_count],
                         capital,
                         long_candidates,
-                        0,
+                        crate::governor::preferred_research_workers(),
                     );
                     let short_best = None;
                     let _ = crate::storage::record_optimizer_direction_run(
@@ -1237,7 +1908,13 @@ impl PaperTradingBot {
                             tr_data::EXECUTION_COMMISSION,
                             &eval_long_technical_mask,
                             Some(start_ts),
-                            end_ts,
+                            // The selected candidate is now replayed once over
+                            // the complete trailing scored window.  This is a
+                            // single continuous account, not a stitched fold;
+                            // the validation boundary is used only to prevent
+                            // training candles from contributing to reported
+                            // PnL.
+                            None,
                         ),
                         (Some((long_params, _, _, _long_train)), Some((_short_params, _, _, _short_train))) => {
                             // Long-only production optimization uses the long
@@ -1254,16 +1931,12 @@ impl PaperTradingBot {
                                 tr_data::EXECUTION_COMMISSION,
                                 &eval_long_technical_mask,
                                 Some(start_ts),
-                                end_ts,
+                                None,
                             )
                         }
                         _ => continue,
                     };
                     running_cap = fold_oos.ending_equity.max(0.01);
-                    latest_fold_params = long_best
-                        .as_ref()
-                        .map(|(params, _, _, _)| params.clone())
-                        .unwrap_or_else(|| self.active_params.clone());
                     fold_results.push(fold_oos);
 
                     // Validate both directions independently on every OOS fold. A long
@@ -1289,7 +1962,7 @@ impl PaperTradingBot {
                                     &disabled
                                 },
                                 Some(start_ts),
-                                end_ts,
+                                None,
                             );
                             *direction_cap = oos.ending_equity.max(0.01);
                             direction_results.push(oos);
@@ -1298,13 +1971,61 @@ impl PaperTradingBot {
                 }
 
                 if !fold_results.is_empty() {
-                    let stitched = stitch_walk_forward_results(symbol, iv, &latest_fold_params, capital, &fold_results);
-                    let _ = crate::storage::save_interval_evidence(&self.config_root, symbol, &stitched);
-                    if stitched.total_trades > 0
+                    // Production uses exactly one blind walk-forward pass.
+                    // Do not stitch overlapping fold ledgers or replay the
+                    // candidate: the selected OOS result is already the
+                    // continuous execution ledger from start to finish.
+                    let continuous = fold_results[0].clone();
+                    // Persist exact source provenance for this completed
+                    // replay.  The manifest is deliberately written even for
+                    // incomplete data so the dashboard can explain why a run
+                    // was rejected instead of presenting a blank result.
+                    let scored_end_ts = eval_bars.last().map(|bar| bar.ts.saturating_add((iv as i64) * 60));
+                    let funding_count = tr_data::BarCache::open(tr_data::runtime_dir().join("bars.sqlite3"))
+                        .ok()
+                        .and_then(|cache| {
+                            cache.load_funding_events(score_start_ts, scored_end_ts.unwrap_or(score_start_ts)).ok()
+                        })
+                        .map_or(0, |events| events.len());
+                    let manifest = crate::parity::build_replay_manifest(
+                        &continuous,
+                        "pending",
+                        bars,
+                        &eval_bars,
+                        bars.first().map(|bar| bar.ts),
+                        Some(score_start_ts),
+                        scored_end_ts,
+                        candidates.len(),
+                        funding_count,
+                        tr_data::BACKTEST_SLIPPAGE_BPS,
+                    );
+                    let manifest_run_id = format!("{}-{}-{}", symbol, iv, chrono::Utc::now().timestamp_millis());
+                    let mut manifest = manifest;
+                    manifest.run_id = manifest_run_id;
+                    if let Err(error) = crate::storage::save_replay_manifest(&self.config_root, &manifest) {
+                        tracing::warn!(%error, "could not persist replay manifest");
+                    }
+                    let _ = crate::storage::save_interval_evidence(&self.config_root, symbol, &continuous);
+                    let observed_long = long_fold_results
+                        .last()
+                        .map(|result| result.params.clone())
+                        .unwrap_or_else(|| self.active_params.clone());
+                    let observed_short =
+                        short_fold_results.last().map(|result| result.params.clone()).unwrap_or_else(|| {
+                            StrategyParams { direction: crate::model::TradeDirection::Short, ..observed_long.clone() }
+                        });
+                    if best_observed.as_ref().is_none_or(|(_, _, _, current)| {
+                        continuous.total_return_pct > current.total_return_pct
+                            || (continuous.total_return_pct == current.total_return_pct
+                                && continuous.total_trades > current.total_trades)
+                    }) {
+                        best_observed = Some((observed_long, observed_short, iv, continuous.clone()));
+                    }
+                    if continuous.total_trades > 0
                         && (best_pair.is_none()
-                            || stitched.total_return_pct > best_result.total_return_pct
-                            || (stitched.total_return_pct == best_result.total_return_pct
-                                && stitched.max_drawdown < best_result.max_drawdown))
+                            || continuous.total_return_pct > best_result.total_return_pct
+                            || (continuous.total_return_pct == best_result.total_return_pct
+                                && continuous.max_drawdown < best_result.max_drawdown))
                     {
                         best_interval = iv;
                         let long_params = long_fold_results
@@ -1316,7 +2037,7 @@ impl PaperTradingBot {
                             .map(|result| result.params.clone())
                             .unwrap_or_else(|| self.active_params.clone());
                         best_params = long_params.clone();
-                        best_result = stitched;
+                        best_result = continuous;
                         best_pair = Some((long_params, short_params, iv, best_result.clone()));
                     }
                     continue;
@@ -1419,27 +2140,32 @@ impl PaperTradingBot {
             }
         }
 
+        // Preserve a completed no-trade replay for audit/charting. The
+        // positive-return promotion gate below still prevents activation.
+        if best_pair.is_none()
+            && let Some(observed) = best_observed
+        {
+            best_result = observed.3.clone();
+            best_params = observed.0.clone();
+            best_interval = observed.2;
+            best_pair = Some(observed);
+        }
+
+        // Do not refine after observing the scored/OOS result. That is repeated
+        // test-set optimization and would make the reported result optimistic.
+        // A future JEPA proposal must be evaluated in a newly created,
+        // chronologically later validation window.
+
         if let Some((long_params, short_params, pair_interval, combined)) = best_pair {
             // The combined replay selects the pair, but it is not a directional
             // result. Re-run each selected side independently before persisting
             // it so the Short row can never contain long trades (or vice versa).
-            let pair_bars = resolve_interval_bars(bars, None, pair_interval);
-            let pair_long_technical = vec![true; pair_bars.len()];
-            let long_result = run_backtest_range(
-                symbol,
-                pair_interval,
-                &pair_bars,
-                &long_params,
-                capital,
-                tr_data::EXECUTION_ALLOCATION,
-                tr_data::BACKTEST_SLIPPAGE_BPS,
-                tr_data::EXECUTION_COMMISSION,
-                &pair_long_technical,
-                Some(score_start_ts),
-                None,
-            );
-            // Long-only promotion uses the exact replay that paper execution can
-            // reproduce. There is no second directional replay or pair gate.
+            // `combined` is the exact blind causal replay that selected this
+            // candidate. Do not replay it over a different range here: doing so
+            // made a valid OOS winner disappear before storage and charting.
+            // Long-only promotion uses this same result that paper execution
+            // and the backtest chart report.
+            let long_result = combined.clone();
             let short_result = long_result.clone();
             let pair_valid = is_active_promotion_eligible(&long_result, &short_result, &combined);
             if pair_valid {
@@ -1494,21 +2220,70 @@ impl PaperTradingBot {
         Ok((best_params, best_result))
     }
 
-    /// Runs backtesting and optimization using the active qualification rules:
-    /// positive net return and maximum drawdown below 15%. Trade count and win
-    /// rate are retained as evidence, not promotion gates.
+    /// Runs backtesting and optimization using the hard promotion rule:
+    /// at least one completed trade, positive net return, and no losing trade.
+    /// Drawdown and additional trade count are telemetry, not vetoes.
     /// If it fails to meet the qualification requirements, it is flagged as culled in the result while keeping
     /// the symbol in `trading_system.json` so all watchlist symbols continue to be monitored 24x7.
     pub fn auto_optimize_and_promote(&mut self, symbol: &str, bars: &[Bar]) -> Result<BacktestResult> {
+        if tr_data::normalize_bybit_symbol(symbol) == tr_data::BYBIT_SYMBOL {
+            // Manual/command-triggered BTC optimization must use the same
+            // staged pipeline as the hourly scheduler. This prevents a direct
+            // call from bypassing entry/exit/ratchet isolation and untouched
+            // OOS promotion evidence.
+            let result = self.run_staged_optimization_for_symbol(symbol, bars)?;
+            let _ = crate::storage::save_backtest_stats(&self.config_root, symbol, &result);
+            return Ok(result);
+        }
         let prev_interval = self.active_interval;
         let candidate_budget = if cfg!(test) { 64 } else { 200_000 };
         let (winning_params, result) = self.run_optimization(symbol, bars, candidate_budget)?;
         if result.total_trades > 0 {
             let _ = crate::storage::save_backtest_stats(&self.config_root, symbol, &result);
         }
-        if let Err(e) = self.promote_winner(symbol, result.interval, winning_params.clone()) {
+        // Apply the shared evidence gate after the complete causal replay and cost model.
+        // The current hard rule is one profitable completed trade and zero
+        // losing trades. Do not reintroduce the retired stricter gates.
+        if !crate::optimizer::is_promotion_eligible(&result) {
+            let request = serde_json::json!({
+                "symbol": symbol,
+                "interval": result.interval,
+                "return_pct": result.total_return_pct,
+                "trades": result.total_trades,
+                "drawdown_pct": result.max_drawdown,
+                "reason": "NO_PROFITABLE_COMPLETED_TRADE_WITH_ZERO_LOSSES",
+                "action": "JEPA_MUST_REVIEW_AND_PROPOSE_STRATEGY_CHANGE"
+            });
+            let _ = std::fs::write(
+                self.config_root.join("jepa_change_request.json"),
+                serde_json::to_vec_pretty(&request).unwrap_or_default(),
+            );
+            self.status_message = "JEPA REVIEW REQUIRED: no positive winner; awaiting strategy change".to_string();
+            bail!("no positive backtest winner; JEPA strategy review requested");
+        }
+        let promotion_gate = PromotionGate {
+            allowed: is_promotion_eligible(&result),
+            reason: "qualified causal backtest result".to_string(),
+            beats_baseline: true,
+        };
+        if let Err(e) = self.promote_winner(symbol, result.interval, winning_params.clone(), &result, &promotion_gate) {
+            let request = serde_json::json!({
+                "symbol": symbol,
+                "interval": result.interval,
+                "return_pct": result.total_return_pct,
+                "trades": result.total_trades,
+                "drawdown_pct": result.max_drawdown,
+                "reason": "NO_PROMOTION",
+                "promotion_error": e.to_string(),
+                "action": "JEPA_MUST_REVIEW_AND_PROPOSE_STRATEGY_CHANGE"
+            });
+            let _ = std::fs::write(
+                self.config_root.join("jepa_change_request.json"),
+                serde_json::to_vec_pretty(&request).unwrap_or_default(),
+            );
+            self.status_message = "JEPA REVIEW REQUIRED: no strategy promoted".to_string();
             self.active_interval = prev_interval;
-            return Err(e);
+            bail!("no strategy promoted; JEPA strategy review requested: {e:#}");
         }
 
         // Add to active symbols in trading_system.json if not present
@@ -1554,7 +2329,12 @@ impl PaperTradingBot {
                         if result.total_trades > 0 {
                             let _ = crate::storage::save_backtest_stats(&self.config_root, sym, &result);
                         }
-                        let _ = self.promote_winner(sym, result.interval, winning_params);
+                        let promotion_gate = PromotionGate {
+                            allowed: is_promotion_eligible(&result),
+                            reason: "qualified causal backtest result".to_string(),
+                            beats_baseline: true,
+                        };
+                        let _ = self.promote_winner(sym, result.interval, winning_params, &result, &promotion_gate);
                         report.qualified.push(result);
                     }
                     Err(e) => {
@@ -1709,13 +2489,18 @@ impl PaperTradingBot {
         // Backfill the authoritative Bybit settlement events alongside candles.
         // SQLite's (symbol, kind, timestamp) key makes this safe on every
         // scheduler retry and after application restarts.
-        if let Ok(events) =
-            self.bybit.fetch_funding_history((now_ts - tr_data::TESTING_WINDOW_SECONDS) * 1_000, now_ts * 1_000).await
-            && let Ok(mut cache) = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
-        {
-            for event in events {
-                let payload = serde_json::json!({ "rate": event.rate, "ts": event.ts * 1_000 }).to_string();
-                cache.store_market_event("funding", event.ts, &payload)?;
+        if self.last_funding_sync_ts.is_none_or(|last| now_ts - last >= 3_600) {
+            self.last_funding_sync_ts = Some(now_ts);
+            if let Ok(events) = self
+                .bybit
+                .fetch_funding_history((now_ts - tr_data::TESTING_WINDOW_SECONDS) * 1_000, now_ts * 1_000)
+                .await
+                && let Ok(mut cache) = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
+            {
+                for event in events {
+                    let payload = serde_json::json!({ "rate": event.rate, "ts": event.ts * 1_000 }).to_string();
+                    cache.store_market_event("funding", event.ts, &payload)?;
+                }
             }
         }
         let cache_opt = tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3")).ok();
@@ -1870,6 +2655,26 @@ impl PaperTradingBot {
             if bars_1m.is_empty() {
                 continue;
             }
+            // BTCUSDT is governed exclusively by the staged JEPA pipeline.
+            // Do not fall through to the legacy optimizer: that would allow a
+            // positive in-sample result to reach the generic promotion loop
+            // without the staged untouched-OOS gate.
+            if tr_data::normalize_bybit_symbol(sym) == tr_data::BYBIT_SYMBOL {
+                match self.run_staged_optimization_for_symbol(sym, &bars_1m) {
+                    Ok(staged_result) => {
+                        let _ = crate::storage::save_backtest_stats(&self.config_root, sym, &staged_result);
+                        // The staged helper performs guarded promotion itself.
+                        // Keep the result out of the generic watchlist promotion
+                        // ranking so failed OOS results cannot be promoted here.
+                    }
+                    Err(error) => {
+                        self.staged_research.fail(error.to_string());
+                        self.backtest_cycle_status = format!("Pending staged BTC research: {error}");
+                        bail!("BTC staged research cycle pending: {error}");
+                    }
+                }
+                continue;
+            }
             let prev_interval = self.active_interval;
             let prev_params = self.active_params.clone();
             match self.run_optimization(sym, &bars_1m, if cfg!(test) { 32 } else { 200_000 }) {
@@ -1892,6 +2697,10 @@ impl PaperTradingBot {
                                 interval: winner_interval,
                                 mode: "PAPER".to_string(),
                                 params: winner_long.clone(),
+                                alternative_params: None,
+                                campaign_replay_origin_ts: None,
+                                campaign_replay_activation_ts: None,
+                                staged_evidence_hash: None,
                                 run_id: format!(
                                     "{}-SWEEP-{}",
                                     norm_sym.replace('.', "-"),
@@ -1909,7 +2718,12 @@ impl PaperTradingBot {
                     best_by_sym.insert(norm_sym, (params, res.clone()));
                     results.push(res);
                 }
-                Ok(_) => {}
+                Ok((_params, res)) => {
+                    // Keep zero-trade cycles visible in the audit/chart data;
+                    // this does not change promotion or paper activation.
+                    let _ = crate::storage::save_backtest_stats(&self.config_root, sym, &res);
+                    results.push(res);
+                }
                 Err(error) => {
                     self.backtest_cycle_status = format!("Pending: {error}");
                     bail!("BTCUSDT research cycle pending: {error}");
@@ -1922,9 +2736,7 @@ impl PaperTradingBot {
         }
 
         let mut ranked = results.clone();
-        // Only strategies below the hard 15% drawdown limit, with positive PnL
-        // can be winners. Among those eligible results the highest PnL is the
-        // winner; drawdown is only a tie-breaker.
+        // Positive-PnL strategies can be winners. Highest PnL wins; drawdown is informational.
         ranked.retain(is_promotion_eligible);
         ranked.sort_by(|a, b| {
             b.total_return_pct
@@ -1984,20 +2796,19 @@ impl PaperTradingBot {
                 } else {
                     continue;
                 }
-                if let Some((params, _)) = best_by_sym.get(&norm) {
-                    let cfg = SymbolPaperConfig {
-                        symbol: norm.clone(),
-                        interval: res.interval,
-                        mode: "PAPER".to_string(),
-                        params: params.clone(),
-                        run_id: format!(
-                            "{}-PROMOTE-{}",
-                            norm.replace('.', "-"),
-                            chrono::Utc::now().format("%Y%m%d-%H%M%S")
-                        ),
-                        updated_at: chrono::Utc::now().to_rfc3339(),
+                if let Some((params, candidate_result)) = best_by_sym.get(&norm) {
+                    let promotion_gate = PromotionGate {
+                        allowed: is_promotion_eligible(candidate_result),
+                        reason: "qualified causal backtest result".to_string(),
+                        beats_baseline: true,
                     };
-                    let _ = save_symbol_strategy(&self.config_root, &cfg);
+                    let _ = self.promote_winner(
+                        &norm,
+                        candidate_result.interval,
+                        params.clone(),
+                        candidate_result,
+                        &promotion_gate,
+                    );
                 }
             }
 
@@ -2047,16 +2858,9 @@ impl PaperTradingBot {
     /// Runs the expensive 100k-candidate research cycle away from the live
     /// paper tick so quote-driven entries/exits remain responsive.
     pub fn start_backtest_scheduler(&mut self, force: bool) {
-        if self.strategy_is_locked() || self.strategy_promotion_cooldown_active() {
-            self.backtest_cycle_status = format!(
-                "Strategy promotion blocked for {} ({})",
-                format_interval_label(self.active_interval),
-                if self.strategy_is_locked() {
-                    format!("locked until {}", self.strategy_lock_until_ts.unwrap_or_default())
-                } else {
-                    format!("cooldown until {}", self.last_strategy_promotion_ts.unwrap_or_default() + 12 * 3_600)
-                }
-            );
+        if self.strategy_is_locked() {
+            self.backtest_cycle_status =
+                format!("Strategy promotion blocked for {} (locked)", format_interval_label(self.active_interval));
             return;
         }
         let now_ts = chrono::Utc::now().timestamp();
@@ -2095,8 +2899,15 @@ impl PaperTradingBot {
         if let Ok(mut status) = runtime.status.lock() {
             *status = "Running backtest cycle...".to_string();
         }
+        let staged_placeholder = self.config_root.join("research").join("staged-jepa-running.json");
+        self.staged_research.begin(staged_placeholder.display().to_string());
+        research_bot.staged_research = self.staged_research.clone();
+        if let Ok(mut staged) = runtime.staged_research.lock() {
+            *staged = self.staged_research.clone();
+        }
         self.pending_full_universe_test = false;
         let _ = std::thread::Builder::new().name("bybit-btc-research".into()).spawn(move || {
+            crate::governor::apply_cooling_qos();
             let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 Ok(rt) => rt,
                 Err(e) => {
@@ -2112,6 +2923,9 @@ impl PaperTradingBot {
                     false
                 }
             };
+            if let Ok(mut staged) = runtime.staged_research.lock() {
+                *staged = research_bot.staged_research.clone();
+            }
             if cycle_succeeded {
                 runtime.completed_at_ts.store(chrono::Utc::now().timestamp() as u64, Ordering::Release);
                 runtime.completed.fetch_add(1, Ordering::AcqRel);
@@ -2134,6 +2948,9 @@ impl PaperTradingBot {
             && !status.is_empty()
         {
             self.backtest_cycle_status = status.clone();
+        }
+        if let Ok(staged) = self.optimization_runtime.staged_research.lock() {
+            self.staged_research = staged.clone();
         }
         let completed = self.optimization_runtime.completed.load(Ordering::Acquire);
         if completed != self.last_seen_optimization {
@@ -2203,9 +3020,13 @@ impl PaperTradingBot {
         for sym in symbols_to_check {
             let live_bbo =
                 if sym.eq_ignore_ascii_case(tr_data::BYBIT_SYMBOL) { self.bybit.best_bid_ask().await } else { None };
-            let current_price = match live_bbo.map(|(bid, ask)| (bid + ask) * 0.5) {
-                Some(mid) => mid,
-                None => match self.fetch_last_price_bybit(&sym).await {
+            // Long positions are marked and market-exited on the bid.  Keep
+            // the live path directional like the replay; a midpoint here can
+            // make stop/target decisions and reported equity optimistic.
+            let current_price = if live_bbo.is_some() {
+                Self::long_mark_price(live_bbo, f64::NAN)
+            } else {
+                match self.fetch_last_price_bybit(&sym).await {
                     Ok(px) => px,
                     Err(e) => {
                         if sym == active_norm {
@@ -2215,7 +3036,7 @@ impl PaperTradingBot {
                         }
                         continue;
                     }
-                },
+                }
             };
             if current_price <= 0.0 || current_price.is_nan() {
                 continue;
@@ -2228,7 +3049,18 @@ impl PaperTradingBot {
             // template or in-memory defaults for a new entry. Existing
             // positions may still be managed from their persisted snapshot.
             let persisted_winner = load_latest_unified_promoted(&self.config_root, &sym);
-            let paper_entry_authorized = persisted_winner.is_some();
+            let paper_entry_authorized =
+                persisted_winner.as_ref().is_some_and(|(interval, long_params, _short_params, result)| {
+                    *interval == 4
+                        && result.symbol.eq_ignore_ascii_case(&sym)
+                        && result.interval == *interval
+                        && result.params == *long_params
+                        && result.params == self.active_params
+                }) && self.last_backtest_completed_ts.is_some()
+                    && self.active_alternative_params.is_some()
+                    && self.campaign_replay_origin_ts.is_some()
+                    && self.campaign_replay_activation_ts.is_some()
+                    && self.staged_evidence_hash.is_some();
             let latest_unified = if !self.has_any_open_position() { persisted_winner.clone() } else { None };
             let (raw_interval, strat_params) =
                 if let Some((interval, long_params, _short_params, _result)) = latest_unified.as_ref() {
@@ -2240,6 +3072,9 @@ impl PaperTradingBot {
                 } else {
                     (STRATEGY_INTERVALS[0], StrategyParams::default())
                 };
+            let configured_mode = load_symbol_strategy(&self.config_root, &sym)
+                .map(|config| config.mode)
+                .unwrap_or_else(|_| "PAPER".to_string());
             // BTCUSDT trades continuously. Keep the persisted optimizer-selected interval
             // active across the full 24x7 paper-trading loop; equity-market session clocks
             // must never alter crypto strategy cadence.
@@ -2254,11 +3089,15 @@ impl PaperTradingBot {
                 .unwrap_or_else(|| strat_params.clone());
 
             // Live signals must have enough persisted 1m history for the
-            // selected aggregate interval and grid lookback. A fresh process
+            // selected aggregate interval and breakout lookback. A fresh process
             // otherwise sees only the REST tail and silently cannot produce
             // signals for the selected interval.
-            let required_1m_bars =
-                strat_interval.saturating_mul(long_params.grid_lookback.max(2).saturating_add(2)).max(1_000);
+            // The staged JEPA campaign needs exactly 1,800 completed 4-minute
+            // candles plus the configured one-minute warmup.  The previous
+            // interval-only bound (188, clamped to 1,000) could leave the
+            // live path with too little history to reproduce the research
+            // campaign, even though the REST client supports larger paging.
+            let required_1m_bars = tr_data::REQUIRED_ONE_MINUTE_BARS.max(strat_interval.saturating_mul(47));
             // Bybit caps each kline response at 1,000 rows. The client
             // batches this request when the selected strategy needs more.
             let bars_1m = self.fetch_1m_bybit(&sym, required_1m_bars.min(10_000)).await;
@@ -2324,20 +3163,101 @@ impl PaperTradingBot {
                     signal_bars.iter().filter(|bar| bar.ts >= rolling_start).cloned().collect()
                 })
                 .unwrap_or_default();
-            // Every paper decision is made from the trailing 12-hour scored
+            let replay_signal_bars: Vec<Bar> = if self.active_alternative_params.is_some() {
+                match self.campaign_replay_origin_ts {
+                    Some(origin) => signal_bars.iter().filter(|bar| bar.ts >= origin).cloned().collect(),
+                    None => Vec::new(),
+                }
+            } else {
+                rolling_signal_bars.clone()
+            };
+            // Every paper decision is made from the trailing five-day scored
             // window plus real warmup, and only from completed 4m candles.
             // The forming aggregate bucket is intentionally excluded.
             // The production engine evaluates only the promoted long strategy.
             let long_signals = evaluate_signals(&rolling_signal_bars, &long_params);
-            let decision_bar_time = rolling_signal_bars.last().map(|bar| bar.ts).unwrap_or(0);
+            let decision_bars =
+                if self.active_alternative_params.is_some() { &replay_signal_bars } else { &rolling_signal_bars };
+            let decision_bar_time = decision_bars.last().map(|bar| bar.ts).unwrap_or(0);
             // A signal is actionable only on the newest completed aggregate
             // candle. Never carry a historical cross forward into a later tick.
             let latest_long_signal = long_signals.iter().rev().find(|signal| signal.bar_time == decision_bar_time);
-            let latest_signal = latest_long_signal;
-            let entry_long_signal = latest_long_signal;
+            let alternative_signal = self.active_alternative_params.and_then(|params| {
+                (decision_bar_time > 0
+                    && crate::alternative_grid::alternative_entry_signal_at(
+                        params.entry,
+                        decision_bars.len().saturating_sub(1),
+                        decision_bars,
+                    ))
+                .then(|| {
+                    let bar = decision_bars.last().expect("decision bar exists");
+                    StrategySignal {
+                        bar_time: bar.ts,
+                        open: bar.open,
+                        high: bar.high,
+                        low: bar.low,
+                        close: bar.close,
+                        buy_signal: true,
+                        close_signal: false,
+                        long_signal: true,
+                        short_signal: false,
+                        reverse_signal: false,
+                        exit_signal: false,
+                        entry_strategy: "ALTERNATIVE_GRID_JEPA".into(),
+                        exit_mode: "ALTERNATIVE_GRID_JEPA".into(),
+                    }
+                })
+            });
+            let direction_mode = PaperDirectionMode::from_mode_and_params(&configured_mode, &long_params);
+            let entry_signal = alternative_signal
+                .as_ref()
+                .or(latest_long_signal)
+                .filter(|signal| direction_mode.allows_long_entry(signal) || direction_mode.allows_short_entry(signal));
+            let is_short_mode = matches!(direction_mode, PaperDirectionMode::Short);
+
+            // Alternative JEPA strategies are executed exclusively from the
+            // canonical replay transition stream. Do not let the legacy risk
+            // tracker add a second, different exit/accounting decision.
+            if let Some(alternative_params) = self.active_alternative_params {
+                // A persisted alternative config is not authorization by
+                // itself: it may be stale or left behind by an interrupted
+                // promotion. Require both the exact persisted qualified
+                // winner and a completed backtest before replay can act.
+                if !paper_entry_authorized {
+                    self.status_message =
+                        "PAPER PAUSED: waiting for a qualified JEPA/agent strategy promotion".to_string();
+                    continue;
+                }
+                if replay_signal_bars.is_empty()
+                    || replay_signal_bars.first().is_none_or(|bar| Some(bar.ts) != self.campaign_replay_origin_ts)
+                {
+                    self.status_message = "PAPER PAUSED: fixed JEPA campaign replay origin is unavailable".to_string();
+                    continue;
+                }
+                if let Err(error) = self.apply_alternative_replay(&sym, &replay_signal_bars, alternative_params) {
+                    self.status_message = format!("PAPER PAUSED: alternative replay failed: {error}");
+                    tracing::error!(%error, symbol = %sym, "alternative paper replay blocked");
+                } else {
+                    let _ = self.persist_state();
+                }
+                continue;
+            }
+
+            // BTC paper trading is intentionally JEPA/agent-only. A legacy
+            // StrategyParams config is not an equivalent execution model and
+            // must never open a position while the canonical alternative
+            // strategy is absent.
+            if sym == tr_data::BYBIT_SYMBOL {
+                self.status_message = "PAPER PAUSED: waiting for a qualified JEPA/agent strategy promotion".to_string();
+                continue;
+            }
 
             // A. Check exit if this symbol currently holds an open position
             if let Some(mut pos) = self.positions.get(&sym).cloned() {
+                let position_is_short = pos
+                    .strategy_snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| matches!(snapshot.params.direction, TradeDirection::Short));
                 // Apply each persisted Bybit funding settlement exactly once.
                 // The timestamp list is part of the position snapshot, so a
                 // restart or repeated quote cannot double-charge funding.
@@ -2351,7 +3271,11 @@ impl PaperTradingBot {
                         if pos.applied_funding_ts.contains(&event.ts) {
                             continue;
                         }
-                        let signed = crate::model::funding_cashflow(current_price * pos.qty, event.rate);
+                        let signed = if position_is_short {
+                            -crate::model::funding_cashflow(current_price * pos.qty, event.rate)
+                        } else {
+                            crate::model::funding_cashflow(current_price * pos.qty, event.rate)
+                        };
                         self.paper_balance += signed;
                         pos.funding_pnl += signed;
                         pos.applied_funding_ts.push(event.ts);
@@ -2359,49 +3283,64 @@ impl PaperTradingBot {
                 }
                 let position_params =
                     pos.strategy_snapshot.as_ref().map(|s| s.params.clone()).unwrap_or_else(|| strat_params.clone());
+                let position_is_short = matches!(position_params.direction, TradeDirection::Short);
                 // Exit levels are immutable once the position opens. ATR14 is
                 // measured at entry and is not recomputed on each quote.
-                // Exit-signal parity is defined by the promoted strategy
-                // stream used by the optimizer/backtest. Position-specific
-                // TP/SL/grid adaptation remains in `position_params` and the
-                // snapshot grid, but it must not silently create a different
-                // candle signal in paper than the replay evaluated.
-                let position_latest_signal = latest_signal;
-                let mut risk_tracker = RiskTracker::new(sym.clone(), pos.entry_price, pos.qty, position_params.clone());
+                let mut risk_tracker = RiskTracker::new_signed(
+                    if position_is_short {
+                        crate::model::TradeDirection::Short
+                    } else {
+                        crate::model::TradeDirection::Long
+                    },
+                    sym.clone(),
+                    pos.entry_price,
+                    pos.qty,
+                    position_params.clone(),
+                );
                 risk_tracker.exit_stage = pos.exit_stage;
                 let completed_close = rolling_signal_bars.last().map(|bar| bar.close).unwrap_or(current_price);
-                risk_tracker.peak_price = pos.peak_price.max(completed_close);
+                risk_tracker.peak_price = if position_is_short {
+                    if pos.peak_price > 0.0 { pos.peak_price.min(completed_close) } else { completed_close }
+                } else {
+                    pos.peak_price.max(completed_close)
+                };
                 pos.peak_price = risk_tracker.peak_price;
-                pos.trailing_armed = risk_tracker.is_trailing_armed();
-                pos.trailing_stop_price = risk_tracker.trailing_stop_price();
 
                 let mut risk_reason = None;
                 let mut executable_exit_price = None;
 
                 // Check intrabar risk exits (take profit, stop loss, trailing stop)
-                if let Some(r) = risk_tracker.evaluate_intrabar_exit(current_price) {
+                let short_exit = if position_is_short {
+                    let stop = pos.entry_price * (1.0 + position_params.stop_loss_pct);
+                    let target = pos.entry_price * (1.0 - position_params.take_profit_pct);
+                    if current_price >= stop {
+                        Some(("STOP_LOSS", pos.entry_price + pos.entry_price * position_params.stop_loss_pct))
+                    } else if current_price <= target {
+                        Some(("TAKE_PROFIT", target))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some((r, trigger)) = short_exit.or_else(|| {
+                    risk_tracker
+                        .evaluate_intrabar_exit(current_price)
+                        .map(|r| (r, risk_tracker.executable_exit_price(r, current_price)))
+                }) {
                     risk_reason = Some(r);
+                    executable_exit_price = Some(trigger);
                     // Preserve the first trigger price. The live quote may have
                     // moved substantially by the time this loop submits the
                     // close; using the later quote would make live results
                     // disagree with the backtester and can reverse the intended
                     // direction of a fast take-profit exit.
-                    executable_exit_price = Some(risk_tracker.executable_exit_price(r, current_price));
                 }
                 // Persist the ratchet after evaluating this quote. The live
                 // loop recreates the tracker on every tick, so both long and
                 // short trailing peaks must be copied back to the position.
                 pos.peak_price = risk_tracker.peak_price;
-                pos.trailing_armed = risk_tracker.is_trailing_armed();
-                pos.trailing_stop_price = risk_tracker.trailing_stop_price();
 
-                // Close an old-direction position before taking a newly
-                // selected opposite-direction signal. The entry block below
-                // is allowed to run only after this position has been removed;
-                // when live mirroring is enabled, mirror_live_order returns
-                // only after Bybit confirms the full reduce-only fill.
-                let reversal = false;
-                let strategy_exit = position_latest_signal.is_some_and(|sig| sig.exit_signal);
                 let decision_bar_time = if decision_bar_time > 0 { decision_bar_time } else { now_ts };
                 let action = adaptive_exit_decision(AdaptiveExitInput {
                     entry_price: pos.entry_price,
@@ -2412,18 +3351,11 @@ impl PaperTradingBot {
                     bar_time: decision_bar_time,
                     last_exit_bar_time: pos.last_exit_bar_time,
                     risk_reason,
-                    strategy_exit,
-                    reversal,
-                    // Partial-exit sizing is based on the position's adaptive
-                    // TP grid, not the raw entry-analysis range grid from the
-                    // newest signal. This is the same grid used by replay.
+                    strategy_exit: false,
+                    reversal: false,
                 });
                 let (exit_qty, reason, full_exit) = match action {
                     AdaptiveExitAction::Hold => (0.0, "", false),
-                    AdaptiveExitAction::Partial { fraction, reason } => {
-                        let qty = rounded_partial_qty(pos.qty, fraction);
-                        if qty > 0.0 { (qty, reason, false) } else { (pos.qty, "FULL_MINIMUM_LOT_EXIT", true) }
-                    }
                     AdaptiveExitAction::Full { reason } => (pos.qty, reason, true),
                 };
 
@@ -2432,8 +3364,19 @@ impl PaperTradingBot {
                         .map(|trigger| {
                             // Backtest and paper use the same marketable long-exit
                             // impact for an intrabar trigger. Previously paper used
-                            // the raw trigger, overstating TP/profit-lock fills.
-                            long_trigger_fill_price(trigger, tr_data::PAPER_SLIPPAGE_BPS)
+                            // the raw trigger, overstating take-profit fills.
+                            if position_is_short {
+                                let slip = tr_data::PAPER_SLIPPAGE_BPS / 10_000.0;
+                                if risk_reason == Some("STOP_LOSS") {
+                                    trigger * (1.0 + slip)
+                                } else {
+                                    trigger * (1.0 - slip)
+                                }
+                            } else if risk_reason == Some("STOP_LOSS") {
+                                long_stop_fill_price(trigger, current_price, tr_data::PAPER_SLIPPAGE_BPS)
+                            } else {
+                                long_trigger_fill_price(trigger, tr_data::PAPER_SLIPPAGE_BPS)
+                            }
                         })
                         .unwrap_or_else(|| {
                             live_bbo.map(|(bid, _ask)| bid).unwrap_or_else(|| {
@@ -2441,13 +3384,12 @@ impl PaperTradingBot {
                                 current_price * (1.0 - slip)
                             })
                         });
-                    // Risk and TECHNICAL exits are protective decisions and must not
-                    // remain stranded behind a PostOnly order. Reversals and
-                    // grid exits retain the maker path.
+                    // Protective exits must not remain stranded behind a
+                    // PostOnly order.
                     let emergency =
                         risk_reason.is_some() || reason.starts_with("TECHNICAL") || reason == "FULL_MINIMUM_LOT_EXIT";
                     if let Err(error) =
-                        self.mirror_live_order(true, exit_qty, exit_price, true, emergency, "EXIT").await
+                        self.mirror_live_order(!position_is_short, exit_qty, exit_price, true, emergency, "EXIT").await
                     {
                         self.status_message = format!("LIVE EXIT BLOCKED: {error}");
                         tracing::error!(%error, symbol = %sym, "paper exit was not finalized because the live mirror failed");
@@ -2461,7 +3403,7 @@ impl PaperTradingBot {
                         tr_data::calculate_bybit_execution_fee(pos.entry_price * pos.initial_qty.max(pos.qty), false)
                     };
                     let exit_comm = tr_data::calculate_bybit_execution_fee(exit_price * exit_qty, false);
-                    let (gross, costs, net, released_margin, _) = exit_fill_accounting(
+                    let (mut gross, costs, mut net, released_margin, _) = exit_fill_accounting(
                         pos.entry_price,
                         exit_price,
                         exit_qty,
@@ -2470,6 +3412,10 @@ impl PaperTradingBot {
                         exit_comm,
                         leverage,
                     );
+                    if position_is_short {
+                        gross = -gross;
+                        net = gross - costs;
+                    }
                     self.paper_balance += released_margin + gross - exit_comm;
                     let return_pct = if released_margin > 0.0 { (net / released_margin) * 100.0 } else { 0.0 };
 
@@ -2494,40 +3440,31 @@ impl PaperTradingBot {
                     next_pos.last_exit_bar_time = Some(decision_bar_time);
                     next_pos.realized_gross_pnl += gross;
                     next_pos.realized_costs += costs;
-                    next_pos.trailing_armed = risk_tracker.is_trailing_armed();
-                    next_pos.trailing_stop_price = risk_tracker.trailing_stop_price();
                     let event_ts = chrono::Utc::now().timestamp_millis();
                     if reason == "TAKE_PROFIT" {
-                        self.apply_paper_order_transition(
-                            "TP1",
-                            exit_qty,
-                            exit_price,
-                            pos.entry_price,
-                            risk_tracker.entry_atr,
-                            event_ts,
-                            exit_price,
-                        );
+                        if position_is_short {
+                            self.apply_short_paper_order_transition(
+                                "TP1",
+                                exit_qty,
+                                exit_price,
+                                pos.entry_price,
+                                event_ts,
+                            );
+                        } else {
+                            self.apply_paper_order_transition("TP1", exit_qty, exit_price, pos.entry_price, event_ts);
+                        }
                     } else if full_exit {
-                        self.apply_paper_order_transition(
-                            "STOP",
-                            exit_qty,
-                            exit_price,
-                            pos.entry_price,
-                            risk_tracker.entry_atr,
-                            event_ts,
-                            exit_price,
-                        );
-                    }
-                    if !full_exit && next_pos.trailing_armed {
-                        self.apply_paper_order_transition(
-                            "TRAIL",
-                            remaining_qty,
-                            exit_price,
-                            pos.entry_price,
-                            risk_tracker.entry_atr,
-                            event_ts,
-                            exit_price,
-                        );
+                        if position_is_short {
+                            self.apply_short_paper_order_transition(
+                                "STOP",
+                                exit_qty,
+                                exit_price,
+                                pos.entry_price,
+                                event_ts,
+                            );
+                        } else {
+                            self.apply_paper_order_transition("STOP", exit_qty, exit_price, pos.entry_price, event_ts);
+                        }
                     }
                     if full_exit || remaining_qty < tr_data::EXECUTION_QTY_STEP {
                         self.positions.remove(&sym);
@@ -2540,8 +3477,7 @@ impl PaperTradingBot {
                     // re-entry.
                     self.pending_entries.remove(&sym);
                     // Keep the candle guard after exits as well as entries.
-                    // Ordinary reversals and duplicate signals cannot act
-                    // twice on one completed candle.
+                    // Duplicate signals cannot act twice on one completed candle.
                     if decision_bar_time > 0 {
                         self.last_traded_bar_time.insert(sym.clone(), decision_bar_time);
                     }
@@ -2584,13 +3520,16 @@ impl PaperTradingBot {
             }
 
             // B. Handle Flat Position Entry. This is deliberately a separate
-            // check rather than an `else`: a direction reversal can submit the
-            // opposite paper order in this same quote tick, but only after the
-            // old position has been confirmed closed locally/at Bybit.
+            // check rather than an `else`: an entry can only submit after the
+            // account is confirmed flat locally/at Bybit.
             if !self.positions.contains_key(&sym) {
                 if !paper_entry_authorized {
                     self.pending_entries.remove(&sym);
-                    self.status_message = "PAPER PAUSED: no promoted long parameters".to_string();
+                    self.status_message = if persisted_winner.is_none() {
+                        "PAPER PAUSED: waiting for first qualified backtest and paper strategy".to_string()
+                    } else {
+                        "PAPER PAUSED: waiting for first backtest completion".to_string()
+                    };
                     continue;
                 }
                 // HARD RULES:
@@ -2608,7 +3547,7 @@ impl PaperTradingBot {
                 let bucket_seconds = (strat_interval.max(1) as i64) * 60;
                 let current_bucket = now_ts - now_ts.rem_euclid(bucket_seconds);
                 if !self.pending_entries.contains_key(&sym) {
-                    if let Some(sig) = entry_long_signal {
+                    if let Some(sig) = entry_signal {
                         self.pending_entries.insert(
                             sym.clone(),
                             PendingPaperEntry {
@@ -2643,7 +3582,7 @@ impl PaperTradingBot {
                 if !self.has_any_open_position()
                     && !already_traded_bar
                     && let Some(sig) = entry_signal
-                    && sig.long_signal
+                    && (direction_mode.allows_long_entry(sig) || direction_mode.allows_short_entry(sig))
                 {
                     if !tr_data::PAPER_ONLY && sym == tr_data::BYBIT_SYMBOL && self.bybit.has_read_credentials() {
                         match self.bybit.live_wallet_balance().await {
@@ -2670,13 +3609,15 @@ impl PaperTradingBot {
                     // TECHNICAL telemetry remains persisted for research and exits,
                     // but cannot create an independent trading decision.
                     let entry_price = if sym == tr_data::BYBIT_SYMBOL {
-                        let Some((_bid, ask)) = live_bbo else {
+                        let Some((bid, ask)) = live_bbo else {
                             self.status_message = "ENTRY BLOCKED: Bybit BBO is stale or unavailable".to_string();
                             tracing::warn!(symbol = %sym, "paper entry skipped because live BBO is stale or unavailable");
                             continue;
                         };
-                        // Paper models a marketable long fill: the buy pays the ask.
-                        ask
+                        // Paper models the same marketable execution as the
+                        // backtester: buy at the ask plus configured impact.
+                        let slip = tr_data::PAPER_SLIPPAGE_BPS / 10_000.0;
+                        if is_short_mode { bid * (1.0 - slip) } else { ask * (1.0 + slip) }
                     } else {
                         current_price
                     };
@@ -2709,23 +3650,23 @@ impl PaperTradingBot {
                         // Freeze the causal ATR14 stop/target at entry using
                         // completed 4m candles. It never drifts afterwards.
                         let mut position_params = entry_params.clone();
+                        if is_short_mode {
+                            position_params.direction = crate::model::TradeDirection::Short;
+                        }
                         let Some((stop_pct, target_pct)) =
-                            crate::grid::atr_exit_distances(entry_price, &rolling_signal_bars)
+                            crate::signals::hypothesis_exit_distances(entry_price, &rolling_signal_bars, entry_params)
                         else {
                             continue;
                         };
                         position_params.stop_loss_pct = stop_pct;
-                        position_params.take_profit_pct = target_pct.max(crate::grid::minimum_profitable_tp_pct());
+                        position_params.take_profit_pct = target_pct.max(crate::signals::minimum_profitable_tp_pct());
                         position_params.trailing_activation_pct = position_params.take_profit_pct;
                         position_params.trailing_stop_pct = stop_pct;
-                        let grid_intervals = position_params.grid_intervals;
-                        let target_price = entry_price * (1.0 + position_params.take_profit_pct);
-                        let entry_to_target_grid = crate::grid::target_grid(entry_price, target_price, grid_intervals);
                         let notional = qty * entry_price;
                         let fee = tr_data::calculate_bybit_execution_fee(notional, false);
                         if sym == tr_data::BYBIT_SYMBOL {
                             if let Err(error) =
-                                self.mirror_live_order(true, qty, entry_price, false, false, "ENTRY").await
+                                self.mirror_live_order(!is_short_mode, qty, entry_price, false, false, "ENTRY").await
                             {
                                 self.status_message = format!("LIVE ENTRY BLOCKED: {error}");
                                 tracing::error!(%error, symbol = %sym, "paper entry was not finalized because the live mirror failed");
@@ -2768,12 +3709,7 @@ impl PaperTradingBot {
                                     params: position_params.clone(),
                                     target_cap_pct: entry_params.take_profit_pct,
                                     stop_cap_pct: entry_params.stop_loss_pct,
-                                    // Grids are exit/risk structures, not
-                                    // signal-entry ranges. Keep paper's
-                                    // snapshot identical to the backtest
-                                    // position snapshot.
-                                    entry_grid: entry_to_target_grid.clone(),
-                                    exit_grid: Some(entry_to_target_grid),
+                                    signal_time: entry_signal.map(|signal| signal.bar_time),
                                 }),
                                 exit_stage: 0,
                                 last_exit_bar_time: None,
@@ -2783,7 +3719,11 @@ impl PaperTradingBot {
                                 funding_pnl: 0.0,
                             };
                             self.positions.insert(sym.clone(), new_pos);
-                            self.install_paper_orders(&sym, entry_price, qty, stop_pct * entry_price / 1.5);
+                            if is_short_mode {
+                                self.install_short_paper_orders(&sym, entry_price, qty, stop_pct * entry_price / 1.5);
+                            } else {
+                                self.install_paper_orders(&sym, entry_price, qty, stop_pct * entry_price / 1.5);
+                            }
                             self.pending_entries.remove(&sym);
 
                             self.last_traded_bar_time.insert(sym.clone(), bar_time);
@@ -2794,7 +3734,7 @@ impl PaperTradingBot {
                                 timestamp: chrono::Utc::now().timestamp(),
                                 time_str: et_str.clone(),
                                 symbol: sym.clone(),
-                                alert_type: SignalAlertType::Buy,
+                                alert_type: if is_short_mode { SignalAlertType::Sell } else { SignalAlertType::Buy },
                                 entry_price,
                                 exit_price: None,
                                 qty,
@@ -2816,7 +3756,12 @@ impl PaperTradingBot {
 
                             let msg = format!(
                                 "PAPER EXECUTED: {} {} x {:.3} @ ${:.2} (Reason: {}, Bybit Fee: ${:.4})",
-                                "LONG (BUY)", sym, qty, entry_price, sig.entry_strategy, fee
+                                if is_short_mode { "SHORT (SELL)" } else { "LONG (BUY)" },
+                                sym,
+                                qty,
+                                entry_price,
+                                sig.entry_strategy,
+                                fee
                             );
                             tracing::info!("{msg}");
                             self.status_message = msg.clone();
@@ -2911,11 +3856,295 @@ pub fn publish_remote_alert(alert: &SignalAlert) {
 mod tests {
     use super::*;
 
+    fn flat_one_minute_history() -> Vec<Bar> {
+        (0..tr_data::REQUIRED_ONE_MINUTE_BARS)
+            .map(|index| Bar {
+                ts: 1_800_000_000 + index as i64 * 60,
+                open: 100.0,
+                high: 100.1,
+                low: 99.9,
+                close: 100.0,
+                volume: 1_000.0,
+            })
+            .collect()
+    }
+
+    fn seed_staged_scheduler_bot() -> (PaperTradingBot, std::path::PathBuf) {
+        let root = std::env::temp_dir()
+            .join(format!("tr_bot_staged_scheduler_{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut bot = PaperTradingBot::new(root.clone());
+        bot.candle_history.insert(tr_data::BYBIT_SYMBOL.to_string(), flat_one_minute_history());
+        save_trading_system(&root, &crate::model::TradingSystemConfig::default()).unwrap();
+        (bot, root)
+    }
+
+    #[test]
+    #[allow(clippy::assertions_on_constants)]
+    fn scheduler_invokes_staged_flow_and_persists_four_stage_reports() {
+        let (mut bot, root) = seed_staged_scheduler_bot();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(bot.run_backtest_scheduler(true))
+            .unwrap();
+
+        let report_dir = root.join("research");
+        let mut report_names = std::fs::read_dir(&report_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        report_names.sort();
+        assert!(report_names.iter().any(|name| name.starts_with("staged-jepa-BTCUSDT-")));
+        assert!(report_names.iter().any(|name| name.starts_with("staged-backtest-BTCUSDT-")));
+
+        let jepa_name = report_names.iter().find(|name| name.starts_with("staged-jepa-BTCUSDT-")).unwrap();
+        let jepa_raw = std::fs::read_to_string(report_dir.join(jepa_name)).unwrap();
+        let jepa_report: crate::staged_research::StagedResearchReport = serde_json::from_str(&jepa_raw).unwrap();
+        assert_eq!(jepa_report.stages.len(), 4);
+        assert_eq!(
+            jepa_report.stages.iter().map(|stage| stage.stage).collect::<Vec<_>>(),
+            vec![
+                crate::staged_research::ResearchStageKind::EntryFinalists,
+                crate::staged_research::ResearchStageKind::ExitRatchetFinalists,
+                crate::staged_research::ResearchStageKind::EntryExitGridCombinations,
+                crate::staged_research::ResearchStageKind::UntouchedOosConfirmation,
+            ]
+        );
+
+        let staged_name = report_names.iter().find(|name| name.starts_with("staged-backtest-BTCUSDT-")).unwrap();
+        let raw = std::fs::read_to_string(report_dir.join(staged_name)).unwrap();
+        let report: crate::staged_backtester::StagedBacktestReport = serde_json::from_str(&raw).unwrap();
+        assert_eq!(report.entry_search.iter().filter(|candidate| candidate.selected).count(), 1);
+        assert_eq!(report.exit_search.iter().filter(|candidate| candidate.selected).count(), 1);
+        assert_eq!(report.combination_search.iter().filter(|candidate| candidate.selected).count(), 1);
+        assert!(report.final_oos.untouched);
+        assert_eq!(report.final_oos.oos_candle_start, 1_200);
+        assert_eq!(report.final_oos.oos_candle_end_exclusive, 1_800);
+        assert_eq!(bot.staged_research.phase, crate::staged_telemetry::StagedResearchPhase::Completed);
+        assert_eq!(bot.staged_research.stages.len(), 4);
+        assert_eq!(bot.staged_research.stages[0].stage_name, "entry_finalists");
+        assert_eq!(bot.staged_research.stages[3].stage_name, "untouched_oos_confirmation");
+        assert!(bot.staged_research.stages.iter().all(|stage| stage.candidates_evaluated > 0));
+        assert!(bot.staged_research.oos.is_some());
+        assert!(bot.staged_research.report_path.as_ref().is_some_and(|path| path.contains("staged-jepa-BTCUSDT-")));
+        assert!(
+            bot.staged_research
+                .backtest_report_path
+                .as_ref()
+                .is_some_and(|path| path.contains("staged-backtest-BTCUSDT-"))
+        );
+        assert_eq!(bot.staged_research.promotion_status, crate::staged_telemetry::StagedPromotionStatus::Rejected);
+        assert!(tr_data::PAPER_ONLY);
+        assert!(!tr_data::LIVE_MIRROR_ENABLED);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn scheduler_does_not_promote_failed_staged_oos() {
+        let (mut bot, root) = seed_staged_scheduler_bot();
+        let original_params = bot.active_params.clone();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(bot.run_backtest_scheduler(true))
+            .unwrap();
+
+        assert_eq!(bot.active_params, original_params);
+        assert!(bot.last_strategy_promotion_ts.is_none());
+        assert!(!crate::storage::strategy_path(&root, tr_data::BYBIT_SYMBOL).exists());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn long_mark_uses_bid_and_never_midpoint() {
+        assert_eq!(PaperTradingBot::long_mark_price(Some((99.0, 101.0)), 50.0), 99.0);
+        assert_eq!(PaperTradingBot::long_mark_price(None, 50.0), 50.0);
+    }
+
     #[test]
     fn exit_candle_cannot_reenter_on_same_completed_candle() {
         assert!(!can_act_on_completed_bar(Some(200), 200));
         assert!(can_act_on_completed_bar(Some(200), 204));
         assert!(!can_act_on_completed_bar(None, 0));
+    }
+
+    #[test]
+    fn raw_or_unqualified_promotion_cannot_write_paper_config() {
+        let root = std::env::temp_dir()
+            .join(format!("tr_bot_promotion_gate_{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut bot = PaperTradingBot::new(root.clone());
+        let params = StrategyParams::default();
+        let result = BacktestResult {
+            symbol: tr_data::BYBIT_SYMBOL.to_string(),
+            interval: 4,
+            params: params.clone(),
+            trades: Vec::new(),
+            total_return_pct: 10.0,
+            win_rate: 0.0,
+            profit_factor: 0.0,
+            max_drawdown: 0.0,
+            total_trades: 0,
+            sharpe: 0.0,
+            ending_equity: 110.0,
+            funding_pnl: 0.0,
+        };
+        let forged_allowed_gate =
+            PromotionGate { allowed: true, reason: "forged test gate".into(), beats_baseline: true };
+        let error = bot.promote_winner(tr_data::BYBIT_SYMBOL, 4, params, &result, &forged_allowed_gate).unwrap_err();
+        assert!(error.to_string().contains("not promotion-qualified"));
+        assert!(!crate::storage::strategy_path(&root, tr_data::BYBIT_SYMBOL).exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn newer_paper_promotion_wins_over_older_sqlite_winner_on_reload() {
+        let root = std::env::temp_dir().join(format!(
+            "tr_bot_promotion_precedence_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let sqlite_params = StrategyParams::default();
+        let sqlite_result = BacktestResult {
+            symbol: tr_data::BYBIT_SYMBOL.to_string(),
+            interval: 4,
+            params: sqlite_params.clone(),
+            trades: vec![Trade {
+                entry_time: "100".into(),
+                exit_time: "200".into(),
+                entry_price: 100.0,
+                exit_price: 101.0,
+                qty: 1.0,
+                gross_pnl: 1.0,
+                costs: 0.0,
+                net_pnl: 1.0,
+                return_pct: 1.0,
+                reason: "TP".into(),
+                strategy_snapshot: None,
+            }],
+            total_return_pct: 1.0,
+            win_rate: 100.0,
+            profit_factor: 99.9,
+            max_drawdown: 0.0,
+            total_trades: 1,
+            sharpe: 1.0,
+            ending_equity: 101.0,
+            funding_pnl: 0.0,
+        };
+        crate::storage::save_unified_strategy_pair(
+            &root,
+            tr_data::BYBIT_SYMBOL,
+            4,
+            &sqlite_params,
+            &sqlite_params,
+            &sqlite_result,
+            &sqlite_result,
+            &sqlite_result,
+            0,
+            "unified_long_short_winner",
+        )
+        .unwrap();
+        let mut paper_params = StrategyParams::default();
+        paper_params.entry_ema_fast += 1;
+        save_symbol_strategy(
+            &root,
+            &SymbolPaperConfig {
+                symbol: tr_data::BYBIT_SYMBOL.to_string(),
+                interval: 4,
+                mode: "PAPER".into(),
+                params: paper_params.clone(),
+                alternative_params: None,
+                campaign_replay_origin_ts: None,
+                campaign_replay_activation_ts: None,
+                staged_evidence_hash: None,
+                run_id: "NEWER-PAPER-PROMOTION".into(),
+                updated_at: "2099-01-01T00:00:00Z".into(),
+            },
+        )
+        .unwrap();
+
+        let mut bot = PaperTradingBot::new(root.clone());
+        bot.reload_config().unwrap();
+        assert_eq!(bot.active_params, paper_params);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn startup_reloads_latest_paper_strategy_after_restoring_older_runtime_state() {
+        let root = std::env::temp_dir().join(format!(
+            "tr_bot_startup_strategy_precedence_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+
+        let mut winning_params = StrategyParams::default();
+        winning_params.entry_ema_fast += 7;
+        save_symbol_strategy(
+            &root,
+            &SymbolPaperConfig {
+                symbol: tr_data::BYBIT_SYMBOL.to_string(),
+                interval: 4,
+                mode: "PAPER".into(),
+                params: winning_params.clone(),
+                alternative_params: None,
+                campaign_replay_origin_ts: None,
+                campaign_replay_activation_ts: None,
+                staged_evidence_hash: None,
+                run_id: "LATEST-PAPER-WINNER".into(),
+                updated_at: chrono::Utc::now().to_rfc3339(),
+            },
+        )
+        .unwrap();
+
+        let mut old_bot = PaperTradingBot::new(root.clone());
+        old_bot.active_params = StrategyParams::default();
+        old_bot.persist_state().unwrap();
+
+        let restarted = PaperTradingBot::new(root.clone());
+        assert_eq!(restarted.active_params, winning_params);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn campaign_replay_origin_survives_restart_and_cannot_move() {
+        let root = std::env::temp_dir()
+            .join(format!("tr_bot_campaign_origin_{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()));
+        let _ = std::fs::remove_dir_all(&root);
+        let origin = 1_700_000_000;
+        let activation = 1_700_001_800;
+        let mut bot = PaperTradingBot::new(root.clone());
+        bot.active_alternative_params = Some(AlternativeGridParams::default());
+        bot.campaign_replay_origin_ts = Some(origin);
+        bot.campaign_replay_activation_ts = Some(activation);
+        save_symbol_strategy(
+            &root,
+            &SymbolPaperConfig {
+                symbol: tr_data::BYBIT_SYMBOL.to_string(),
+                interval: 4,
+                mode: "PAPER".into(),
+                params: bot.active_params.clone(),
+                alternative_params: bot.active_alternative_params,
+                campaign_replay_origin_ts: Some(origin),
+                campaign_replay_activation_ts: Some(activation),
+                staged_evidence_hash: None,
+                run_id: "ORIGIN-TEST".into(),
+                updated_at: chrono::Utc::now().to_rfc3339(),
+            },
+        )
+        .unwrap();
+        bot.persist_state().unwrap();
+
+        let restarted = PaperTradingBot::new(root.clone());
+        assert_eq!(restarted.campaign_replay_origin_ts, Some(origin));
+        assert_eq!(restarted.campaign_replay_activation_ts, Some(activation));
+        assert_eq!(restarted.active_alternative_params, bot.active_alternative_params);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -2960,7 +4189,24 @@ mod tests {
         assert_eq!(bot.entry_price, 253.50);
 
         // Cannot promote MRNA-USD while holding open position
-        let promote_err = bot.promote_winner(tr_data::BYBIT_SYMBOL, 5, StrategyParams::default());
+        let blocked_result = BacktestResult {
+            symbol: tr_data::BYBIT_SYMBOL.to_string(),
+            interval: 5,
+            params: StrategyParams::default(),
+            trades: Vec::new(),
+            total_return_pct: 0.0,
+            win_rate: 0.0,
+            profit_factor: 0.0,
+            max_drawdown: 0.0,
+            total_trades: 0,
+            sharpe: 0.0,
+            ending_equity: DEFAULT_TESTING_BALANCE,
+            funding_pnl: 0.0,
+        };
+        let blocked_gate =
+            PromotionGate { allowed: false, reason: "test rejection".to_string(), beats_baseline: false };
+        let promote_err =
+            bot.promote_winner(tr_data::BYBIT_SYMBOL, 5, StrategyParams::default(), &blocked_result, &blocked_gate);
         assert!(promote_err.is_err());
         assert!(promote_err.unwrap_err().to_string().contains("holding an open position"));
 
@@ -3029,7 +4275,33 @@ mod tests {
 
         let mut first = PaperTradingBot::new(temp_dir.clone());
         first.active_symbol = tr_data::BYBIT_SYMBOL.to_string();
+        first.active_params.entry_ema_fast = 7;
         first.paper_balance = 42.15;
+        let pending_signal = crate::model::StrategySignal {
+            bar_time: 1_796_016_600,
+            open: 151.0,
+            high: 152.0,
+            low: 150.0,
+            close: 151.5,
+            buy_signal: true,
+            close_signal: false,
+            long_signal: true,
+            short_signal: false,
+            reverse_signal: false,
+            exit_signal: false,
+            entry_strategy: "CausalBreakout".to_string(),
+            exit_mode: "ATR14_STATE_MACHINE".to_string(),
+        };
+        first.pending_entries.insert(
+            tr_data::BYBIT_SYMBOL.to_string(),
+            PendingPaperEntry {
+                symbol: tr_data::BYBIT_SYMBOL.to_string(),
+                signal_bar_time: pending_signal.bar_time,
+                execution_bucket: pending_signal.bar_time + 4 * 60,
+                params: StrategyParams::default(),
+                signal: pending_signal,
+            },
+        );
         first.positions.insert(
             tr_data::BYBIT_SYMBOL.to_string(),
             PaperPosition {
@@ -3071,6 +4343,7 @@ mod tests {
 
         let restored = PaperTradingBot::new(temp_dir.clone());
         assert_eq!(restored.active_symbol, tr_data::BYBIT_SYMBOL);
+        assert_eq!(restored.active_params.entry_ema_fast, 7);
         assert_eq!(restored.paper_balance, 42.15);
         assert_eq!(restored.positions[tr_data::BYBIT_SYMBOL].qty, 0.375);
         assert_eq!(restored.positions[tr_data::BYBIT_SYMBOL].peak_price, 154.40);
@@ -3080,6 +4353,7 @@ mod tests {
         assert_eq!(restored.positions[tr_data::BYBIT_SYMBOL].last_exit_bar_time, Some(1_796_016_540));
         assert_eq!(restored.last_traded_bar_time[tr_data::BYBIT_SYMBOL], 1_796_016_600);
         assert_eq!(restored.last_alerted_bar_time[tr_data::BYBIT_SYMBOL], 1_796_016_600);
+        assert!(restored.pending_entries.is_empty(), "an open position must suppress a restored queued entry");
         assert!(!restored.running);
         let chart_state = load_paper_chart_state(&temp_dir).unwrap();
         assert_eq!(chart_state.positions[tr_data::BYBIT_SYMBOL].qty, 0.375);
@@ -3127,10 +4401,10 @@ mod tests {
         let _ = std::fs::create_dir_all(&temp_dir);
 
         let mut bot = PaperTradingBot::new(temp_dir.clone());
-        bot.active_symbol = "MRNA-USD".to_string();
-        bot.active_interval = 3;
+        bot.active_symbol = tr_data::BYBIT_SYMBOL.to_string();
+        bot.active_interval = 4;
 
-        // Create 1-minute US-QFEX bars priced above $100 USD ($250+) to verify $100 fractional sizing works
+        // Create 1-minute BTC bars priced above $100 to verify fractional sizing.
         let mut bars = Vec::new();
         let base_ts = 1796000000;
         for i in 0..600 {
@@ -3284,7 +4558,7 @@ mod tests {
         let mut bot = PaperTradingBot::new(temp_dir.clone());
         bot.active_symbol = "MRNA-USD".to_string();
         bot.active_interval = 4;
-        let custom_params = StrategyParams { grid_lookback: 33, ..Default::default() };
+        let custom_params = StrategyParams::default();
         bot.active_params = custom_params.clone();
 
         // Declining bars for SNDK-USD -> fails qualification, but MUST stay in trading_system.json active_symbols
@@ -3338,7 +4612,7 @@ mod tests {
         let mut bot = PaperTradingBot::new(temp_dir.clone());
         bot.active_symbol = "MRNA-USD".to_string();
         bot.active_interval = 4;
-        let custom_params = StrategyParams { grid_lookback: 33, ..Default::default() };
+        let custom_params = StrategyParams::default();
         bot.active_params = custom_params.clone();
 
         // Choppy/declining bars that trigger trades but fail qualification.
@@ -3384,7 +4658,7 @@ mod tests {
         let mut bot = PaperTradingBot::new(temp_dir.clone());
         bot.active_symbol = "MRNA-USD".to_string();
         bot.active_interval = 4;
-        let custom_params = StrategyParams { grid_lookback: 33, ..Default::default() };
+        let custom_params = StrategyParams::default();
         bot.active_params = custom_params.clone();
 
         let base_ts = 1796000000;
@@ -3502,31 +4776,108 @@ mod tests {
     }
 
     #[test]
-    fn winner_is_highest_pnl_only_inside_strict_drawdown_gate() {
+    fn winner_is_highest_positive_pnl() {
         let result = |pnl, drawdown| BacktestResult {
             symbol: tr_data::BYBIT_SYMBOL.to_string(),
             interval: 5,
             params: StrategyParams::default(),
-            trades: Vec::new(),
+            trades: vec![Trade {
+                entry_time: "1".into(),
+                exit_time: "2".into(),
+                entry_price: 100.0,
+                exit_price: 101.0,
+                qty: 1.0,
+                gross_pnl: 1.0,
+                costs: 0.0,
+                net_pnl: 1.0,
+                return_pct: 1.0,
+                reason: "TAKE_PROFIT".into(),
+                strategy_snapshot: None,
+            }],
             total_return_pct: pnl,
             win_rate: 100.0,
             profit_factor: 10.0,
             max_drawdown: drawdown,
-            total_trades: 4,
+            total_trades: 20,
             sharpe: 1.0,
             ending_equity: 100.0 + pnl,
             funding_pnl: 0.0,
         };
 
         let ranked = PaperTradingBot::rank_top_six_candidates(vec![
-            result(100.0, 15.01), // Higher PnL, but not a winner.
+            result(100.0, 15.01), // Highest positive PnL wins; drawdown is informational.
             result(25.0, 14.99),
             result(10.0, 1.0),
-            result(30.0, 15.0), // The boundary is excluded.
+            result(30.0, 15.0),
         ]);
 
-        assert_eq!(ranked.len(), 2);
-        assert_eq!(ranked[0].total_return_pct, 25.0);
-        assert!(ranked.iter().all(|candidate| candidate.max_drawdown < 15.0));
+        assert_eq!(ranked.len(), 4);
+        assert_eq!(ranked[0].total_return_pct, 100.0);
+    }
+
+    #[test]
+    fn unified_direction_mode_is_fail_closed_for_neutral_and_short() {
+        let params = StrategyParams::default();
+        assert_eq!(PaperDirectionMode::from_mode_and_params("neutral", &params), PaperDirectionMode::Neutral);
+        assert_eq!(PaperDirectionMode::from_mode_and_params("short", &params), PaperDirectionMode::Short);
+        let signal = crate::model::StrategySignal {
+            bar_time: 1,
+            open: 100.0,
+            high: 101.0,
+            low: 99.0,
+            close: 100.5,
+            buy_signal: true,
+            close_signal: false,
+            long_signal: true,
+            short_signal: false,
+            reverse_signal: false,
+            exit_signal: false,
+            entry_strategy: "CausalBreakout".to_string(),
+            exit_mode: "ATR14_STATE_MACHINE".to_string(),
+        };
+        assert!(!PaperDirectionMode::Neutral.allows_long_entry(&signal));
+        assert!(!PaperDirectionMode::Short.allows_long_entry(&signal));
+        assert!(PaperDirectionMode::Long.allows_long_entry(&signal));
+        let non_cross = signal.clone();
+        assert!(PaperDirectionMode::Long.allows_long_entry(&non_cross));
+        let mut short_signal = signal.clone();
+        short_signal.long_signal = false;
+        short_signal.buy_signal = false;
+        short_signal.short_signal = true;
+        assert!(PaperDirectionMode::Short.allows_short_entry(&short_signal));
+        assert!(!PaperDirectionMode::Long.allows_short_entry(&short_signal));
+    }
+
+    #[test]
+    fn canonical_directional_signal_is_not_gated_by_grid_metadata() {
+        let mut long = crate::model::StrategySignal {
+            bar_time: 1_000,
+            open: 100.0,
+            high: 101.0,
+            low: 99.0,
+            close: 100.5,
+            buy_signal: true,
+            close_signal: false,
+            long_signal: true,
+            short_signal: false,
+            reverse_signal: false,
+            exit_signal: false,
+            entry_strategy: "DonchianEma".to_string(),
+            exit_mode: "ATR14_STATE_MACHINE".to_string(),
+        };
+
+        // A canonical breakout remains actionable without secondary metadata.
+        assert!(PaperDirectionMode::Long.allows_long_entry(&long));
+
+        long.long_signal = false;
+        long.short_signal = true;
+        assert!(!PaperDirectionMode::Long.allows_long_entry(&long));
+        assert!(PaperDirectionMode::Short.allows_short_entry(&long));
+    }
+
+    #[test]
+    fn legacy_paper_mode_follows_promoted_direction() {
+        let short = StrategyParams { direction: crate::model::TradeDirection::Short, ..StrategyParams::default() };
+        assert_eq!(PaperDirectionMode::from_mode_and_params("PAPER", &short), PaperDirectionMode::Short);
     }
 }

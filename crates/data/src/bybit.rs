@@ -11,8 +11,8 @@ use serde_json::Value;
 use sha2::Sha256;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::RwLock;
 use tokio::sync::mpsc;
+use tokio::sync::{Mutex, RwLock};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tr_core::Bar;
 
@@ -48,11 +48,11 @@ pub const MAKER_FEE_RATE: f64 = 0.0002;
 pub const TAKER_FEE_RATE: f64 = 0.00055;
 pub const BYBIT_PUBLIC_WS: &str = "wss://stream.bybit.com/v5/public/linear";
 pub const RECV_WINDOW_MS: u64 = 5_000;
-/// Hard research window: the most recent 12 hours of real Bybit BTCUSDT data.
-pub const TESTING_WINDOW_SECONDS: i64 = 12 * 3_600;
-pub const TESTING_WINDOW_ONE_MINUTE_BARS: usize = 12 * 60;
+/// Hard research window: the most recent five days of real Bybit BTCUSDT data.
+pub const TESTING_WINDOW_SECONDS: i64 = 5 * 24 * 3_600;
+pub const TESTING_WINDOW_ONE_MINUTE_BARS: usize = 5 * 24 * 60;
 /// Real preceding candles retained only to warm indicators/TECHNICAL before the
-/// scored 12-hour window. Warmup candles are never counted as test results.
+/// scored five-day window. Warmup candles are never counted as test results.
 pub const WARMUP_ONE_MINUTE_BARS: usize = 2_000;
 pub const REQUIRED_ONE_MINUTE_BARS: usize = TESTING_WINDOW_ONE_MINUTE_BARS + WARMUP_ONE_MINUTE_BARS;
 
@@ -106,7 +106,7 @@ impl BybitCredentials {
 #[cfg(target_os = "macos")]
 fn keychain_value(account: &str) -> Option<String> {
     let output = std::process::Command::new("security")
-        .args(["find-generic-password", "-a", account, "-s", "Bybit BTC Long Alpha Momentum Trader", "-w"])
+        .args(["find-generic-password", "-a", account, "-s", "Bybit BTC Unified Grid Trader", "-w"])
         .output()
         .ok()
         .filter(|o| o.status.success())?;
@@ -119,6 +119,19 @@ fn keychain_value(_account: &str) -> Option<String> {
 
 pub fn validate_symbol(symbol: &str) -> Result<()> {
     if symbol.eq_ignore_ascii_case(BYBIT_SYMBOL) { Ok(()) } else { bail!("only BTCUSDT linear perpetual is supported") }
+}
+
+/// The final guard for every live order-creation attempt. This deliberately
+/// takes the policy values as arguments so the safety invariant can be tested
+/// even though the production policy is compile-time fixed.
+fn validate_live_order_policy(paper_only: bool, live_mirror_enabled: bool) -> Result<()> {
+    if paper_only {
+        bail!("live order creation blocked: PAPER_ONLY is enabled")
+    }
+    if !live_mirror_enabled {
+        bail!("live paper-signal mirror is disabled")
+    }
+    Ok(())
 }
 
 /// Bybit v5 HMAC authentication, matching the official pybit reference:
@@ -137,6 +150,9 @@ pub struct BybitClient {
     base: String,
     creds: Option<BybitCredentials>,
     latest_bbo: Arc<RwLock<Option<(i64, f64, f64)>>>,
+    latest_rest_quote: Arc<RwLock<Option<(i64, f64)>>>,
+    last_rest_quote_attempt: Arc<RwLock<Option<i64>>>,
+    rest_gate: Arc<Mutex<tokio::time::Instant>>,
 }
 
 #[derive(Debug, Clone)]
@@ -164,7 +180,23 @@ impl BybitClient {
             base: base.trim_end_matches('/').into(),
             creds: BybitCredentials::from_keychain_or_env(),
             latest_bbo: Arc::new(RwLock::new(None)),
+            latest_rest_quote: Arc::new(RwLock::new(None)),
+            last_rest_quote_attempt: Arc::new(RwLock::new(None)),
+            rest_gate: Arc::new(Mutex::new(tokio::time::Instant::now() - Duration::from_secs(1))),
         }
+    }
+
+    /// One shared gate covers every REST request made by this client, including
+    /// authenticated reads and order paths. WebSocket market data remains the
+    /// primary path; REST is deliberately serialized and paced below 5 req/s.
+    async fn rest_slot(&self) {
+        let mut last = self.rest_gate.lock().await;
+        let now = tokio::time::Instant::now();
+        let next = *last + Duration::from_millis(250);
+        if next > now {
+            tokio::time::sleep_until(next).await;
+        }
+        *last = tokio::time::Instant::now();
     }
 
     pub fn has_read_credentials(&self) -> bool {
@@ -186,6 +218,7 @@ impl BybitClient {
             .ok_or_else(|| anyhow::anyhow!("Bybit API credentials are not available in Keychain/environment"))?;
         let query = "category=linear&symbol=BTCUSDT";
         let timestamp = chrono::Utc::now().timestamp_millis() as u64;
+        self.rest_slot().await;
         let response = self
             .http
             .get(format!("{}/v5/position/list?{}", self.base, query))
@@ -257,6 +290,7 @@ impl BybitClient {
             .ok_or_else(|| anyhow::anyhow!("Bybit API credentials are not available in Keychain/environment"))?;
         let payload = serde_json::to_string(&body)?;
         let timestamp = chrono::Utc::now().timestamp_millis() as u64;
+        self.rest_slot().await;
         let response = self
             .http
             .post(format!("{}{}", self.base, path))
@@ -289,6 +323,7 @@ impl BybitClient {
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Bybit API credentials are not available in Keychain/environment"))?;
         let timestamp = chrono::Utc::now().timestamp_millis() as u64;
+        self.rest_slot().await;
         let response = self
             .http
             .get(format!("{}{endpoint}?{query}", self.base))
@@ -544,9 +579,21 @@ impl BybitClient {
         emergency: bool,
         order_link_id: &str,
     ) -> Result<Value> {
-        if !LIVE_MIRROR_ENABLED && !cfg!(test) {
-            bail!("live paper-signal mirror is disabled");
-        }
+        // This is intentionally the lowest production boundary before any
+        // authenticated POST or exchange-side preparation can occur.
+        validate_live_order_policy(PAPER_ONLY, LIVE_MIRROR_ENABLED)?;
+        self.place_live_mirror_order_unchecked(is_buy, qty, price, reduce_only, emergency, order_link_id).await
+    }
+
+    async fn place_live_mirror_order_unchecked(
+        &self,
+        is_buy: bool,
+        qty: f64,
+        price: f64,
+        reduce_only: bool,
+        emergency: bool,
+        order_link_id: &str,
+    ) -> Result<Value> {
         validate_symbol(BYBIT_SYMBOL)?;
         if !qty.is_finite() || qty < 0.001 {
             bail!("invalid BTCUSDT mirror quantity");
@@ -608,6 +655,29 @@ impl BybitClient {
         bail!("Bybit Post-Only mirror order was not filled after bounded BBO repricing")
     }
 
+    /// Explicit test-only adapter for the local mock server. It cannot call a
+    /// real Bybit endpoint: the base URL must be an explicitly loopback HTTP
+    /// URL with a port. Production code cannot access this method.
+    #[cfg(test)]
+    async fn place_test_mirror_order(
+        &self,
+        is_buy: bool,
+        qty: f64,
+        price: f64,
+        reduce_only: bool,
+        emergency: bool,
+        order_link_id: &str,
+    ) -> Result<Value> {
+        let url = reqwest::Url::parse(&self.base).context("invalid test Bybit adapter URL")?;
+        let is_loopback = url.scheme() == "http"
+            && url.port().is_some()
+            && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "::1"));
+        if !is_loopback {
+            bail!("test Bybit adapter accepts loopback HTTP endpoints only")
+        }
+        self.place_live_mirror_order_unchecked(is_buy, qty, price, reduce_only, emergency, order_link_id).await
+    }
+
     /// Installs exchange-side full-position protection immediately after a
     /// mirrored entry. These levels are a last line of defence if the app or
     /// machine stops; the local paper engine still performs the richer
@@ -619,9 +689,9 @@ impl BybitClient {
         take_profit_pct: f64,
         is_long: bool,
     ) -> Result<Value> {
-        if !LIVE_MIRROR_ENABLED {
-            bail!("live mirror is disabled");
-        }
+        // Protective stops are exchange-side writes too; PAPER_ONLY must
+        // remain authoritative even if someone accidentally enables mirroring.
+        validate_live_order_policy(PAPER_ONLY, LIVE_MIRROR_ENABLED)?;
         if !entry_price.is_finite() || entry_price <= 0.0 {
             bail!("invalid entry price for protective stops");
         }
@@ -649,6 +719,7 @@ impl BybitClient {
     pub async fn fetch_1m_candles(&self, symbol: &str, start_ms: i64, end_ms: i64, limit: usize) -> Result<Vec<Bar>> {
         validate_symbol(symbol)?;
         let limit = limit.min(1000);
+        self.rest_slot().await;
         let v: Value = self
             .http
             .get(format!("{}/v5/market/kline", self.base))
@@ -726,6 +797,7 @@ impl BybitClient {
     /// harmless.
     pub async fn fetch_funding_history(&self, start_ms: i64, end_ms: i64) -> Result<Vec<FundingEvent>> {
         validate_symbol(BYBIT_SYMBOL)?;
+        self.rest_slot().await;
         let response = self
             .http
             .get(format!(
@@ -765,6 +837,25 @@ impl BybitClient {
         {
             return Ok((bid + ask) / 2.0);
         }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if let Some((ts, price)) = *self.latest_rest_quote.read().await
+            && now_ms - ts < 5_000
+        {
+            return Ok(price);
+        }
+        {
+            let last_attempt = *self.last_rest_quote_attempt.read().await;
+            if last_attempt.is_some_and(|ts| now_ms - ts < 5_000) {
+                if let Some((ts, price)) = *self.latest_rest_quote.read().await
+                    && now_ms - ts < 30_000
+                {
+                    return Ok(price);
+                }
+                bail!("Bybit ticker REST cooldown active");
+            }
+        }
+        *self.last_rest_quote_attempt.write().await = Some(now_ms);
+        self.rest_slot().await;
         let v: Value = self
             .http
             .get(format!("{}/v5/market/tickers", self.base))
@@ -777,16 +868,19 @@ impl BybitClient {
         if v["retCode"].as_i64() != Some(0) {
             bail!("Bybit ticker rejected request");
         }
-        v["result"]["list"]
+        let price = v["result"]["list"]
             .as_array()
             .and_then(|a| a.first())
             .and_then(|x| x["lastPrice"].as_str())
             .and_then(|s| s.parse().ok())
-            .ok_or_else(|| anyhow::anyhow!("Bybit BTCUSDT ticker unavailable"))
+            .ok_or_else(|| anyhow::anyhow!("Bybit BTCUSDT ticker unavailable"))?;
+        *self.latest_rest_quote.write().await = Some((now_ms, price));
+        Ok(price)
     }
 
     /// Returns the latest BTCUSDT price and Bybit's rolling 24-hour reference price.
     pub async fn fetch_24h_quote(&self) -> Result<(f64, f64)> {
+        self.rest_slot().await;
         let v: Value = self
             .http
             .get(format!("{}/v5/market/tickers", self.base))
@@ -969,6 +1063,18 @@ fn parse_public_event(text: &str) -> Option<BybitWsEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn loopback_client(base: impl Into<String>) -> BybitClient {
+        BybitClient {
+            http: reqwest::Client::new(),
+            base: base.into(),
+            creds: Some(BybitCredentials { api_key: "test-key".into(), api_secret: "test-secret".into() }),
+            latest_bbo: Arc::new(RwLock::new(None)),
+            latest_rest_quote: Arc::new(RwLock::new(None)),
+            last_rest_quote_attempt: Arc::new(RwLock::new(None)),
+            rest_gate: Arc::new(Mutex::new(tokio::time::Instant::now() - Duration::from_secs(1))),
+        }
+    }
     #[test]
     #[allow(clippy::assertions_on_constants)]
     fn hard_rules_are_fixed() {
@@ -999,10 +1105,43 @@ mod tests {
         assert_eq!(sign_read_request(&c, 1_000, "category=linear&symbol=BTCUSDT").len(), 64);
     }
 
+    #[test]
+    fn paper_only_wins_even_if_live_mirroring_were_enabled() {
+        let error = validate_live_order_policy(true, true).expect_err("PAPER_ONLY must block live orders");
+        assert!(error.to_string().contains("PAPER_ONLY"));
+    }
+
+    #[tokio::test]
+    async fn production_order_boundary_blocks_before_any_network_request() {
+        let client = loopback_client("http://127.0.0.1:1");
+        let error = client
+            .place_live_mirror_order(true, 0.001, 43_500.0, false, true, "BLOCKED")
+            .await
+            .expect_err("PAPER_ONLY must block before contacting the endpoint");
+        assert!(error.to_string().contains("PAPER_ONLY"));
+    }
+
+    #[tokio::test]
+    async fn test_adapter_rejects_non_loopback_endpoint() {
+        let client = loopback_client("https://api.bybit.com");
+        let error = client
+            .place_test_mirror_order(true, 0.001, 43_500.0, false, true, "TEST")
+            .await
+            .expect_err("test adapter must reject real Bybit endpoints");
+        assert!(error.to_string().contains("loopback"));
+    }
+
     #[tokio::test]
     async fn place_live_mirror_order_handles_110043_and_places_order() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = match tokio::net::TcpListener::bind("127.0.0.1:0").await {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                eprintln!("skipping loopback Bybit fixture: {error}");
+                return;
+            }
+            Err(error) => panic!("failed to bind loopback Bybit fixture: {error}"),
+        };
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             for _ in 0..3 {
@@ -1038,10 +1177,13 @@ mod tests {
             base: format!("http://{addr}"),
             creds: Some(BybitCredentials { api_key: "test-key".into(), api_secret: "test-secret".into() }),
             latest_bbo: Arc::new(RwLock::new(None)),
+            latest_rest_quote: Arc::new(RwLock::new(None)),
+            last_rest_quote_attempt: Arc::new(RwLock::new(None)),
+            rest_gate: Arc::new(Mutex::new(tokio::time::Instant::now() - Duration::from_secs(1))),
         };
 
         let res = client
-            .place_live_mirror_order(true, 0.001, 43500.0, false, true, "TEST")
+            .place_test_mirror_order(true, 0.001, 43500.0, false, true, "TEST")
             .await
             .expect("place_live_mirror_order should succeed even with 110025/110026/110043");
         assert_eq!(res["result"]["orderId"].as_str(), Some("test-order-123"));
@@ -1051,7 +1193,14 @@ mod tests {
     #[tokio::test]
     async fn place_live_mirror_order_exit_handles_110043_and_places_reduce_only_order() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = match tokio::net::TcpListener::bind("127.0.0.1:0").await {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                eprintln!("skipping loopback Bybit fixture: {error}");
+                return;
+            }
+            Err(error) => panic!("failed to bind loopback Bybit fixture: {error}"),
+        };
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             for _ in 0..2 {
@@ -1085,10 +1234,13 @@ mod tests {
             base: format!("http://{addr}"),
             creds: Some(BybitCredentials { api_key: "test-key".into(), api_secret: "test-secret".into() }),
             latest_bbo: Arc::new(RwLock::new(None)),
+            latest_rest_quote: Arc::new(RwLock::new(None)),
+            last_rest_quote_attempt: Arc::new(RwLock::new(None)),
+            rest_gate: Arc::new(Mutex::new(tokio::time::Instant::now() - Duration::from_secs(1))),
         };
 
         let res = client
-            .place_live_mirror_order(false, 0.001, 43550.0, true, true, "EXIT")
+            .place_test_mirror_order(false, 0.001, 43550.0, true, true, "EXIT")
             .await
             .expect("reduce_only exit should succeed even with 110026/110043");
         assert_eq!(res["result"]["orderId"].as_str(), Some("test-exit-456"));

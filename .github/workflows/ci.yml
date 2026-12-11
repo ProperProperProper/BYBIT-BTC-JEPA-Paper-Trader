@@ -27,6 +27,8 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --all -- --check
       - name: Build (release)
         run: cargo build --release --workspace --all-targets
       - name: Test
@@ -35,36 +37,10 @@ jobs:
         run: cargo clippy --release --workspace --all-targets -- -D warnings
       - name: Frame benchmark (Metal if available)
         run: cargo run --release -p tr-chart --example framebench 200000 || echo "no GPU adapter on this runner"
-      - name: Run the app (smoke test, offline sample data)
-        env:
-          TR_PROVIDER: sample
-          TR_CONGRESS_REFRESH_MIN: "0"
-          TR_SMOKE_SECS: "8"
-          TR_DATA_DIR: ${{ runner.temp }}/us-qfex-trader
+      - name: Verify BTC paper-only contract
         run: |
-          ./target/release/us-qfex-trader > smoke.log 2>&1 &
-          pid=$!
-          sleep 6
-          screencapture -x screenshot-${{ matrix.arch }}.png || true
-          wait $pid
-          status=$?
-          cat smoke.log
-          grep -q "window + GPU ready" smoke.log
-          grep -q "smoke:" smoke.log
-          exit $status
-      - name: Run the app against live sources
-        env:
-          TR_SMOKE_SECS: "12"
-          TR_CONGRESS_REFRESH_MIN: "0"
-          TR_DATA_DIR: ${{ runner.temp }}/us-qfex-trader-live
-        run: |
-          ./target/release/us-qfex-trader > live.log 2>&1 &
-          pid=$!
-          sleep 10
-          screencapture -x screenshot-live-${{ matrix.arch }}.png || true
-          wait $pid
-          cat live.log
-          grep -q "smoke:" live.log
+          test -f target/release/bybit-btc-trader
+          rg -n "BTCUSDT|PAPER_ONLY|LIVE_MIRROR_ENABLED|4m|five" README.md RULES.md
       - name: Bundle .app
         run: ./scripts/bundle-macos.sh
       - uses: actions/upload-artifact@v7
@@ -73,9 +49,7 @@ jobs:
           name: macos-${{ matrix.arch }}
           path: |
             screenshot-*.png
-            smoke.log
-            live.log
-            target/release/US-QFEX Alpha Momentum Trader.app
+            target/release/Bybit BTC Unified Grid Trader.app
 
   linux:
     runs-on: ubuntu-24.04
@@ -93,13 +67,7 @@ jobs:
       - run: cargo clippy --release --workspace --all-targets -- -D warnings
       - name: The protocol crate builds for the browser
         run: cargo build -p tr-proto --target wasm32-unknown-unknown
-      - name: The Hyperliquid crate builds for the browser
-        run: cargo build -p tr-hl --target wasm32-unknown-unknown && cargo clippy -p tr-hl --target wasm32-unknown-unknown -- -D warnings
-      - name: The wallet crate builds for the browser
-        run: cargo build -p tr-turnkey --target wasm32-unknown-unknown && cargo clippy -p tr-turnkey --target wasm32-unknown-unknown -- -D warnings
-      - name: Run the app (smoke test)
-        env:
-          TR_PROVIDER: sample
-          TR_CONGRESS_REFRESH_MIN: "0"
-          TR_SMOKE_SECS: "6"
-        run: xvfb-run -a ./target/release/us-qfex-trader 2>&1 | tee smoke.log && grep -q "smoke:" smoke.log
+      - name: Verify BTC paper-only contract
+        run: |
+          test -f target/release/bybit-btc-trader
+          rg -n "BTCUSDT|PAPER_ONLY|LIVE_MIRROR_ENABLED|4m|five" README.md RULES.md

@@ -1,4 +1,4 @@
-//! Native Rust build, bundling, and release automation for Bybit BTC Long Alpha Momentum Trader.
+//! Native Rust build, bundling, and release automation for Bybit BTC Unified Grid Trader.
 //!
 //! Run with:
 //!     cargo xtask <subcommand>
@@ -31,7 +31,7 @@ enum Commands {
     /// Verify that a macOS app contains the exact binary used to build it
     VerifyMacos {
         /// Path to the .app bundle
-        #[arg(long, default_value = "target/release/Bybit BTC Long Alpha Momentum Trader.app")]
+        #[arg(long, default_value = "target/release/Bybit BTC JEPA Paper Trader.app")]
         app: PathBuf,
         /// Release binary to compare with the bundle provenance
         #[arg(long)]
@@ -173,10 +173,9 @@ fn bundle_macos(root: &Path, bin_opt: Option<PathBuf>) -> Result<()> {
     }
 
     let bin_dir = bin.parent().unwrap_or(Path::new("."));
-    let app = bin_dir.join("Bybit BTC Long Alpha Momentum Trader.app");
-    let bundle_id = "com.bybit.btc-long-alpha-momentum-trader";
+    let app = bin_dir.join("Bybit BTC JEPA Paper Trader.app");
+    let bundle_id = "com.properproper.bybit-btc-jepa-paper-trader";
     let version = workspace_version(root)?;
-    let provenance = build_provenance(root, &bin, &version)?;
 
     println!("Creating macOS bundle: {}", app.display());
     if app.exists() {
@@ -208,16 +207,14 @@ fn bundle_macos(root: &Path, bin_opt: Option<PathBuf>) -> Result<()> {
     }
 
     let provenance_path = resources_dir.join("build-id.txt");
-    fs::write(&provenance_path, provenance)
-        .with_context(|| format!("Failed to write {}", provenance_path.display()))?;
 
     let plist = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Bybit BTC Long Alpha Momentum Trader</string>
-  <key>CFBundleDisplayName</key><string>Bybit BTC Long Alpha Momentum Trader</string>
+  <key>CFBundleName</key><string>Bybit BTC JEPA Paper Trader</string>
+  <key>CFBundleDisplayName</key><string>Bybit BTC JEPA Paper Trader</string>
   <key>CFBundleIdentifier</key><string>{bundle_id}</string>
   <key>CFBundleExecutable</key><string>bybit-btc-trader</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
@@ -236,9 +233,17 @@ fn bundle_macos(root: &Path, bin_opt: Option<PathBuf>) -> Result<()> {
     let plist_path = contents_dir.join("Info.plist");
     fs::write(&plist_path, plist)?;
 
+    let provenance = build_provenance(root, &app.join("Contents/MacOS/bybit-btc-trader"), &version)?;
+    fs::write(&provenance_path, provenance)
+        .with_context(|| format!("Failed to write {}", provenance_path.display()))?;
+    fs::write(resources_dir.join("BUILD_INFO.txt"), fs::read_to_string(&provenance_path)?)
+        .context("Failed to write bundle BUILD_INFO.txt")?;
+
+    // All bundle resources, including build provenance, must exist before the
+    // signature is applied. Writing a resource after signing invalidates the
+    // sealed bundle and makes strict verification fail.
     if cfg!(target_os = "macos") {
         let _ = Command::new("plutil").args(["-lint", plist_path.to_str().unwrap()]).output();
-
         sign_bundle_hardened(root, &app)?;
     }
 
@@ -250,7 +255,7 @@ fn verify_macos(root: &Path, app_opt: PathBuf, bin_opt: Option<PathBuf>) -> Resu
     let app = if app_opt.is_absolute() { app_opt } else { root.join(app_opt) };
     let provenance_path = app.join("Contents/Resources/build-id.txt");
     let bundled_bin = app.join("Contents/MacOS/bybit-btc-trader");
-    if !provenance_path.exists() || !bundled_bin.exists() {
+    if !provenance_path.exists() || !app.join("Contents/Resources/BUILD_INFO.txt").exists() || !bundled_bin.exists() {
         bail!("App is missing build provenance or executable: {}", app.display());
     }
     let provenance = fs::read_to_string(&provenance_path)?;
@@ -258,18 +263,17 @@ fn verify_macos(root: &Path, app_opt: PathBuf, bin_opt: Option<PathBuf>) -> Resu
         .lines()
         .find_map(|line| line.strip_prefix("binary_sha256="))
         .ok_or_else(|| anyhow::anyhow!("build-id.txt has no binary_sha256"))?;
-    let source_bin = bin_opt.map(|p| if p.is_absolute() { p } else { root.join(p) });
-    let default_bin = root.join("target/release/bybit-btc-trader");
-    let actual_path = source_bin.as_deref().unwrap_or(&default_bin);
-    if !actual_path.exists() {
-        bail!(
-            "Release binary for provenance verification was not found at {}; pass --bin explicitly",
-            actual_path.display()
-        );
-    }
-    let actual = sha256(actual_path)?;
+    // macOS signing changes the executable hash. Compare provenance with the
+    // exact unsigned release binary supplied to the build, then separately
+    // require the installed bundle to pass strict signature verification.
+    let source_bin = bin_opt.unwrap_or_else(|| app.join("Contents/MacOS/bybit-btc-trader"));
+    let actual = sha256(&source_bin)?;
     if actual != expected {
-        bail!("Build provenance mismatch: {} has {}, expected {}", actual_path.display(), actual, expected);
+        bail!("Build provenance mismatch: {} has {}, expected {}", source_bin.display(), actual, expected);
+    }
+    let signature = Command::new("codesign").args(["--verify", "--deep", "--strict"]).arg(&app).status()?;
+    if !signature.success() {
+        bail!("Installed app failed strict code-signature verification: {}", app.display());
     }
     println!("Build provenance verified: {}", app.display());
     println!("  {}", provenance.trim_end());
@@ -318,7 +322,7 @@ fn sign_bundle_hardened(root: &Path, app: &Path) -> Result<()> {
 /// Release packager for macOS.
 fn release_macos(root: &Path, out_dir: &Path, _notarize: bool) -> Result<()> {
     let version = workspace_version(root)?;
-    println!("Building release for Bybit BTC Long Alpha Momentum Trader v{}", version);
+    println!("Building release for Bybit BTC Unified Grid Trader v{}", version);
 
     let abs_out = if out_dir.is_absolute() { out_dir.to_path_buf() } else { root.join(out_dir) };
     fs::create_dir_all(&abs_out)?;
@@ -336,7 +340,7 @@ fn release_macos(root: &Path, out_dir: &Path, _notarize: bool) -> Result<()> {
 
     bundle_macos(root, Some(target_bin))?;
 
-    let app = abs_out.join("Bybit BTC Long Alpha Momentum Trader.app");
+    let app = abs_out.join("Bybit BTC JEPA Paper Trader.app");
     println!("Built and bundled macOS release: {}", app.display());
     println!("Artifact ready at: {}", abs_out.display());
     Ok(())

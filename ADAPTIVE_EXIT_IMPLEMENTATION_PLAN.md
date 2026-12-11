@@ -2,7 +2,7 @@
 
 ## Scope and invariants
 
-This record describes the implemented BTCUSDT long-only exit path in this
+This record describes the implemented BTCUSDT exit path in this
 repository. It is not a future multi-direction plan.
 
 - Bybit BTCUSDT linear perpetual only.
@@ -12,7 +12,7 @@ repository. It is not a future multi-direction plan.
 - Signals and trailing updates use completed locally aggregated 4m candles;
   forming candles cannot repaint decisions.
 - Real persisted Bybit 1m data is used to build the 4m series.
-- Backtest and optimization score the trailing 12 hours plus real indicator
+- Backtest and optimization score the trailing five days plus real indicator
   warmup; warmup does not create trades or count in results.
 - Paper and backtest use the same causal order/fill model and taker-fee
   assumptions.
@@ -52,6 +52,6 @@ cargo build --workspace --release
 ```
 
 Runtime data-integrity checks still belong to the specific persisted research
-run being reviewed: candle completeness, the 12-hour scored boundary, paper vs
+run being reviewed: candle completeness, the five-day scored boundary, paper vs
 backtest ledger reconciliation, and any weak-sample limitation. Code validation
 must not be presented as a profitability guarantee.

@@ -922,7 +922,7 @@ impl TerminalApp {
                         let id = self.new_pane(kind);
                         self.dock_pane(id, target, crate::dock::Zone::Right);
                     }
-                    None => self.status = format!("Unknown panel {spec:?}; try CHART, NEWS, BOOK, WEI, GC, CONG, WL"),
+                    None => self.status = format!("Unknown panel {spec:?}; try CHART, NEWS, BOOK, WEI, GC, WL"),
                 }
             }
             Function::Split { down, panel } => match self.panel_from_spec(&panel, symbol.as_deref()) {

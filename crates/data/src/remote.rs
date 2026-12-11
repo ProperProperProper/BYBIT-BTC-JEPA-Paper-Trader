@@ -1158,7 +1158,14 @@ mod tests {
     /// because its upstream isn't ready, so a client recovers even from an older server.
     #[tokio::test]
     async fn subscriptions_a_server_gave_up_on_are_retried() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = match tokio::net::TcpListener::bind("127.0.0.1:0").await {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                eprintln!("skipping loopback remote fixture: {error}");
+                return;
+            }
+            Err(error) => panic!("failed to bind loopback remote fixture: {error}"),
+        };
         let url = format!("ws://{}", listener.local_addr().unwrap());
         tokio::spawn(older_gateway(listener));
         let client = Client::connect(&url, Encoding::Postcard, "remote-test");

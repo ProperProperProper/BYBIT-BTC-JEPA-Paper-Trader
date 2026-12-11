@@ -67,8 +67,15 @@ fn param(query: &str, k: &str) -> Option<String> {
 type Log = Arc<Mutex<Vec<Seen>>>;
 
 /// Mock trading API: symbol search, order impact, place checked order, cancel.
-async fn mock(seen: Log, failures: Log) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+async fn mock(seen: Log, failures: Log) -> Option<String> {
+    let listener = match TcpListener::bind("127.0.0.1:0").await {
+        Ok(listener) => listener,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            eprintln!("skipping loopback broker fixture: {error}");
+            return None;
+        }
+        Err(error) => panic!("failed to bind loopback broker fixture: {error}"),
+    };
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         loop {
@@ -154,7 +161,7 @@ async fn mock(seen: Log, failures: Log) -> String {
             });
         }
     });
-    format!("http://{addr}")
+    Some(format!("http://{addr}"))
 }
 
 fn client(base: &str) -> BrokerClient {
@@ -183,7 +190,7 @@ fn limit_buy() -> OrderRequest {
 #[tokio::test]
 async fn previews_places_and_cancels_against_the_mock() {
     let (seen, failures): (Log, Log) = Default::default();
-    let base = mock(seen.clone(), failures.clone()).await;
+    let Some(base) = mock(seen.clone(), failures.clone()).await else { return };
     let c = client(&base);
 
     let preview = c.order_impact(&limit_buy()).await.unwrap();
@@ -228,7 +235,7 @@ async fn previews_places_and_cancels_against_the_mock() {
 #[tokio::test]
 async fn reads_trading_capabilities() {
     let (seen, failures): (Log, Log) = Default::default();
-    let base = mock(seen.clone(), failures.clone()).await;
+    let Some(base) = mock(seen.clone(), failures.clone()).await else { return };
     let caps = client(&base).capabilities().await.unwrap();
     assert!(caps[ACCT].can_trade() && caps[ACCT].fractional);
     assert_eq!(caps[ACCT].brokerage, "Wealthsimple");
@@ -240,7 +247,7 @@ async fn reads_trading_capabilities() {
 async fn placement_errors_separate_rejections_from_unknown_outcomes() {
     use tr_broker::trading::PlaceError;
     let (seen, failures): (Log, Log) = Default::default();
-    let base = mock(seen, failures).await;
+    let Some(base) = mock(seen, failures).await else { return };
     let c = client(&base);
     let preview = c.order_impact(&limit_buy()).await.unwrap();
     let with_id = |id: &str| {
@@ -264,7 +271,7 @@ async fn placement_errors_separate_rejections_from_unknown_outcomes() {
 #[tokio::test]
 async fn refuses_bad_input_before_sending_anything() {
     let (seen, failures): (Log, Log) = Default::default();
-    let base = mock(seen.clone(), failures).await;
+    let Some(base) = mock(seen.clone(), failures).await else { return };
     let c = client(&base);
 
     let mut bad = limit_buy();

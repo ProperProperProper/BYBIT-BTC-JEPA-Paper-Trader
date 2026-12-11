@@ -1,11 +1,63 @@
+use crate::agents::EquationRewrite;
 use crate::model::{BacktestResult, DEFAULT_TESTING_BALANCE, StrategyParams, SymbolPaperConfig, TradingSystemConfig};
 use crate::optimizer::STRATEGY_INTERVALS;
+use crate::parity::ReplayManifest;
 use anyhow::{Context, Result};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ResearchTaskStatus {
+    Queued,
+    Running,
+    Completed,
+    Failed,
+    Rejected,
+    Promoted,
+}
+impl ResearchTaskStatus {
+    fn text(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Rejected => "rejected",
+            Self::Promoted => "promoted",
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ResearchTask {
+    pub id: String,
+    pub hypothesis_type: String,
+    pub params_json: String,
+    pub config_json: String,
+    pub source_start_ts: i64,
+    pub source_end_ts: i64,
+    pub source_candle_hash: String,
+    pub status: ResearchTaskStatus,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub claimed_at: Option<i64>,
+    pub attempt_count: u32,
+    pub error: Option<String>,
+    pub result_manifest_ref: Option<String>,
+}
+#[derive(Debug, Clone)]
+pub struct NewResearchTask {
+    pub id: String,
+    pub hypothesis_type: String,
+    pub params_json: String,
+    pub config_json: String,
+    pub source_start_ts: i64,
+    pub source_end_ts: i64,
+    pub source_candle_hash: String,
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BacktestStatsRecord {
@@ -15,6 +67,25 @@ pub struct BacktestStatsRecord {
     pub profit_factor: f64,
     pub total_trades: usize,
     pub cum_pnl_usd: f64,
+    #[serde(default)]
+    pub campaign_count: usize,
+    #[serde(default)]
+    pub fill_count: usize,
+    #[serde(default)]
+    pub build_hash: String,
+    #[serde(default)]
+    pub config_hash: String,
+    #[serde(default)]
+    pub recorded_at: i64,
+}
+
+fn result_metadata(res: &BacktestResult) -> (String, String) {
+    let build_hash = option_env!("GIT_COMMIT_HASH").unwrap_or(env!("CARGO_PKG_VERSION")).to_string();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(&res.params).unwrap_or_default().hash(&mut hasher);
+    res.interval.hash(&mut hasher);
+    let config_hash = format!("{:016x}", hasher.finish());
+    (build_hash, config_hash)
 }
 
 /// A profitable parameter set retained for warm-starting future optimization runs.
@@ -79,6 +150,12 @@ fn open_param_db(root: &Path) -> Result<rusqlite::Connection> {
             win_rate REAL NOT NULL, profit_factor REAL NOT NULL, total_trades INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS research_runs (
+            run_id TEXT PRIMARY KEY, symbol TEXT NOT NULL, interval INTEGER NOT NULL,
+            scored_start_ts INTEGER, scored_end_ts INTEGER, input_rows INTEGER NOT NULL,
+            scored_rows INTEGER NOT NULL, expected_scored_rows INTEGER NOT NULL,
+            data_hash TEXT NOT NULL, manifest_json TEXT NOT NULL, created_at INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS interval_evidence (
             symbol TEXT NOT NULL, interval INTEGER NOT NULL, return_pct REAL NOT NULL,
             win_rate REAL NOT NULL, profit_factor REAL NOT NULL, total_trades INTEGER NOT NULL,
@@ -90,6 +167,12 @@ fn open_param_db(root: &Path) -> Result<rusqlite::Connection> {
             direction TEXT NOT NULL, rank INTEGER NOT NULL, source TEXT NOT NULL,
             params_json TEXT NOT NULL, result_json TEXT NOT NULL, created_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS equation_winning_strategies (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, interval INTEGER NOT NULL,
+            strategy_id TEXT NOT NULL, rank INTEGER NOT NULL, source TEXT NOT NULL,
+            rewrite_json TEXT NOT NULL, result_json TEXT NOT NULL, evidence_json TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS optimizer_direction_runs (
             id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, interval INTEGER NOT NULL,
             direction TEXT NOT NULL, candidate_count INTEGER NOT NULL, completed_at INTEGER NOT NULL
@@ -98,9 +181,85 @@ fn open_param_db(root: &Path) -> Result<rusqlite::Connection> {
             exec_id TEXT PRIMARY KEY, order_id TEXT NOT NULL, ts_ms INTEGER NOT NULL,
             side TEXT NOT NULL, price REAL NOT NULL, qty REAL NOT NULL,
             fee REAL NOT NULL, is_maker INTEGER NOT NULL, stored_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS research_tasks (
+            id TEXT PRIMARY KEY, hypothesis_type TEXT NOT NULL, params_json TEXT NOT NULL,
+            config_json TEXT NOT NULL, source_start_ts INTEGER NOT NULL, source_end_ts INTEGER NOT NULL,
+            source_candle_hash TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL, claimed_at INTEGER, attempt_count INTEGER NOT NULL DEFAULT 0,
+            error TEXT, result_manifest_ref TEXT
         );",
     )?;
+    // The production contract is a single four-minute interval.  Older
+    // workers wrote 5/7-minute rows into these tables; remove them whenever
+    // the database is opened so stale evidence cannot influence selection or
+    // dashboard reads.
+    conn.execute("DELETE FROM interval_evidence WHERE interval != 4", [])?;
+    conn.execute("DELETE FROM best_interval_evidence WHERE interval != 4", [])?;
+    conn.execute("DELETE FROM profitable_strategy_params WHERE interval != 4", [])?;
+    conn.execute("DELETE FROM winning_strategies WHERE interval != 4", [])?;
+    conn.execute("DELETE FROM equation_winning_strategies WHERE interval != 4", [])?;
+    conn.execute("DELETE FROM optimizer_direction_runs WHERE interval != 4", [])?;
     Ok(conn)
+}
+
+pub fn enqueue_research_task(root: &Path, t: &NewResearchTask, now: i64) -> Result<bool> {
+    let c = open_param_db(root)?;
+    Ok(c.execute("INSERT OR IGNORE INTO research_tasks(id,hypothesis_type,params_json,config_json,source_start_ts,source_end_ts,source_candle_hash,status,created_at,updated_at)VALUES(?1,?2,?3,?4,?5,?6,?7,'queued',?8,?8)",params![t.id,t.hypothesis_type,t.params_json,t.config_json,t.source_start_ts,t.source_end_ts,t.source_candle_hash,now])?==1)
+}
+pub fn claim_research_task(root: &Path, _worker: &str, lease: Duration) -> Result<Option<ResearchTask>> {
+    let now = chrono::Utc::now().timestamp();
+    let mut c = open_param_db(root)?;
+    let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute(
+        "UPDATE research_tasks SET status='queued',claimed_at=NULL WHERE status='running' AND updated_at<=?1",
+        params![now - lease.as_secs() as i64],
+    )?;
+    let id: Option<String> = tx
+        .query_row("SELECT id FROM research_tasks WHERE status='queued' ORDER BY created_at,id LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let Some(id) = id else {
+        tx.commit()?;
+        return Ok(None);
+    };
+    tx.execute("UPDATE research_tasks SET status='running',updated_at=?1,claimed_at=?1,attempt_count=attempt_count+1,error=NULL WHERE id=?2",params![now,id])?;
+    let t=tx.query_row("SELECT id,hypothesis_type,params_json,config_json,source_start_ts,source_end_ts,source_candle_hash,status,created_at,updated_at,claimed_at,attempt_count,error,result_manifest_ref FROM research_tasks WHERE id=?1",params![id],|r|Ok(ResearchTask{id:r.get(0)?,hypothesis_type:r.get(1)?,params_json:r.get(2)?,config_json:r.get(3)?,source_start_ts:r.get(4)?,source_end_ts:r.get(5)?,source_candle_hash:r.get(6)?,status:match r.get::<_,String>(7)?.as_str(){"queued"=>ResearchTaskStatus::Queued,"running"=>ResearchTaskStatus::Running,"completed"=>ResearchTaskStatus::Completed,"failed"=>ResearchTaskStatus::Failed,"rejected"=>ResearchTaskStatus::Rejected,"promoted"=>ResearchTaskStatus::Promoted,_=>ResearchTaskStatus::Failed},created_at:r.get(8)?,updated_at:r.get(9)?,claimed_at:r.get(10)?,attempt_count:r.get::<_,i64>(11)?as u32,error:r.get(12)?,result_manifest_ref:r.get(13)?}))?;
+    tx.commit()?;
+    Ok(Some(t))
+}
+pub fn finish_research_task(
+    root: &Path,
+    id: &str,
+    status: ResearchTaskStatus,
+    error: Option<&str>,
+    manifest: Option<&str>,
+) -> Result<bool> {
+    let c = open_param_db(root)?;
+    Ok(c.execute("UPDATE research_tasks SET status=?1,updated_at=unixepoch(),error=?2,result_manifest_ref=?3 WHERE id=?4 AND status='running'",params![status.text(),error,manifest,id])?==1)
+}
+
+/// Append an immutable machine-readable manifest for a completed replay.
+/// Reusing a run id is rejected: evidence must never be silently overwritten.
+pub fn save_replay_manifest(root: &Path, manifest: &ReplayManifest) -> Result<()> {
+    let dir = root.join("strategies").join(symbol_slug(&manifest.symbol));
+    std::fs::create_dir_all(&dir)?;
+    let json = serde_json::to_string_pretty(manifest)?;
+    std::fs::write(dir.join(format!("replay_manifest_{}.json", manifest.run_id)), &json)?;
+    let conn = open_param_db(root)?;
+    let inserted = conn.execute(
+        "INSERT OR IGNORE INTO research_runs(run_id,symbol,interval,scored_start_ts,scored_end_ts,input_rows,scored_rows,expected_scored_rows,data_hash,manifest_json,created_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+        params![manifest.run_id, manifest.symbol, manifest.interval_minutes as i64,
+            manifest.scored_start_ts, manifest.scored_end_ts, manifest.input_rows as i64,
+            manifest.scored_rows as i64, manifest.expected_scored_rows as i64,
+            manifest.data_hash, json, manifest.created_at_ts],
+    )?;
+    if inserted == 0 {
+        anyhow::bail!("research run id already exists: {}", manifest.run_id);
+    }
+    Ok(())
 }
 
 /// Upserts actual Bybit fills by execution ID; repeated polling is idempotent.
@@ -183,6 +342,37 @@ pub fn save_winning_strategy(root: &Path, symbol: &str, res: &BacktestResult, ra
             source,
             serde_json::to_string(&res.params)?,
             serde_json::to_string(res)?
+        ],
+    )?;
+    Ok(())
+}
+
+/// Durable append-only record for an equation rewrite that passed the
+/// equation-specific OOS promotion gate.  The rewrite and its search evidence
+/// are stored separately from the legacy parameter winner schema so old
+/// loaders cannot accidentally activate an equation as ordinary parameters.
+pub fn save_equation_winning_strategy(
+    root: &Path,
+    symbol: &str,
+    rewrite: &EquationRewrite,
+    result: &BacktestResult,
+    evidence_json: &str,
+    rank: usize,
+    source: &str,
+) -> Result<()> {
+    let conn = open_param_db(root)?;
+    conn.execute(
+        "INSERT INTO equation_winning_strategies(symbol,interval,strategy_id,rank,source,rewrite_json,result_json,evidence_json,created_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,unixepoch())",
+        params![
+            symbol,
+            result.interval as i64,
+            rewrite.strategy_id,
+            rank as i64,
+            source,
+            serde_json::to_string(rewrite)?,
+            serde_json::to_string(result)?,
+            evidence_json,
         ],
     )?;
     Ok(())
@@ -355,10 +545,10 @@ pub fn load_unified_promoted_params(
 /// is the source of truth for paper trading.  Incomplete or invalid batches
 /// are skipped so a transient/legacy row can never activate a one-sided
 /// strategy.
-pub fn load_latest_unified_promoted(
+pub fn load_latest_unified_promoted_with_created_at(
     root: &Path,
     symbol: &str,
-) -> Option<(usize, StrategyParams, StrategyParams, BacktestResult)> {
+) -> Option<(usize, StrategyParams, StrategyParams, BacktestResult, i64)> {
     type WinnerRow = (usize, String, String, String);
     type WinnerBatch = (i64, Vec<WinnerRow>);
 
@@ -396,7 +586,7 @@ pub fn load_latest_unified_promoted(
         }
     }
 
-    for (_, entries) in batches {
+    for (created_at, entries) in batches {
         let mut interval = None;
         let mut long = None;
         let mut combined = None;
@@ -405,6 +595,14 @@ pub fn load_latest_unified_promoted(
                 interval = None;
                 break;
             };
+            if result.total_trades < crate::model::MIN_BACKTEST_TRADES
+                || result.total_return_pct <= 0.0
+                || result.trades.is_empty()
+                || result.trades.iter().any(|trade| trade.net_pnl <= 0.0)
+            {
+                interval = None;
+                break;
+            }
             let Ok(params) = serde_json::from_str::<StrategyParams>(&params_json) else {
                 interval = None;
                 break;
@@ -430,10 +628,20 @@ pub fn load_latest_unified_promoted(
         if let (Some(interval), Some(long), Some(result)) = (interval, long, combined)
             && (4..=14).contains(&interval)
         {
-            return Some((interval, long.clone(), long, result));
+            return Some((interval, long.clone(), long, result, created_at));
         }
     }
     None
+}
+
+/// Loads the newest promotion-qualified unified winner without exposing the
+/// storage timestamp to legacy callers.
+pub fn load_latest_unified_promoted(
+    root: &Path,
+    symbol: &str,
+) -> Option<(usize, StrategyParams, StrategyParams, BacktestResult)> {
+    load_latest_unified_promoted_with_created_at(root, symbol)
+        .map(|(interval, long, short, result, _created_at)| (interval, long, short, result))
 }
 
 /// Loads the newest long-only result. The compatibility tuple repeats it.
@@ -490,6 +698,13 @@ pub fn load_promoted_stats(root: &Path, _symbol: &str) -> Option<BacktestStatsRe
     let mut latest_batch: Option<i64> = None;
     for (created_at, raw) in rows.flatten() {
         let Ok(result) = serde_json::from_str::<BacktestResult>(&raw) else { continue };
+        // Never reinterpret legacy evidence as current production evidence.
+        // Normalizing a historical 7m/other-interval row to 4m makes the
+        // dashboard display stale results as if they belonged to the active
+        // paper strategy. The raw persisted interval must match exactly.
+        if result.interval != crate::optimizer::STRATEGY_INTERVALS[0] {
+            continue;
+        }
         latest_batch.get_or_insert(created_at);
         if Some(created_at) != latest_batch {
             break;
@@ -501,6 +716,11 @@ pub fn load_promoted_stats(root: &Path, _symbol: &str) -> Option<BacktestStatsRe
             profit_factor: result.profit_factor,
             total_trades: result.entry_campaign_count(),
             cum_pnl_usd: result.ending_equity - DEFAULT_TESTING_BALANCE,
+            campaign_count: result.entry_campaign_count(),
+            fill_count: result.exit_fill_count(),
+            build_hash: option_env!("GIT_COMMIT_HASH").unwrap_or(env!("CARGO_PKG_VERSION")).to_string(),
+            config_hash: String::new(),
+            recorded_at: created_at,
         };
         let replace = best.as_ref().is_none_or(|current| {
             record.return_pct > current.return_pct
@@ -515,7 +735,10 @@ pub fn load_promoted_stats(root: &Path, _symbol: &str) -> Option<BacktestStatsRe
 
 /// Persist the latest completed result for every tested interval. The global winner is
 /// stored separately by `save_backtest_stats`; this table preserves the complete sweep.
-pub fn save_interval_evidence(root: &Path, _symbol: &str, res: &BacktestResult) -> Result<()> {
+pub fn save_interval_evidence(root: &Path, symbol: &str, res: &BacktestResult) -> Result<()> {
+    if res.interval != 4 {
+        anyhow::bail!("refusing non-production interval evidence: {} minutes", res.interval);
+    }
     let conn = open_param_db(root)?;
     conn.execute(
         "INSERT INTO interval_evidence(symbol,interval,return_pct,win_rate,profit_factor,total_trades,updated_at)
@@ -524,7 +747,7 @@ pub fn save_interval_evidence(root: &Path, _symbol: &str, res: &BacktestResult) 
          win_rate=excluded.win_rate, profit_factor=excluded.profit_factor,
          total_trades=excluded.total_trades, updated_at=excluded.updated_at",
         params![
-            tr_data::BYBIT_SYMBOL,
+            symbol,
             res.interval as i64,
             res.total_return_pct,
             res.win_rate,
@@ -603,8 +826,29 @@ pub fn save_backtest_stats(root: &Path, symbol: &str, res: &BacktestResult) -> R
         profit_factor: res.profit_factor,
         total_trades: res.total_trades,
         cum_pnl_usd,
+        campaign_count: res.entry_campaign_count(),
+        fill_count: res.exit_fill_count(),
+        build_hash: result_metadata(res).0,
+        config_hash: result_metadata(res).1,
+        recorded_at: chrono::Utc::now().timestamp(),
     };
     std::fs::write(dir.join("backtest_stats.json"), serde_json::to_string_pretty(&rec)?)?;
+    std::fs::write(
+        dir.join("backtest_result_metadata.json"),
+        serde_json::json!({
+            "symbol": symbol,
+            "interval": res.interval,
+            "campaign_count": res.entry_campaign_count(),
+            "fill_count": res.exit_fill_count(),
+            "total_return_pct": res.total_return_pct,
+            "win_rate": res.win_rate,
+            "profit_factor": res.profit_factor,
+            "build_hash": rec.build_hash,
+            "config_hash": rec.config_hash,
+            "recorded_at": rec.recorded_at,
+        })
+        .to_string(),
+    )?;
     let conn = open_param_db(root)?;
     conn.execute(
         "INSERT INTO best_interval_evidence(symbol,interval,return_pct,win_rate,profit_factor,total_trades,updated_at)
@@ -669,8 +913,7 @@ pub fn load_backtest_stats_cached(root: &Path, symbol: &str) -> Option<BacktestS
     loaded
 }
 
-/// Maps any US/QFEX symbol representation (`"MRNA-USD"`, `"US.MRNA"`, `"MRNA US Equity"`, `"MRNA"`)
-/// to its canonical strategy folder slug (`"US-MRNA"`).
+/// Maps the active BTC symbol to its canonical strategy folder slug.
 pub fn symbol_slug(symbol: &str) -> String {
     let _ = symbol;
     "US-BTCUSDT".to_string()
@@ -692,6 +935,7 @@ pub fn load_trading_system(root: &Path) -> Result<TradingSystemConfig> {
         config.market = "BYBIT_LINEAR".to_string();
         config.minute_intervals = STRATEGY_INTERVALS.to_vec();
         config.mode = "PAPER".to_string();
+        config.research_workers = crate::governor::preferred_research_workers();
         // Rewrite stale installs immediately, but do not rewrite this file on
         // every chart frame when it is already canonical.
         if config != original {
@@ -745,6 +989,10 @@ pub fn load_symbol_strategy(root: &Path, symbol: &str) -> Result<SymbolPaperConf
             interval: STRATEGY_INTERVALS[0],
             mode: "PAPER".to_string(),
             params: long_params,
+            alternative_params: None,
+            campaign_replay_origin_ts: None,
+            campaign_replay_activation_ts: None,
+            staged_evidence_hash: None,
             run_id: "DEFAULT".to_string(),
             updated_at: chrono::Utc::now().to_rfc3339(),
         })
@@ -826,6 +1074,10 @@ mod profitable_seed_tests {
             interval: 4,
             mode: "PAPER".to_string(),
             params: StrategyParams::default(),
+            alternative_params: None,
+            campaign_replay_origin_ts: Some(1_700_000_000),
+            campaign_replay_activation_ts: Some(1_700_001_800),
+            staged_evidence_hash: None,
             run_id: "PAIR-TEST".to_string(),
             updated_at: String::new(),
         };
@@ -835,8 +1087,58 @@ mod profitable_seed_tests {
         assert!(!raw.contains("short_params"));
         assert_eq!(loaded.interval, STRATEGY_INTERVALS[0]);
         assert_eq!(loaded.params.direction, crate::model::TradeDirection::Long);
-        assert_eq!(loaded.params.fast_sma_period, StrategyParams::default().fast_sma_period);
-        assert_eq!(loaded.params.slow_sma_period, StrategyParams::default().slow_sma_period);
+        assert_eq!(loaded.campaign_replay_origin_ts, Some(1_700_000_000));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn created_at_is_available_to_prevent_stale_sqlite_shadowing() {
+        let root = std::env::temp_dir().join(format!("paper_promotion_precedence_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let params = StrategyParams::default();
+        let result = BacktestResult {
+            symbol: tr_data::BYBIT_SYMBOL.to_string(),
+            interval: 4,
+            params: params.clone(),
+            trades: vec![crate::model::Trade {
+                entry_time: "100".into(),
+                exit_time: "200".into(),
+                entry_price: 100.0,
+                exit_price: 101.0,
+                qty: 1.0,
+                gross_pnl: 1.0,
+                costs: 0.0,
+                net_pnl: 1.0,
+                return_pct: 1.0,
+                reason: "TP".into(),
+                strategy_snapshot: None,
+            }],
+            total_return_pct: 1.0,
+            win_rate: 100.0,
+            profit_factor: 99.9,
+            max_drawdown: 0.0,
+            total_trades: 1,
+            sharpe: 1.0,
+            ending_equity: 101.0,
+            funding_pnl: 0.0,
+        };
+        save_unified_strategy_pair(
+            &root,
+            tr_data::BYBIT_SYMBOL,
+            4,
+            &params,
+            &params,
+            &result,
+            &result,
+            &result,
+            0,
+            "unified_long_short_winner",
+        )
+        .unwrap();
+        let (_, _, _, _, sqlite_created_at) =
+            load_latest_unified_promoted_with_created_at(&root, tr_data::BYBIT_SYMBOL).unwrap();
+        let paper_timestamp = chrono::DateTime::parse_from_rfc3339("2099-01-01T00:00:00Z").unwrap().timestamp();
+        assert!(paper_timestamp > sqlite_created_at);
         let _ = std::fs::remove_dir_all(root);
     }
 }

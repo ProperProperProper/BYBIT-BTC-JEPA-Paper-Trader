@@ -39,12 +39,12 @@ pub mod rt;
 /// compile-time source checkout path.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn runtime_dir() -> std::path::PathBuf {
-    if let Some(path) = std::env::var_os("BYBIT_BTC_LONG_DATA_DIR") {
+    if let Some(path) = std::env::var_os("BYBIT_BTC_GRID_DATA_DIR") {
         return std::path::PathBuf::from(path);
     }
     #[cfg(target_os = "macos")]
     if let Some(home) = std::env::var_os("HOME") {
-        return std::path::PathBuf::from(home).join("Library/Application Support/Bybit BTC Long Alpha Momentum Trader");
+        return std::path::PathBuf::from(home).join("Library/Application Support/Bybit BTC Unified Grid Trader");
     }
     if let Some(home) = std::env::var_os("HOME") {
         return std::path::PathBuf::from(home).join(".bybit-btc-long-alpha-momentum-trader");

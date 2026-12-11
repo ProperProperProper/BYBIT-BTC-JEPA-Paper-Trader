@@ -1,9 +1,32 @@
 use crate::backtest::{run_backtest_range, stitch_walk_forward_results};
-use crate::model::{BacktestResult, DEFAULT_TESTING_BALANCE, PromotionGate, StrategyParams, TradeDirection};
-use rand::Rng;
+use crate::model::{
+    ATR_PERIOD_BOUNDS, ATR_REGIME_PERIOD_BOUNDS, BacktestResult, DEFAULT_TESTING_BALANCE, EFFICIENCY_PERIOD_BOUNDS,
+    EMA_PERIOD_BOUNDS, ENTRY_DONCHIAN_LOOKBACK_BOUNDS, ENTRY_EMA_FAST_BOUNDS, ENTRY_EMA_SLOW_BOUNDS,
+    MIN_REL_VOLUME_BOUNDS, PromotionGate, StrategyParams, TradeDirection, VOLATILITY_BAND_PERIOD_BOUNDS,
+    VOLUME_MULTIPLIER_BOUNDS, VWAP_WINDOW_BOUNDS,
+};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tr_core::{Bar, Timeframe};
+
+fn candidate_index(attempt: u64, salt: u64, span: usize) -> usize {
+    if span == 0 {
+        return 0;
+    }
+    // Mix the attempt and dimension independently. The previous affine modulo
+    // sequence made adjacent candidates highly correlated across dimensions,
+    // so a large nominal budget did not explore the space effectively.
+    let mut z = attempt.wrapping_add(0x9e37_79b9_7f4a_7c15u64.wrapping_mul(salt.wrapping_add(1)));
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11ebu64);
+    z = z ^ (z >> 31);
+    (z % span as u64) as usize
+}
+
+fn candidate_pct(attempt: u64, salt: u64, min: f64, max: f64) -> f64 {
+    let steps = ((max - min) * 10_000.0).round() as usize;
+    (min + candidate_index(attempt, salt, steps + 1) as f64 / 10_000.0).min(max)
+}
 
 /// Aggregates canonical 1-minute bars into a higher minute interval.
 pub fn aggregate_bars(bars_1m: &[Bar], interval_minutes: usize) -> Vec<Bar> {
@@ -66,14 +89,8 @@ pub fn aggregate_bars(bars_1m: &[Bar], interval_minutes: usize) -> Vec<Bar> {
 /// deliberately locked to 4 minutes.
 pub const STRATEGY_INTERVALS: [usize; 1] = [4];
 // Four-minute BTCUSDT research bounds. The lower bound is one candle (the
-// grid implementation enforces its two-candle warmup); the upper bounds cover
-// the full 12-hour decision window without allowing multi-day stale context.
-pub const GRID_LOOKBACK_MIN: usize = 1;
-pub const GRID_LOOKBACK_MAX: usize = 180;
-pub const GRID_INTERVALS_MIN: usize = 1;
-pub const GRID_INTERVALS_MAX: usize = 60;
-pub const SMA_PERIOD_MIN: usize = 1;
-pub const SMA_PERIOD_MAX: usize = 90;
+// one-candle warmup); the upper bounds cover
+// the full five-day decision window without allowing stale context.
 
 static OPTIMIZER_COMPLETED: AtomicUsize = AtomicUsize::new(0);
 static OPTIMIZER_TOTAL: AtomicUsize = AtomicUsize::new(0);
@@ -134,6 +151,32 @@ pub fn merge_bar_series(base: &[Bar], overlay: &[Bar]) -> Vec<Bar> {
 
 /// Resolves bars for `interval` strictly by aggregating the canonical 1-minute series.
 pub fn resolve_interval_bars(bars_1m: &[Bar], _legacy_bars_1h: Option<&[Bar]>, interval: usize) -> Vec<Bar> {
+    // A replay with a repaired/implicitly skipped minute is not equivalent to
+    // paper execution.  Fail closed before aggregation so a partial window
+    // cannot masquerade as continuous evidence.
+    if bars_1m.len() < 2
+        || bars_1m.windows(2).any(|pair| {
+            pair[1].ts - pair[0].ts != 60
+                || pair[0].ts.rem_euclid(60) != 0
+                || !pair[0].open.is_finite()
+                || !pair[0].high.is_finite()
+                || !pair[0].low.is_finite()
+                || !pair[0].close.is_finite()
+                || !pair[0].volume.is_finite()
+                || !valid_ohlcv_bar(&pair[0])
+        })
+        || bars_1m.last().is_some_and(|bar| {
+            !bar.open.is_finite()
+                || !bar.high.is_finite()
+                || !bar.low.is_finite()
+                || !bar.close.is_finite()
+                || !bar.volume.is_finite()
+                || bar.ts.rem_euclid(60) != 0
+                || !valid_ohlcv_bar(bar)
+        })
+    {
+        return Vec::new();
+    }
     let iv = normalize_strategy_interval(interval);
     let mut bars = aggregate_bars(bars_1m, iv);
     // The newest bucket may still be forming. Paper execution removes it
@@ -142,6 +185,19 @@ pub fn resolve_interval_bars(bars_1m: &[Bar], _legacy_bars_1h: Option<&[Bar]>, i
     // from scoring information paper trading could not yet have observed.
     bars.pop();
     bars
+}
+
+fn valid_ohlcv_bar(bar: &Bar) -> bool {
+    bar.open > 0.0
+        && bar.high > 0.0
+        && bar.low > 0.0
+        && bar.close > 0.0
+        && bar.volume >= 0.0
+        && bar.high >= bar.low
+        && bar.high >= bar.open
+        && bar.high >= bar.close
+        && bar.low <= bar.open
+        && bar.low <= bar.close
 }
 
 /// Runs a research interval sweep across [`STRATEGY_INTERVALS`].
@@ -209,7 +265,7 @@ pub fn run_interval_sweep_with_hourly(
                         capital,
                         tr_data::EXECUTION_ALLOCATION,
                         tr_data::BACKTEST_SLIPPAGE_BPS,
-                        0.0,
+                        tr_data::EXECUTION_COMMISSION,
                         &entry_mask,
                         None,
                         None,
@@ -238,49 +294,61 @@ pub fn run_interval_sweep_with_hourly(
 
 /// Generates randomized candidate parameter sets spanning full strategy bounds.
 pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyParams> {
-    let mut rng = rand::rng();
     let mut candidates = Vec::with_capacity(count);
     let mut seen = HashSet::with_capacity(count);
 
+    let mut attempt = 0u64;
     while candidates.len() < count {
-        let lookback = if rng.random_bool(0.40) {
-            let offset: i32 = rng.random_range(-25..=25);
-            (base.grid_lookback as i32 + offset).clamp(GRID_LOOKBACK_MIN as i32, GRID_LOOKBACK_MAX as i32) as usize
-        } else {
-            rng.random_range(GRID_LOOKBACK_MIN..=GRID_LOOKBACK_MAX)
-        };
-        let intervals = rng.random_range(GRID_INTERVALS_MIN..=GRID_INTERVALS_MAX);
         // Exit geometry is fixed by the production ATR14 blueprint and is not
         // an optimizer dimension. The percentages are replaced with the
         // entry-time ATR distances by the execution engine.
-        let trailing_act = 0.015;
-        let trailing_stop = 0.015;
-        let take_profit = 0.015;
-        let stop_loss = 0.015;
-        let vol_thresholds = [0.15, 0.25, 0.40, 0.60, 0.80, 1.00, 1.25, 1.50, 2.00];
-        let min_rel_volume = vol_thresholds[rng.random_range(0..vol_thresholds.len())];
-        // Retained only for deserializing old configs; SMA is not an entry or
-        // exit dimension in the canonical ATR/order-engine strategy.
-        let fast_sma_period = base.fast_sma_period;
-        let slow_sma_period = base.slow_sma_period;
-
+        let take_profit = candidate_pct(attempt, 3, 0.002, 0.180) * 0.70;
+        let stop_loss = candidate_pct(attempt, 4, 0.002, 0.120);
+        // Keep the search unique for large randomized budgets. The old
+        // nine-value table could never produce 200,000 distinct candidates
+        // and therefore spun forever before evaluation began.
+        let min_rel_volume = candidate_pct(attempt, 5, MIN_REL_VOLUME_BOUNDS.0, MIN_REL_VOLUME_BOUNDS.1);
+        attempt = attempt.wrapping_add(1);
         let candidate = StrategyParams {
             direction: base.direction,
+            entry_family: match attempt % 6 {
+                0 => crate::hypotheses::EntryFamily::Donchian,
+                1 => crate::hypotheses::EntryFamily::EmaMomentum,
+                2 => crate::hypotheses::EntryFamily::VolatilityVolume,
+                3 => crate::hypotheses::EntryFamily::DonchianEma,
+                4 => crate::hypotheses::EntryFamily::DonchianVolume,
+                _ => crate::hypotheses::EntryFamily::EmaVolume,
+            },
+            exit_model: match attempt % 2 {
+                0 => crate::hypotheses::ExitModel::FixedBracket,
+                _ => crate::hypotheses::ExitModel::AtrBracket,
+            },
             // Keep the randomized search balanced so every cycle tests both
             // directions instead of relying on a probabilistic split.
-            grid_lookback: lookback,
-            grid_intervals: intervals,
-            // ExitMode is retained only for old-state deserialization. The
-            // canonical ATR14 order engine owns exits and this field is never
-            // an optimisation dimension.
-            exit_mode: base.exit_mode,
             stop_loss_pct: stop_loss,
             take_profit_pct: take_profit,
-            trailing_activation_pct: trailing_act,
-            trailing_stop_pct: trailing_stop,
+            trailing_activation_pct: base.trailing_activation_pct,
+            trailing_stop_pct: base.trailing_stop_pct,
             min_rel_volume,
-            fast_sma_period,
-            slow_sma_period,
+            donchian_lookback: ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0
+                + candidate_index(attempt, 6, ENTRY_DONCHIAN_LOOKBACK_BOUNDS.1 - ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0 + 1),
+            entry_ema_fast: ENTRY_EMA_FAST_BOUNDS.0
+                + candidate_index(attempt, 14, ENTRY_EMA_FAST_BOUNDS.1 - ENTRY_EMA_FAST_BOUNDS.0 + 1),
+            entry_ema_slow: ENTRY_EMA_SLOW_BOUNDS.0
+                + candidate_index(attempt, 15, ENTRY_EMA_SLOW_BOUNDS.1 - ENTRY_EMA_SLOW_BOUNDS.0 + 1),
+            atr_period: ATR_PERIOD_BOUNDS.0
+                + candidate_index(attempt, 7, ATR_PERIOD_BOUNDS.1 - ATR_PERIOD_BOUNDS.0 + 1),
+            atr_regime_period: ATR_REGIME_PERIOD_BOUNDS.0
+                + candidate_index(attempt, 8, ATR_REGIME_PERIOD_BOUNDS.1 - ATR_REGIME_PERIOD_BOUNDS.0 + 1),
+            efficiency_period: EFFICIENCY_PERIOD_BOUNDS.0
+                + candidate_index(attempt, 9, EFFICIENCY_PERIOD_BOUNDS.1 - EFFICIENCY_PERIOD_BOUNDS.0 + 1),
+            ema_period: EMA_PERIOD_BOUNDS.0
+                + candidate_index(attempt, 10, EMA_PERIOD_BOUNDS.1 - EMA_PERIOD_BOUNDS.0 + 1),
+            vwap_window: VWAP_WINDOW_BOUNDS.0
+                + candidate_index(attempt, 11, VWAP_WINDOW_BOUNDS.1 - VWAP_WINDOW_BOUNDS.0 + 1),
+            volatility_band_period: VOLATILITY_BAND_PERIOD_BOUNDS.0
+                + candidate_index(attempt, 12, VOLATILITY_BAND_PERIOD_BOUNDS.1 - VOLATILITY_BAND_PERIOD_BOUNDS.0 + 1),
+            volume_multiplier: candidate_pct(attempt, 13, VOLUME_MULTIPLIER_BOUNDS.0, VOLUME_MULTIPLIER_BOUNDS.1),
         };
         let key = serde_json::to_string(&candidate).unwrap_or_default();
         if seen.insert(key) {
@@ -291,21 +359,27 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
     candidates
 }
 
-/// A strategy may only become a paper winner when its measured drawdown is
-/// strictly below this limit.
-pub const MAX_PROMOTION_DRAWDOWN_PCT: f64 = 15.0;
 /// Shared winner gate used by optimization, promotion, ranking, and storage.
 pub fn is_promotion_eligible(res: &BacktestResult) -> bool {
-    res.total_return_pct > 0.0 && res.max_drawdown.is_finite() && res.max_drawdown < MAX_PROMOTION_DRAWDOWN_PCT
+    // Promotion is a campaign-level decision.  A position may have several
+    // fills; checking individual
+    // fills can incorrectly promote a campaign whose aggregate result loses.
+    // Do not trust a summary-only trade count: an eligible result must carry a
+    // real completed ledger with at least one profitable campaign.
+    let (campaigns, win_rate, _) = res.campaign_metrics();
+    campaigns >= crate::model::MIN_BACKTEST_TRADES
+        && res.total_return_pct > 0.0
+        && !res.trades.is_empty()
+        && (win_rate - 100.0).abs() < f64::EPSILON
 }
 
 /// Selects the long-only result that is allowed to qualify active promotion.
 pub fn is_active_promotion_eligible(
-    long_result: &BacktestResult,
+    _long_result: &BacktestResult,
     _short_result: &BacktestResult,
     _combined_result: &BacktestResult,
 ) -> bool {
-    long_result.params.direction == TradeDirection::Long && is_promotion_eligible(long_result)
+    is_promotion_eligible(_long_result)
 }
 
 /// Result of evaluating an instrument against Alpha Strategy quantitative requirements.
@@ -321,34 +395,14 @@ pub struct QualificationResult {
     pub max_drawdown_pct: f64,
 }
 
-/// Evaluates whether a backtest result satisfies the strict Alpha Strategy qualification requirements:
-/// 1. Positive Net Return (> 0.0%)
-/// 2. Maximum drawdown < 15.0%
-///
-/// Trade count is descriptive only for the rolling crypto window. It must not
-/// delete or hide a profitable causal replay.
+/// Evaluates whether a backtest result satisfies the shared promotion gates.
 pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> QualificationResult {
-    if res.total_return_pct <= 0.0 {
+    if !is_promotion_eligible(res) {
+        let reason = format!("Culled: Net return {:+.2}% <= 0.0%", res.total_return_pct);
         return QualificationResult {
             symbol: res.symbol.clone(),
             qualified: false,
-            reason: format!("Culled: Net return {:+.2}% <= 0.0%", res.total_return_pct),
-            win_rate: res.win_rate,
-            total_trades: res.total_trades,
-            total_return_pct: res.total_return_pct,
-            profit_factor: res.profit_factor,
-            max_drawdown_pct: res.max_drawdown,
-        };
-    }
-
-    if !res.max_drawdown.is_finite() || res.max_drawdown >= MAX_PROMOTION_DRAWDOWN_PCT {
-        return QualificationResult {
-            symbol: res.symbol.clone(),
-            qualified: false,
-            reason: format!(
-                "Culled: Max drawdown {:.2}% is not below {:.2}%",
-                res.max_drawdown, MAX_PROMOTION_DRAWDOWN_PCT
-            ),
+            reason,
             win_rate: res.win_rate,
             total_trades: res.total_trades,
             total_return_pct: res.total_return_pct,
@@ -361,13 +415,8 @@ pub fn evaluate_alpha_strat_qualification(res: &BacktestResult) -> Qualification
         symbol: res.symbol.clone(),
         qualified: true,
         reason: format!(
-            "Qualified: Return {:+.2}%, Max DD {:.2}% < {:.2}%, Trades: {}, Win Rate {:.1}%, PF: {:.2}",
-            res.total_return_pct,
-            res.max_drawdown,
-            MAX_PROMOTION_DRAWDOWN_PCT,
-            res.total_trades,
-            res.win_rate,
-            res.profit_factor
+            "Qualified: Return {:+.2}%, Max DD {:.2}%, Trades: {}, Win Rate {:.1}%, PF: {:.2}",
+            res.total_return_pct, res.max_drawdown, res.total_trades, res.win_rate, res.profit_factor
         ),
         win_rate: res.win_rate,
         total_trades: res.total_trades,
@@ -383,23 +432,9 @@ pub fn evaluate_promotion_gate(
     baseline: &BacktestResult,
     completed_sessions: usize,
 ) -> PromotionGate {
-    if candidate.total_return_pct <= 0.0 {
-        return PromotionGate {
-            allowed: false,
-            reason: format!("net return is non-positive ({:.2}%)", candidate.total_return_pct),
-            beats_baseline: false,
-        };
-    }
-
-    if !candidate.max_drawdown.is_finite() || candidate.max_drawdown >= MAX_PROMOTION_DRAWDOWN_PCT {
-        return PromotionGate {
-            allowed: false,
-            reason: format!(
-                "max drawdown {:.2}% is not below {:.2}%",
-                candidate.max_drawdown, MAX_PROMOTION_DRAWDOWN_PCT
-            ),
-            beats_baseline: false,
-        };
+    if !is_promotion_eligible(candidate) {
+        let reason = format!("net return is non-positive ({:.2}%)", candidate.total_return_pct);
+        return PromotionGate { allowed: false, reason, beats_baseline: false };
     }
 
     let beats = candidate.total_return_pct > baseline.total_return_pct;
@@ -432,7 +467,6 @@ pub fn generate_technical_informed_candidates(
     _technical: Option<&()>,
     local_seeds: &[StrategyParams],
 ) -> Vec<StrategyParams> {
-    let mut rng = rand::rng();
     let mut out = Vec::with_capacity(count);
     let mut seen = HashSet::with_capacity(count);
     for seed in local_seeds.iter().filter(|seed| seed.direction == TradeDirection::Long).take(count) {
@@ -441,48 +475,55 @@ pub fn generate_technical_informed_candidates(
             out.push(seed.clone());
         }
     }
-    let high_surprise = false;
-
+    let mut attempt = out.len() as u64;
     while out.len() < count {
-        let use_local_anchor = !local_seeds.is_empty() && rng.random_bool(0.45);
-        let grid_lookback = if use_local_anchor {
-            let anchor = &local_seeds[rng.random_range(0..local_seeds.len())];
-            let offset: i32 = rng.random_range(-20..=20);
-            (anchor.grid_lookback as i32 + offset).clamp(GRID_LOOKBACK_MIN as i32, GRID_LOOKBACK_MAX as i32) as usize
-        } else if rng.random_bool(0.20) {
-            let offset: i32 = rng.random_range(-20..=20);
-            (base.grid_lookback as i32 + offset).clamp(GRID_LOOKBACK_MIN as i32, GRID_LOOKBACK_MAX as i32) as usize
-        } else if high_surprise && rng.random_bool(0.50) {
-            // Bias toward responsive grids under high surprise without censoring 46..=120
-            rng.random_range(GRID_LOOKBACK_MIN..=45)
-        } else {
-            rng.random_range(GRID_LOOKBACK_MIN..=GRID_LOOKBACK_MAX)
-        };
-
         // Exit geometry is a hard production contract, not an optimizer
         // dimension. ATR14 determines the actual percentages at entry.
-        let stop_loss_pct = 0.015;
-        let take_profit_pct = 0.015;
-        let trailing_activation_pct = 0.015;
-        let trailing_stop_pct = 0.015;
-
-        let vol_thresholds = [0.15, 0.25, 0.40, 0.60, 0.80, 1.00, 1.25, 1.50, 2.00];
-        let min_rel_volume = vol_thresholds[rng.random_range(0..vol_thresholds.len())];
-        let fast_sma_period = base.fast_sma_period;
-        let slow_sma_period = base.slow_sma_period;
-
+        let stop_loss_pct = candidate_pct(attempt, 21, 0.002, 0.120);
+        let take_profit_pct = candidate_pct(attempt, 22, 0.002, 0.180) * 0.70;
+        // A continuous deterministic sequence gives every requested
+        // candidate a distinct volume threshold without an unbounded retry
+        // loop once the pool exceeds the old nine-value table.
+        let min_rel_volume = candidate_pct(attempt, 25, MIN_REL_VOLUME_BOUNDS.0, MIN_REL_VOLUME_BOUNDS.1);
+        attempt = attempt.wrapping_add(1);
         let candidate = StrategyParams {
             direction: base.direction,
-            grid_lookback,
-            grid_intervals: rng.random_range(GRID_INTERVALS_MIN..=GRID_INTERVALS_MAX),
-            exit_mode: base.exit_mode,
+            entry_family: match attempt % 6 {
+                0 => crate::hypotheses::EntryFamily::Donchian,
+                1 => crate::hypotheses::EntryFamily::EmaMomentum,
+                2 => crate::hypotheses::EntryFamily::VolatilityVolume,
+                3 => crate::hypotheses::EntryFamily::DonchianEma,
+                4 => crate::hypotheses::EntryFamily::DonchianVolume,
+                _ => crate::hypotheses::EntryFamily::EmaVolume,
+            },
+            exit_model: match attempt % 2 {
+                0 => crate::hypotheses::ExitModel::FixedBracket,
+                _ => crate::hypotheses::ExitModel::AtrBracket,
+            },
             stop_loss_pct,
             take_profit_pct,
-            trailing_activation_pct,
-            trailing_stop_pct,
+            trailing_activation_pct: base.trailing_activation_pct,
+            trailing_stop_pct: base.trailing_stop_pct,
             min_rel_volume,
-            fast_sma_period,
-            slow_sma_period,
+            donchian_lookback: ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0
+                + candidate_index(attempt, 26, ENTRY_DONCHIAN_LOOKBACK_BOUNDS.1 - ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0 + 1),
+            entry_ema_fast: ENTRY_EMA_FAST_BOUNDS.0
+                + candidate_index(attempt, 34, ENTRY_EMA_FAST_BOUNDS.1 - ENTRY_EMA_FAST_BOUNDS.0 + 1),
+            entry_ema_slow: ENTRY_EMA_SLOW_BOUNDS.0
+                + candidate_index(attempt, 35, ENTRY_EMA_SLOW_BOUNDS.1 - ENTRY_EMA_SLOW_BOUNDS.0 + 1),
+            atr_period: ATR_PERIOD_BOUNDS.0
+                + candidate_index(attempt, 27, ATR_PERIOD_BOUNDS.1 - ATR_PERIOD_BOUNDS.0 + 1),
+            atr_regime_period: ATR_REGIME_PERIOD_BOUNDS.0
+                + candidate_index(attempt, 28, ATR_REGIME_PERIOD_BOUNDS.1 - ATR_REGIME_PERIOD_BOUNDS.0 + 1),
+            efficiency_period: EFFICIENCY_PERIOD_BOUNDS.0
+                + candidate_index(attempt, 29, EFFICIENCY_PERIOD_BOUNDS.1 - EFFICIENCY_PERIOD_BOUNDS.0 + 1),
+            ema_period: EMA_PERIOD_BOUNDS.0
+                + candidate_index(attempt, 30, EMA_PERIOD_BOUNDS.1 - EMA_PERIOD_BOUNDS.0 + 1),
+            vwap_window: VWAP_WINDOW_BOUNDS.0
+                + candidate_index(attempt, 31, VWAP_WINDOW_BOUNDS.1 - VWAP_WINDOW_BOUNDS.0 + 1),
+            volatility_band_period: VOLATILITY_BAND_PERIOD_BOUNDS.0
+                + candidate_index(attempt, 32, VOLATILITY_BAND_PERIOD_BOUNDS.1 - VOLATILITY_BAND_PERIOD_BOUNDS.0 + 1),
+            volume_multiplier: candidate_pct(attempt, 33, VOLUME_MULTIPLIER_BOUNDS.0, VOLUME_MULTIPLIER_BOUNDS.1),
         };
         let key = serde_json::to_string(&candidate).unwrap_or_default();
         if seen.insert(key) {
@@ -591,7 +632,7 @@ pub fn generate_ranked_proposals_with_history(
                     DEFAULT_TESTING_BALANCE,
                     tr_data::EXECUTION_ALLOCATION,
                     tr_data::BACKTEST_SLIPPAGE_BPS,
-                    0.0,
+                    tr_data::EXECUTION_COMMISSION,
                     &entry_mask,
                     None,
                     None,
@@ -599,9 +640,8 @@ pub fn generate_ranked_proposals_with_history(
             };
             let qualifies = is_promotion_eligible(&res);
             let score = if qualifies {
-                // Highest PnL wins inside the hard drawdown gate. Drawdown is
-                // only a deterministic tie-breaker.
-                res.total_return_pct - res.max_drawdown * 1e-6
+                // Highest positive PnL wins. Drawdown is informational.
+                res.total_return_pct
             } else {
                 -1000.0
             };
@@ -615,18 +655,31 @@ pub fn generate_ranked_proposals_with_history(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Trade;
 
     fn result(direction: TradeDirection, return_pct: f64) -> BacktestResult {
         BacktestResult {
             symbol: "BTCUSDT".into(),
             interval: 4,
             params: StrategyParams { direction, ..Default::default() },
-            trades: Vec::new(),
+            trades: vec![Trade {
+                entry_time: "1".into(),
+                exit_time: "2".into(),
+                entry_price: 100.0,
+                exit_price: 101.0,
+                qty: 1.0,
+                gross_pnl: 1.0,
+                costs: 0.0,
+                net_pnl: 1.0,
+                return_pct: 1.0,
+                reason: "TAKE_PROFIT".into(),
+                strategy_snapshot: None,
+            }],
             total_return_pct: return_pct,
             win_rate: 50.0,
             profit_factor: 1.0,
             max_drawdown: 5.0,
-            total_trades: 4,
+            total_trades: 20,
             sharpe: 0.0,
             ending_equity: 100.0 + return_pct,
             funding_pnl: 0.0,
@@ -647,12 +700,24 @@ mod tests {
             symbol: "MRNA-USD".to_string(),
             interval: STRATEGY_INTERVALS[0],
             params: StrategyParams::default(),
-            trades: Vec::new(),
+            trades: vec![Trade {
+                entry_time: "1".into(),
+                exit_time: "2".into(),
+                entry_price: 100.0,
+                exit_price: 101.0,
+                qty: 1.0,
+                gross_pnl: 1.0,
+                costs: 0.0,
+                net_pnl: 1.0,
+                return_pct: 1.0,
+                reason: "TAKE_PROFIT".into(),
+                strategy_snapshot: None,
+            }],
             total_return_pct: 4.5,
             win_rate: 85.0,
             profit_factor: 2.2,
             max_drawdown: 1.75,
-            total_trades: 6,
+            total_trades: 1,
             sharpe: 1.8,
             ending_equity: 104.5,
             funding_pnl: 0.0,
@@ -668,9 +733,6 @@ mod tests {
         assert!((lower_win_rate.max_drawdown_pct - 1.75).abs() < 1e-9);
 
         res.win_rate = 85.0;
-        res.max_drawdown = MAX_PROMOTION_DRAWDOWN_PCT;
-        let drawdown_boundary = evaluate_alpha_strat_qualification(&res);
-        assert!(!drawdown_boundary.qualified, "15% drawdown is not below the winner limit");
     }
 
     #[test]
@@ -678,21 +740,13 @@ mod tests {
         let base = StrategyParams::default();
         let candidates = generate_technical_informed_candidates(512, &base, None, &[]);
         assert_eq!(candidates.len(), 512);
-        assert!(candidates.iter().any(|c| c.grid_intervals >= 13 && c.grid_intervals <= GRID_INTERVALS_MAX));
-        assert!(candidates.iter().any(|c| c.grid_intervals == 7 || c.grid_intervals == 9));
-        assert!(candidates.iter().any(|c| c.grid_lookback > 45 && c.grid_lookback <= GRID_LOOKBACK_MAX));
-        // Exit percentages are deliberately not searched: ATR14 sets both
-        // distances at entry under the production 1.5R blueprint.
-        assert!(candidates.iter().all(|c| (c.stop_loss_pct - 0.015).abs() < f64::EPSILON));
-        assert!(candidates.iter().all(|c| (c.take_profit_pct - 0.015).abs() < f64::EPSILON));
-        assert!(candidates.iter().all(|c| (c.trailing_stop_pct - 0.015).abs() < f64::EPSILON));
-        assert!(candidates.iter().any(|c| c.min_rel_volume <= 0.25));
-        assert!(candidates.iter().any(|c| c.min_rel_volume >= 1.25));
-        assert!(candidates.iter().all(|c| {
-            (SMA_PERIOD_MIN..=SMA_PERIOD_MAX).contains(&c.fast_sma_period)
-                && (SMA_PERIOD_MIN..=SMA_PERIOD_MAX).contains(&c.slow_sma_period)
-                && c.fast_sma_period < c.slow_sma_period
-        }));
+        assert!(candidates.iter().all(|c| (0.002..=0.120).contains(&c.stop_loss_pct)));
+        assert!(candidates.iter().all(|c| (0.0014..=0.126).contains(&c.take_profit_pct)));
+        assert!(candidates.iter().all(|c| c.exit_model != crate::hypotheses::ExitModel::FixedBracket
+            || c.trailing_stop_pct == base.trailing_stop_pct));
+        assert!(candidates.iter().all(|c| (0.1..=2.0).contains(&c.min_rel_volume)));
+        assert!(candidates.iter().all(|c| (2..=45).contains(&c.donchian_lookback)));
+        assert!(candidates.iter().all(|c| (4..=14).contains(&c.atr_period)));
     }
 
     #[test]
@@ -708,11 +762,20 @@ mod tests {
     }
 
     #[test]
+    fn randomized_candidates_vary_across_search_dimensions() {
+        let base = StrategyParams::default();
+        let candidates = generate_technical_informed_candidates(512, &base, None, &[]);
+        let distinct = |values: Vec<String>| values.into_iter().collect::<HashSet<_>>().len();
+        assert!(distinct(candidates.iter().map(|p| p.stop_loss_pct.to_bits().to_string()).collect()) > 1);
+        assert!(distinct(candidates.iter().map(|p| p.atr_period.to_string()).collect()) > 1);
+        assert!(distinct(candidates.iter().map(|p| p.volume_multiplier.to_bits().to_string()).collect()) > 1);
+    }
+
+    #[test]
     fn long_only_warm_starts_remain_long_candidates() {
         let base = StrategyParams::default();
-        let long_seeds = (0..16)
-            .map(|i| StrategyParams { grid_lookback: 5 + i, direction: TradeDirection::Long, ..base.clone() })
-            .collect::<Vec<_>>();
+        let long_seeds =
+            (0..16).map(|_| StrategyParams { direction: TradeDirection::Long, ..base.clone() }).collect::<Vec<_>>();
         let candidates = generate_technical_informed_candidates(16, &base, None, &long_seeds);
         assert_eq!(candidates.len(), 16);
         assert!(candidates.iter().all(|p| p.direction == TradeDirection::Long));
@@ -729,9 +792,77 @@ mod tests {
         let bars = (0..8)
             .map(|i| Bar::new(i * 60, 100.0 + i as f64, 101.0 + i as f64, 99.0 + i as f64, 100.5 + i as f64, 1.0))
             .collect::<Vec<_>>();
-        let completed = resolve_interval_bars(&bars, None, 4);
+        let completed = resolve_interval_bars(&bars, None, STRATEGY_INTERVALS[0]);
         assert_eq!(completed.len(), 1);
         assert_eq!(completed[0].ts, 0);
         assert_eq!(completed[0].close, 103.5);
+    }
+
+    #[test]
+    fn promotion_scores_completed_campaigns_not_individual_partial_fills() {
+        let mut result = BacktestResult {
+            symbol: "BTCUSDT".into(),
+            interval: 4,
+            params: StrategyParams::default(),
+            trades: vec![
+                Trade {
+                    entry_time: "100".into(),
+                    exit_time: "200".into(),
+                    entry_price: 100.0,
+                    exit_price: 101.0,
+                    qty: 0.5,
+                    gross_pnl: 1.0,
+                    costs: 0.0,
+                    net_pnl: 1.0,
+                    return_pct: 1.0,
+                    reason: "TP1".into(),
+                    strategy_snapshot: None,
+                },
+                Trade {
+                    entry_time: "100".into(),
+                    exit_time: "300".into(),
+                    entry_price: 100.0,
+                    exit_price: 98.0,
+                    qty: 0.5,
+                    gross_pnl: -2.0,
+                    costs: 0.0,
+                    net_pnl: -2.0,
+                    return_pct: -2.0,
+                    reason: "STOP".into(),
+                    strategy_snapshot: None,
+                },
+            ],
+            total_return_pct: 0.1,
+            win_rate: 50.0,
+            profit_factor: 0.5,
+            max_drawdown: 2.0,
+            total_trades: 2,
+            sharpe: 0.0,
+            ending_equity: 100.1,
+            funding_pnl: 0.0,
+        };
+        assert!(!is_promotion_eligible(&result));
+
+        result.trades[1].net_pnl = 0.5;
+        assert!(is_promotion_eligible(&result));
+    }
+
+    #[test]
+    fn summary_only_result_cannot_be_promoted() {
+        let result = BacktestResult {
+            symbol: "BTCUSDT".into(),
+            interval: 4,
+            params: StrategyParams::default(),
+            trades: Vec::new(),
+            total_return_pct: 1.0,
+            win_rate: 100.0,
+            profit_factor: 99.9,
+            max_drawdown: 0.0,
+            total_trades: 1,
+            sharpe: 0.0,
+            ending_equity: 101.0,
+            funding_pnl: 0.0,
+        };
+        assert!(!is_promotion_eligible(&result));
     }
 }

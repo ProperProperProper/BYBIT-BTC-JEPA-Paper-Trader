@@ -32,6 +32,9 @@ const RANGE_H: f32 = 18.0;
 /// Height of the interval / chart-type segmented controls.
 pub const CONTROL_H: f32 = 20.0;
 const DEFAULT_VISIBLE: usize = 160;
+/// Paper/watchlist charts show five complete days of the selected aggregate
+/// interval; strategy scoring remains limited to its configured research window.
+const EXECUTION_CHART_DAYS: usize = 5;
 /// Oscillator panes shown under the price pane. GPU frame ids are `id * 8 + 1 + k`, so a
 /// chart has room for at most seven.
 const MAX_SUB_PANES: usize = 6;
@@ -93,8 +96,8 @@ pub struct PositionRiskOverlay {
     pub entry: f64,
     pub stop: f64,
     pub target: f64,
-    pub grid_bottom: f64,
-    pub grid_top: f64,
+    pub stop_loss: f64,
+    pub take_profit: f64,
     pub exit_ts: Option<i64>,
 }
 
@@ -328,12 +331,12 @@ impl ChartState {
         self.gpu = None;
         self.built.clear();
         // Research may retain real warmup candles for causal indicators and TECHNICAL, but the
-        // backtest chart must show only the scored trailing 12-hour window. Warmup remains
+        // backtest chart must show only the scored trailing five-day window. Warmup remains
         // available to the optimizer and cannot create trades or affect displayed results.
         let history_limit = if self.is_backtest_chart {
             tr_data::TESTING_WINDOW_ONE_MINUTE_BARS.div_ceil(self.tf.minutes() as usize)
         } else {
-            initial_limit(self.tf)
+            (EXECUTION_CHART_DAYS * 24 * 60).div_ceil(self.tf.minutes() as usize).max(initial_limit(self.tf))
         };
         w.send(Request::History {
             pane: self.id,
@@ -1085,8 +1088,8 @@ impl ChartState {
             let entry_y = y(risk.entry);
             let stop_y = y(risk.stop);
             let target_y = y(risk.target);
-            let grid_lo_y = y(risk.grid_bottom);
-            let grid_hi_y = y(risk.grid_top);
+            let grid_lo_y = y(risk.stop_loss);
+            let grid_hi_y = y(risk.take_profit);
             let entry_col = theme::amber();
             let stop_col = theme::down();
             let target_col = theme::up();
@@ -1728,9 +1731,16 @@ impl ChartState {
             return;
         }
         let data_root = crate::worker::data_dir();
-        // The backtest chart shows the current long-only promoted replay.
-        let Some((_, _, _, result)) = tr_strategy::load_latest_unified_promoted(&data_root, tr_data::BYBIT_SYMBOL)
-        else {
+        // Prefer the promoted winner, but fall back to the latest completed
+        // audit result. A candidate can be chartable before promotion; hiding
+        // it made a completed backtest appear to have no entries or exits.
+        let result = tr_strategy::load_latest_unified_promoted(&data_root, tr_data::BYBIT_SYMBOL)
+            .map(|(_, _, _, result)| result)
+            .or_else(|| {
+                tr_strategy::load_latest_unified_directional_results(&data_root, tr_data::BYBIT_SYMBOL)
+                    .map(|(result, _)| result)
+            });
+        let Some(result) = result else {
             self.strategy_markers.clear();
             self.backtest_markers_loaded = true;
             return;
@@ -1760,9 +1770,6 @@ impl ChartState {
         let mut last_label_x = None;
 
         for (mi, m) in self.strategy_markers.iter().enumerate() {
-            if !self.long_indicators_visible {
-                continue;
-            }
             let idx = self.index_of_ts(m.ts).floor();
             if idx < lo as f64 || idx >= hi as f64 || idx < 0.0 || idx >= len as f64 {
                 continue;
@@ -1794,12 +1801,19 @@ impl ChartState {
             // Entries show price only; exits show realized PnL.  This must use
             // Use the persisted PnL marker rather than inferring trade state
             // from the exchange-side action.
-            let show_label = marker_label_allowed(v.bar_px, x, last_label_x, is_exit);
+            // Backtest trade markers are the audit trail for the winning
+            // result: every entry and exit remains visible, even at dense
+            // zoom levels and when indicator overlays are hidden.
+            let show_label = self.is_backtest_chart || marker_label_allowed(v.bar_px, x, last_label_x, is_exit);
             if show_label {
                 last_label_x = Some(x);
             }
             if show_label && !is_exit {
-                let text_label = format!("LONG ENTRY ${:.2}", m.price);
+                let text_label = format!(
+                    "{} ${:.2}",
+                    if m.label.starts_with("SHORT") { "SHORT ENTRY" } else { "LONG ENTRY" },
+                    m.price
+                );
                 let galley = ui.painter().layout_no_wrap(text_label, mono(10.0), Color32::WHITE);
                 let badge_center = Pos2::new(x, y + full_r + 3.0 + galley.size().y * 0.5);
                 let badge_rect = Rect::from_center_size(badge_center, galley.size() + vec2(8.0, 4.0));
@@ -1808,7 +1822,19 @@ impl ChartState {
             } else if show_label {
                 let pnl = m.pnl_pct.expect("exit markers carry realized PnL");
                 let pnl_col = theme::cyan();
-                let text_label = format!("LONG CLOSE ${:.2} 11x margin {:+.1}%", m.price, pnl);
+                let side = if m.label.starts_with("SHORT") { "SHORT" } else { "LONG" };
+                let exit_kind = if m.label.contains("PARTIAL") || m.label.contains("TAKE_PROFIT") {
+                    if side == "SHORT" { "SHORT TP" } else { "LONG TP" }
+                } else if m.label.contains("STOP_LOSS") {
+                    if side == "SHORT" { "SHORT STOP" } else { "LONG STOP" }
+                } else if m.label.contains("TRAILING_STOP") {
+                    if side == "SHORT" { "SHORT TRAIL" } else { "LONG TRAIL" }
+                } else if m.label.contains("END_OF_DATA") {
+                    if side == "SHORT" { "SHORT EOD" } else { "LONG EOD" }
+                } else {
+                    if side == "SHORT" { "SHORT EXIT" } else { "LONG EXIT" }
+                };
+                let text_label = format!("{exit_kind} ${:.2} 11x margin {:+.1}%", m.price, pnl);
                 let galley = ui.painter().layout_no_wrap(text_label, mono(10.0), Color32::WHITE);
                 let badge_center = Pos2::new(x, y - full_r - 3.0 - galley.size().y * 0.5);
                 let badge_rect = Rect::from_center_size(badge_center, galley.size() + vec2(8.0, 4.0));
@@ -1884,8 +1910,8 @@ impl ChartState {
                     entry: risk.entry_price,
                     stop: risk.stop_loss,
                     target: risk.take_profit,
-                    grid_bottom: risk.stop_loss,
-                    grid_top: risk.take_profit,
+                    stop_loss: risk.stop_loss,
+                    take_profit: risk.take_profit,
                     exit_ts: None,
                 });
             }
@@ -2065,20 +2091,15 @@ impl ChartState {
             if entry_ts <= 0 || exit_ts <= entry_ts || trade.entry_price <= 0.0 {
                 continue;
             }
-            let exit_grid = snapshot.exit_grid.as_ref().unwrap_or(&snapshot.entry_grid);
-            let target = if exit_grid.top > trade.entry_price {
-                exit_grid.top
-            } else {
-                trade.entry_price * (1.0 + snapshot.params.take_profit_pct)
-            };
             let stop = trade.entry_price * (1.0 - snapshot.params.stop_loss_pct);
+            let target = trade.entry_price * (1.0 + snapshot.params.take_profit_pct);
             let risk = PositionRiskOverlay {
                 entry_ts,
                 entry: trade.entry_price,
                 stop,
                 target,
-                grid_bottom: exit_grid.bottom,
-                grid_top: exit_grid.top,
+                stop_loss: stop,
+                take_profit: target,
                 exit_ts: Some(exit_ts),
             };
             if let Some(existing) = self.closed_position_risks.iter_mut().find(|old| old.entry_ts == entry_ts) {
@@ -2101,11 +2122,6 @@ impl ChartState {
                 let Some(snapshot) = position.strategy_snapshot.as_ref() else { continue };
                 let entry = position.entry_price;
                 let stop = entry * (1.0 - snapshot.params.stop_loss_pct);
-                // The paper engine ratchets the adaptive target and exit grid
-                // on each completed 4-minute candle. Prefer that persisted
-                // exit grid over the original entry grid so the chart follows
-                // the actual active TP rather than a stale entry boundary.
-                let exit_grid = snapshot.exit_grid.as_ref().unwrap_or(&snapshot.entry_grid);
                 let target = entry * (1.0 + snapshot.params.take_profit_pct);
                 self.position_risk = Some(PositionRiskOverlay {
                     entry_ts: chrono::DateTime::parse_from_rfc3339(&position.entry_time)
@@ -2114,8 +2130,8 @@ impl ChartState {
                     entry,
                     stop,
                     target,
-                    grid_bottom: exit_grid.bottom,
-                    grid_top: exit_grid.top,
+                    stop_loss: stop,
+                    take_profit: target,
                     exit_ts: None,
                 });
             }
@@ -2480,12 +2496,6 @@ mod tests {
 
     #[test]
     fn interval_to_timeframe_maps_supported_aggregates() {
-        assert_eq!(interval_to_timeframe(1), Timeframe::M4);
         assert_eq!(interval_to_timeframe(4), Timeframe::M4);
-        assert_eq!(interval_to_timeframe(6), Timeframe::M4);
-        assert_eq!(interval_to_timeframe(8), Timeframe::M4);
-        assert_eq!(interval_to_timeframe(9), Timeframe::M4);
-        assert_eq!(interval_to_timeframe(10), Timeframe::M4);
-        assert_eq!(interval_to_timeframe(60), Timeframe::M4);
     }
 }

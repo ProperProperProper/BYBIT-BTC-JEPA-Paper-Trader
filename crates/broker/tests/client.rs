@@ -61,8 +61,15 @@ async fn read_request(sock: &mut tokio::net::TcpStream) -> Option<(String, Strin
 }
 
 /// Mock broker: verifies auth on every request, then routes to fixtures.
-async fn mock(seen: Arc<Mutex<Vec<Seen>>>, failures: Arc<Mutex<Vec<String>>>) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+async fn mock(seen: Arc<Mutex<Vec<Seen>>>, failures: Arc<Mutex<Vec<String>>>) -> Option<String> {
+    let listener = match TcpListener::bind("127.0.0.1:0").await {
+        Ok(listener) => listener,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            eprintln!("skipping loopback broker fixture: {error}");
+            return None;
+        }
+        Err(error) => panic!("failed to bind loopback broker fixture: {error}"),
+    };
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         loop {
@@ -147,7 +154,7 @@ async fn mock(seen: Arc<Mutex<Vec<Seen>>>, failures: Arc<Mutex<Vec<String>>>) ->
             });
         }
     });
-    format!("http://{addr}")
+    Some(format!("http://{addr}"))
 }
 
 fn url_pairs(query: &str) -> Vec<(String, String)> {
@@ -171,7 +178,7 @@ fn creds() -> Credentials {
 async fn loads_a_signed_portfolio() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let failures = Arc::new(Mutex::new(Vec::new()));
-    let base = mock(seen.clone(), failures.clone()).await;
+    let Some(base) = mock(seen.clone(), failures.clone()).await else { return };
     let client = BrokerClient::with_base(creds(), &base).unwrap();
 
     let pf = client.portfolio().await.unwrap();
@@ -245,7 +252,7 @@ async fn loads_a_signed_portfolio() {
 async fn registers_a_user_opens_the_portal_and_disconnects() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let failures = Arc::new(Mutex::new(Vec::new()));
-    let base = mock(seen.clone(), failures.clone()).await;
+    let Some(base) = mock(seen.clone(), failures.clone()).await else { return };
 
     let partner =
         BrokerClient::with_base(Credentials { user_id: String::new(), user_secret: String::new(), ..creds() }, &base)

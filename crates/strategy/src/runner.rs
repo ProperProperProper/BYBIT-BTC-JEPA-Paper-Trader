@@ -10,8 +10,11 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+use crate::agents::AgentOrchestrator;
 use crate::bot::PaperTradingBot;
-use crate::model::{MarketSessionPhase, PaperPosition, SignalAlert, StrategyParams, Trade};
+use crate::model::{
+    BacktestResult, MarketSessionPhase, PaperPosition, PromotionGate, SignalAlert, StrategyParams, Trade,
+};
 
 /// Snapshot of the autonomous bot state for UI rendering and status inspection.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -40,12 +43,14 @@ pub struct BotSnapshot {
     pub backtest_cycle_status: String,
     pub top_six_candidates: Vec<crate::model::BacktestResult>,
     pub status_message: String,
+    pub staged_research: crate::staged_telemetry::StagedResearchTelemetry,
     pub last_tick_ts: i64,
     pub tick_count: u64,
+    pub agent_state: crate::agents::SharedAgentState,
 }
 
 impl BotSnapshot {
-    pub fn from_bot(bot: &PaperTradingBot, tick_count: u64) -> Self {
+    pub fn from_bot(bot: &PaperTradingBot, tick_count: u64, agent_state: crate::agents::SharedAgentState) -> Self {
         Self {
             running: bot.running,
             active_symbol: bot.active_symbol.clone(),
@@ -71,19 +76,28 @@ impl BotSnapshot {
             backtest_cycle_status: bot.backtest_cycle_status.clone(),
             top_six_candidates: bot.top_six_candidates.clone(),
             status_message: bot.status_message.clone(),
+            staged_research: bot.staged_research.clone(),
             last_tick_ts: chrono::Utc::now().timestamp(),
             tick_count,
+            agent_state,
         }
     }
 }
 
 /// Commands sent to the background unattended bot runner.
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum BotCommand {
     Start,
     Stop,
     SwitchSymbol(String),
-    PromoteWinner { symbol: String, interval: usize, params: StrategyParams },
+    PromoteWinner {
+        symbol: String,
+        interval: usize,
+        params: StrategyParams,
+        result: BacktestResult,
+        gate: PromotionGate,
+    },
     SetParams(StrategyParams),
     TriggerBacktest,
     DiscoverUniverse,
@@ -115,7 +129,7 @@ impl PaperTradingRunner {
                             bot.stop();
                             bot.status_message = "Paper runner already active; second instance blocked".into();
                             tracing::error!(path = %lock_path.display(), "Refusing to start a second paper runner");
-                            let snapshot = Arc::new(RwLock::new(BotSnapshot::from_bot(&bot, 0)));
+                            let snapshot = Arc::new(RwLock::new(BotSnapshot::from_bot(&bot, 0, Default::default())));
                             return Self { cmd_tx, snapshot };
                         }
                     }
@@ -125,7 +139,7 @@ impl PaperTradingRunner {
                     bot.stop();
                     bot.status_message = format!("Paper runner lock unavailable: {error}");
                     tracing::error!(%error, path = %lock_path.display(), "Refusing to start paper runner");
-                    let snapshot = Arc::new(RwLock::new(BotSnapshot::from_bot(&bot, 0)));
+                    let snapshot = Arc::new(RwLock::new(BotSnapshot::from_bot(&bot, 0, Default::default())));
                     return Self { cmd_tx, snapshot };
                 }
             };
@@ -140,7 +154,9 @@ impl PaperTradingRunner {
             tracing::error!("Failed to initialize persistent paper state: {e:#}");
         }
 
-        let initial_snapshot = BotSnapshot::from_bot(&bot, 0);
+        let mut agents = AgentOrchestrator::default();
+        agents.step(bot.running, !bot.positions.is_empty(), false);
+        let initial_snapshot = BotSnapshot::from_bot(&bot, 0, agents.state.clone());
         let snapshot = Arc::new(RwLock::new(initial_snapshot));
         let snapshot_clone = snapshot.clone();
 
@@ -191,8 +207,8 @@ impl PaperTradingRunner {
                                             tracing::info!("Unattended Runner: Switched symbol to {}", sym);
                                         }
                                     }
-                                    BotCommand::PromoteWinner { symbol, interval, params } => {
-                                        if let Err(e) = bot.promote_winner(&symbol, interval, params) {
+                                    BotCommand::PromoteWinner { symbol, interval, params, result, gate } => {
+                                        if let Err(e) = bot.promote_winner(&symbol, interval, params, &result, &gate) {
                                             tracing::warn!("Failed to promote winner for {}: {}", symbol, e);
                                         } else {
                                             tracing::info!("Unattended Runner: Promoted winner for {} ({}m)", symbol, interval);
@@ -214,7 +230,8 @@ impl PaperTradingRunner {
                                         let _ = bot.tick().await;
                                     }
                                 }
-                                let snap = BotSnapshot::from_bot(&bot, tick_count);
+                                agents.step(bot.running, !bot.positions.is_empty(), false);
+                                let snap = BotSnapshot::from_bot(&bot, tick_count, agents.state.clone());
                                 if let Ok(mut lock) = snapshot_clone.write() {
                                     *lock = snap;
                                 }
@@ -226,7 +243,8 @@ impl PaperTradingRunner {
                                         tracing::warn!("Bot tick error: {}", e);
                                     }
 
-                                let snap = BotSnapshot::from_bot(&bot, tick_count);
+                                agents.step(bot.running, !bot.positions.is_empty(), false);
+                                let snap = BotSnapshot::from_bot(&bot, tick_count, agents.state.clone());
                                 if let Ok(mut lock) = snapshot_clone.write() {
                                     *lock = snap;
                                 }
@@ -259,9 +277,18 @@ impl PaperTradingRunner {
         let _ = self.cmd_tx.send(BotCommand::SwitchSymbol(symbol.to_string()));
     }
 
-    /// Promotes an optimized winner into live paper trading.
-    pub fn promote_winner(&self, symbol: &str, interval: usize, params: StrategyParams) {
-        let _ = self.cmd_tx.send(BotCommand::PromoteWinner { symbol: symbol.to_string(), interval, params });
+    /// Requests promotion of a qualified backtest winner into paper trading.
+    /// Raw parameters alone cannot be submitted through the runner.
+    pub fn promote_winner(
+        &self,
+        symbol: &str,
+        interval: usize,
+        params: StrategyParams,
+        result: BacktestResult,
+        gate: PromotionGate,
+    ) {
+        let _ =
+            self.cmd_tx.send(BotCommand::PromoteWinner { symbol: symbol.to_string(), interval, params, result, gate });
     }
 
     /// Triggers a manual BTCUSDT data/strategy refresh.

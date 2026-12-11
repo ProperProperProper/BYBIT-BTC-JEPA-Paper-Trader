@@ -121,7 +121,7 @@ impl TerminalApp {
         p.rect_filled(badge, 10.0, fill);
         p.galley(badge.center() - badge_text.size() / 2.0, badge_text, Color32::WHITE);
         let tip = if live_mode {
-            "Paper-only validation: live order placement is disabled until 12 hours of solid paper data."
+            "Paper-only validation: live order placement is disabled until the five-day paper window is complete and explicitly authorized."
         } else {
             "PAPER ONLY: Bybit BTCUSDT perpetual; live order placement is disabled."
         };
@@ -519,7 +519,7 @@ impl TerminalApp {
 
     // ---- sidebar -------------------------------------------------------------------------
 
-    /// Source-list sidebar: watchlist, markets and Congress sections. `rect` is the full
+    /// Source-list sidebar: watchlist and markets sections. `rect` is the full
     /// sidebar (it slides in from the left, so it may extend past the window edge).
     pub(super) fn sidebar(&mut self, ui: &mut Ui, rect: Rect) -> Vec<SidebarCmd> {
         let mut out = Vec::new();
@@ -607,7 +607,7 @@ impl TerminalApp {
             section(ui, "Quantitative Engine");
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("●").font(mono(10.0)).color(theme::up()));
-                ui.label(RichText::new("GRID_OPEN_CROSS (PGRID)").font(mono(10.5)).strong().color(theme::amber()));
+                ui.label(RichText::new("CAUSAL BREAKOUT").font(mono(10.5)).strong().color(theme::amber()));
                 ui.label(RichText::new("·").color(theme::muted()));
                 ui.label(RichText::new("LIVE PAPER").font(mono(10.0)).color(theme::up()));
             });
@@ -618,7 +618,7 @@ impl TerminalApp {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Sweep Engine:").font(ui_font(10.0)).color(theme::muted()));
                 ui.label(
-                    RichText::new("1m-derived Bybit BTCUSDT 4m engine · paper + live mirror")
+                    RichText::new("1m-derived Bybit BTCUSDT 4m engine · paper-only")
                         .font(mono(9.5))
                         .color(theme::text()),
                 );

@@ -6,21 +6,20 @@ Updated: 2026-12-10, migration pass completed
 
 This handoff applies only to:
 
-`/Users/local.local/Projects/BYBIT-BTC-Long-Alpha-Momentum-Trader`
+`/Users/local.local/Projects/BYBIT-BTC-Unified-Grid-Trader`
 
-The current execution contract is long-only 4-minute causal trading,
-completed-candle decisions only, real Bybit BTCUSDT data, one position, shared
-local `PaperOrderEngine`, paper-only operation, and disabled live order
-placement.
+The current execution contract is 4-minute causal BTCUSDT trading, completed-
+candle decisions only, real Bybit data, one position, shared local
+`PaperOrderEngine`, paper-only operation, and disabled live order placement.
 
 ## Completed
 
 - Shared `PaperOrderEngine` is used by paper, backtest, replay, and optimizer paths.
 - Direct event-stream parity tests exist for order placement, TP1, stop, breakeven, trailing, cancellation, EOD, and restart/orphan reconciliation.
 - Long workspace tests, formatting, check, clippy with warnings denied, and release builds have passed during prior validation.
-- Active JEPA/AI/Yahoo/Congress execution paths are removed or disabled.
-- Generated site artifacts and stale Congress/demo content were removed.
-- QFEX data provider was removed from the long project and active symbol normalization migrated to Bybit-only normalization.
+- Active external-research and unrelated-market execution paths are removed or disabled.
+- Generated site artifacts and unrelated demo content were removed.
+- The active data provider and symbol normalization are Bybit BTCUSDT-only.
 - SMA optimizer variation and stale PGRID/SMA chart injection were removed.
 - The desktop app's active account/order/portfolio callers now use the BTC account boundary in `app/src/app/btc_account.rs`.
 - Remaining direct broker references are limited to the explicitly retained `BrokerClient`/throttle adapter used for optional live reconciliation and order placement.

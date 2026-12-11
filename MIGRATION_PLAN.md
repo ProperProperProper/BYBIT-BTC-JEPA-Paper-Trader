@@ -1,14 +1,14 @@
-# Documentation of the BTC Long Migration
+# Documentation of the BTCUSDT strategy migration
 
 This file records the completed migration audit for this repository. It is not
 an active deletion checklist.
 
 ## Current product boundary
 
-- Project: `BYBIT-BTC-Long-Alpha-Momentum-Trader` only.
+- Project: `BYBIT-BTC-Unified-Grid-Trader` only.
 - Instrument: Bybit `BTCUSDT` linear perpetual.
-- Direction: long-only. Short candidates, short positions, reversals, and
-  long/short pairing are not active product behavior.
+- Direction: the configured BTCUSDT direction; long and short use the same
+  causal contract and are never paired or reversed while a position is open.
 - Interval: one locally aggregated `4m` strategy series from persisted real
   Bybit `1m` candles.
 - Execution: causal completed-candle signals, next-candle paper fills, one
@@ -23,16 +23,18 @@ volume confirmation, fee/slippage hurdle, and quantity floor. Grid levels, SMA
 crosses, pivots, JEPA/AI masks, prompts, and internet research do not authorize
 entries.
 
-The active exit path is the shared ATR14 paper-order state machine: 1.5 ATR hard
-stop, fee-covered TP1 scale-out when quantity permits, breakeven amendment,
-completed-close trailing, cancellation, end-of-data handling, and restart
-reconciliation. Stored target-grid geometry is compatibility/chart state; grid
-crossings are not independent signal triggers.
+The active exit path is the shared ATR14 paper-order state machine: directional
+stop/target bracket, conservative collision ordering, cancellation, end-of-data
+handling, and restart reconciliation. Grid crossings are not independent signal
+or exit triggers.
 
-The optimizer uses the same causal replay contract as paper execution, searches
-the fixed 4m interval, scores the trailing 12 hours plus indicator warmup, and
-promotes only a profitable long result below the 15% drawdown limit. A cleared
-or unqualified research store does not authorize paper entry.
+The canonical optimizer uses the same causal replay contract as paper
+execution, searches the fixed 4m interval, scores the trailing five days plus
+indicator warmup, and promotes only an exact paper-compatible result that
+passes its evidence gate. The BTC staged path additionally requires untouched
+OOS evidence with at least 20 campaigns, positive return, PF >= 1, DD <= 20%,
+and strict baseline improvement. A cleared or unqualified research store does
+not authorize paper entry.
 
 ## Intentionally retained compatibility code
 
@@ -50,7 +52,7 @@ The following are retained because the desktop shell and tests still use them:
 
 These are compatibility surfaces, not alternate strategy authorities. Removing
 them would require a separate type-boundary refactor and is not necessary for
-the current long-only application to run correctly.
+the current BTCUSDT application to run correctly.
 
 ## Validation commands
 
@@ -66,7 +68,7 @@ cargo build --workspace --release
 For a macOS deployment, close the installed app first, build the release binary,
 run `./scripts/bundle-macos.sh`, verify the bundle with
 `cargo xtask verify-macos`, copy it to
-`/Applications/Bybit BTC Long Alpha Momentum Trader.app`, and verify the
+`/Applications/Bybit BTC Unified Grid Trader.app`, and verify the
 installed bundle again.
 
 ## Evidence limitation
