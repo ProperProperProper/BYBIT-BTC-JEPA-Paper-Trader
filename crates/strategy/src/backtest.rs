@@ -67,8 +67,11 @@ fn causal_bbo_fill(
     let bbo =
         snapshots.partition_point(|snapshot| snapshot.ts <= ts).checked_sub(1).and_then(|index| snapshots.get(index));
     match bbo.filter(|snapshot| ts.saturating_sub(snapshot.ts) <= MAX_HISTORICAL_BBO_AGE_SECONDS) {
-        Some(snapshot) if is_buy => snapshot.ask,
-        Some(snapshot) => snapshot.bid,
+        // Historical BBOs are the reference quote, not a free fill. Apply the
+        // same adverse impact used by the paper executor so replay and paper
+        // cannot diverge merely because a quote snapshot is available.
+        Some(snapshot) if is_buy => snapshot.ask * (1.0 + fallback_slip),
+        Some(snapshot) => snapshot.bid * (1.0 - fallback_slip),
         None if is_buy => fallback * (1.0 + fallback_slip),
         None => fallback * (1.0 - fallback_slip),
     }
@@ -211,6 +214,25 @@ pub fn run_backtest_range(
     oos_start_ts: Option<i64>,
     oos_end_ts: Option<i64>,
 ) -> BacktestResult {
+    // BTCUSDT production evidence is accepted only at the canonical 4-minute
+    // aggregation.  Returning an empty result makes stale 1m/5m/7m callers
+    // fail closed instead of silently creating promotable evidence.
+    if symbol.eq_ignore_ascii_case("BTCUSDT") && interval != 4 {
+        return BacktestResult {
+            symbol: symbol.to_string(),
+            interval,
+            params: params.clone(),
+            trades: Vec::new(),
+            total_return_pct: 0.0,
+            win_rate: 0.0,
+            profit_factor: 0.0,
+            max_drawdown: 0.0,
+            total_trades: 0,
+            sharpe: 0.0,
+            ending_equity: capital,
+            funding_pnl: 0.0,
+        };
+    }
     let signals = evaluate_signals(candles, params);
     let mut cash = capital;
     let mut position_qty = 0.0;
@@ -884,8 +906,8 @@ mod tests {
     #[test]
     fn bbo_fill_uses_last_snapshot_at_or_before_execution_time() {
         let snapshots = vec![HistoricalBboSnapshot { ts: 100, bid: 99.0, ask: 101.0 }];
-        assert_eq!(causal_bbo_fill(&snapshots, 100, true, 110.0, 0.01), 101.0);
-        assert_eq!(causal_bbo_fill(&snapshots, 100, false, 110.0, 0.01), 99.0);
+        assert_eq!(causal_bbo_fill(&snapshots, 100, true, 110.0, 0.01), 102.01);
+        assert_eq!(causal_bbo_fill(&snapshots, 100, false, 110.0, 0.01), 98.01);
         assert_eq!(causal_bbo_fill(&snapshots, 99, true, 110.0, 0.01), 111.1);
         assert_eq!(causal_bbo_fill(&snapshots, 100 + MAX_HISTORICAL_BBO_AGE_SECONDS + 1, true, 110.0, 0.01), 111.1);
     }

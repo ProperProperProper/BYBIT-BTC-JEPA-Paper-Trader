@@ -57,6 +57,19 @@ fn one_minute_integrity_rejects_off_grid_and_empty_scored_ranges() {
     assert!(!empty_score.valid);
     let valid = tr_strategy::inspect_one_minute_source(&[0, 60, 120], Some(0), Some(60), Some(180));
     assert!(valid.valid);
+    assert!(valid.timestamps_monotonic);
+    assert!(valid.finite_timestamps);
+}
+
+#[test]
+fn one_minute_integrity_rejects_unsorted_or_negative_timestamps() {
+    let unsorted = tr_strategy::inspect_one_minute_source(&[0, 120, 60], Some(0), Some(60), Some(180));
+    assert!(!unsorted.valid);
+    assert!(!unsorted.timestamps_monotonic);
+
+    let negative = tr_strategy::inspect_one_minute_source(&[-60, 0, 60], Some(-60), Some(0), Some(60));
+    assert!(!negative.valid);
+    assert!(!negative.finite_timestamps);
 }
 
 #[test]
@@ -124,6 +137,14 @@ fn forming_aggregate_bucket_is_not_research_input() {
     assert_eq!(completed[0].close, 103.5);
     assert_eq!(aggregate_bars(&bars, 7).len(), 2, "raw aggregation may contain the forming bucket");
     assert_eq!(tr_strategy::normalize_strategy_interval(7), 4, "legacy intervals cannot become production evidence");
+}
+
+#[test]
+fn btc_replay_rejects_non_production_intervals() {
+    let bars = (0..80).map(|i| Bar::new(i * 60, 100.0, 101.0, 99.0, 100.5, 1_000.0)).collect::<Vec<_>>();
+    let result = run_backtest("BTCUSDT", 7, &bars, &StrategyParams::default(), 100.0, 0.95, 0.0, 0.0);
+    assert_eq!(result.total_trades, 0);
+    assert_eq!(result.ending_equity, 100.0);
 }
 
 #[test]
@@ -308,7 +329,7 @@ fn backtest_closes_an_open_position_when_the_tail_has_no_new_signal() {
         let ts = bars.last().unwrap().ts + 60;
         bars.push(Bar::new(ts, last_close, last_close + 0.05, last_close - 0.05, last_close, 1_000.0));
     }
-    let result = run_backtest("BTCUSDT", 1, &bars, &params, 100.0, 0.95, 0.0, 0.0);
+    let result = run_backtest("BTCUSDT", 4, &bars, &params, 100.0, 0.95, 0.0, 0.0);
     assert_eq!(result.trades.last().map(|trade| trade.reason.as_str()), Some("END_OF_DATA"));
 }
 

@@ -99,13 +99,13 @@ Run the workspace test and check commands above for the current validation count
 
 Build and deploy:
 
-    pkill -f '/Applications/Bybit BTC Unified Grid Trader.app/Contents/MacOS/bybit-btc-trader' || true
+    pkill -f '/Applications/Bybit BTC JEPA Paper Trader.app/Contents/MacOS/bybit-btc-trader' || true
     cargo build --release --bin bybit-btc-trader
     ./scripts/bundle-macos.sh
-    cargo xtask verify-macos --app 'target/release/Bybit BTC Unified Grid Trader.app' --bin target/release/bybit-btc-trader
-    ditto 'target/release/Bybit BTC Unified Grid Trader.app' '/Applications/Bybit BTC Unified Grid Trader.app'
-    cargo xtask verify-macos --app '/Applications/Bybit BTC Unified Grid Trader.app' --bin target/release/bybit-btc-trader
-    open '/Applications/Bybit BTC Unified Grid Trader.app'
+    cargo xtask verify-macos --app 'target/release/Bybit BTC JEPA Paper Trader.app' --bin target/release/bybit-btc-trader
+    ditto 'target/release/Bybit BTC JEPA Paper Trader.app' '/Applications/Bybit BTC JEPA Paper Trader.app'
+    cargo xtask verify-macos --app '/Applications/Bybit BTC JEPA Paper Trader.app' --bin target/release/bybit-btc-trader
+    open '/Applications/Bybit BTC JEPA Paper Trader.app'
 
 Every bundle contains `Contents/Resources/build-id.txt`. It records the exact SHA-256
 of the unsigned release executable, the workspace version, the Git commit, and whether

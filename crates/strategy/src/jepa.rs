@@ -25,21 +25,52 @@ impl Default for JepaState {
     }
 }
 
-fn embedding(prev: &Bar, bar: &Bar) -> [f64; 4] {
-    let scale = prev.close.max(1e-9);
-    [
+fn embedding(prev: &Bar, bar: &Bar) -> Option<[f64; 4]> {
+    // A learner must fail closed before mutating state.  In particular, a bad
+    // persisted candle must not become a NaN that poisons every later proposal.
+    if prev.ts >= bar.ts
+        || ![
+            prev.open,
+            prev.high,
+            prev.low,
+            prev.close,
+            prev.volume,
+            bar.open,
+            bar.high,
+            bar.low,
+            bar.close,
+            bar.volume,
+        ]
+        .iter()
+        .all(|value| value.is_finite())
+        || prev.close <= 0.0
+        || bar.open <= 0.0
+        || bar.high <= 0.0
+        || bar.low <= 0.0
+        || bar.close <= 0.0
+        || prev.volume < 0.0
+        || bar.volume < 0.0
+        || bar.high < bar.low
+        || prev.high < prev.low
+    {
+        return None;
+    }
+    let scale = prev.close;
+    Some([
         (bar.close - prev.close) / scale,
         (bar.high - bar.low) / scale,
         (bar.close - bar.open) / scale,
         (bar.volume / prev.volume.max(1.0)).ln_1p(),
-    ]
+    ])
 }
 
 /// Learn from one completed candle transition. The caller must invoke this
 /// only after `current` closes. No next/future candle is accepted, preventing
 /// online replay from using a target before its decision time.
-pub fn observe(state: &mut JepaState, previous: &Bar, current: &Bar) {
-    let completed = embedding(previous, current);
+pub fn observe(state: &mut JepaState, previous: &Bar, current: &Bar) -> bool {
+    let Some(completed) = embedding(previous, current) else {
+        return false;
+    };
     if let Some(prior) = state.last_embedding {
         let error = prior.iter().zip(completed).map(|(a, b)| (a - b).abs()).sum::<f64>() / 4.0;
         let n = state.samples as f64 + 1.0;
@@ -48,6 +79,7 @@ pub fn observe(state: &mut JepaState, previous: &Bar, current: &Bar) {
         state.samples += 1;
     }
     state.last_embedding = Some(completed);
+    true
 }
 
 /// Produce a bounded parameter proposal. This never bypasses validation or promotion.
@@ -67,27 +99,13 @@ pub fn propose(state: &JepaState, base: &StrategyParams) -> StrategyParams {
 /// is deliberately bounded parameter learning, not source-code generation:
 /// every change is validated by another complete causal replay before it can
 /// be persisted or used by paper trading.
-pub fn refine_from_backtest(_state: &JepaState, result: &BacktestResult, base: &StrategyParams) -> StrategyParams {
-    let mut out = base.clone();
-    let losing = result.total_return_pct <= 0.0;
-    let unstable = result.max_drawdown > 12.0 || result.profit_factor < 1.0;
-    if losing || unstable {
-        // A losing/unstable replay asks the next search to require more
-        // structure and to give the trade a little more room before stopping.
-        out.donchian_lookback = out.donchian_lookback.saturating_add(1).min(45);
-        out.stop_loss_pct = (out.stop_loss_pct * 1.10).min(0.12);
-        out.trailing_activation_pct = (out.trailing_activation_pct * 1.08).min(0.10);
-        out.trailing_stop_pct = (out.trailing_stop_pct * 1.08).min(0.10);
-    } else if result.total_trades > 0 && result.win_rate >= 50.0 {
-        // A profitable replay tightens the next neighbourhood without
-        // changing the winning direction or bypassing the candidate search.
-        out.take_profit_pct = (out.take_profit_pct * 1.04).min(0.18);
-        out.trailing_activation_pct = (out.trailing_activation_pct * 0.98).max(0.002);
-    }
-    // Entry structure parameters are owned by the candidate generator; JEPA
-    // changes only the execution geometry here so it cannot silently invent a
-    // different entry model.
-    out.validated_for_entry()
+pub fn refine_from_backtest(_state: &JepaState, _result: &BacktestResult, base: &StrategyParams) -> StrategyParams {
+    // Backtest returns are validation labels, not JEPA observations.  Reading
+    // them to ratchet parameters repeatedly over the same trailing window is
+    // an adaptive optimizer and creates selection leakage.  Keep this API for
+    // persistence compatibility, but require the caller to start a fresh,
+    // chronologically partitioned proposal search.
+    base.validated_for_entry()
 }
 
 #[cfg(test)]
@@ -98,10 +116,22 @@ mod tests {
         let b = |i: i64, c: f64| Bar::new(i, c, c + 1.0, c - 1.0, c, 100.0);
         let mut state = JepaState::default();
         for i in 0..26 {
-            observe(&mut state, &b(i, 100.0), &b(i + 1, 100.1));
+            assert!(observe(&mut state, &b(i, 100.0), &b(i + 1, 100.1)));
         }
         let p = propose(&state, &StrategyParams::default());
         assert_eq!(state.samples, 25);
         assert!((2..=45).contains(&p.donchian_lookback));
+    }
+
+    #[test]
+    fn learner_rejects_invalid_or_non_monotonic_bars_without_state_mutation() {
+        let valid = |ts: i64| Bar::new(ts, 100.0, 101.0, 99.0, 100.5, 10.0);
+        let mut state = JepaState::default();
+        assert!(!observe(&mut state, &valid(60), &valid(60)));
+        assert_eq!(state.samples, 0);
+        let mut invalid = valid(120);
+        invalid.close = f64::NAN;
+        assert!(!observe(&mut state, &valid(60), &invalid));
+        assert_eq!(state.last_embedding, None);
     }
 }
