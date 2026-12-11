@@ -3022,7 +3022,8 @@ impl PaperTradingBot {
                         && result.params == self.active_params
                 }) && self.last_backtest_completed_ts.is_some()
                     && self.active_alternative_params.is_some()
-                    && self.campaign_replay_origin_ts.is_some();
+                    && self.campaign_replay_origin_ts.is_some()
+                    && self.campaign_replay_activation_ts.is_some();
             let latest_unified = if !self.has_any_open_position() { persisted_winner.clone() } else { None };
             let (raw_interval, strat_params) =
                 if let Some((interval, long_params, _short_params, _result)) = latest_unified.as_ref() {
@@ -4021,6 +4022,7 @@ mod tests {
                 params: paper_params.clone(),
                 alternative_params: None,
                 campaign_replay_origin_ts: None,
+                campaign_replay_activation_ts: None,
                 run_id: "NEWER-PAPER-PROMOTION".into(),
                 updated_at: "2099-01-01T00:00:00Z".into(),
             },
@@ -4052,6 +4054,7 @@ mod tests {
                 params: winning_params.clone(),
                 alternative_params: None,
                 campaign_replay_origin_ts: None,
+                campaign_replay_activation_ts: None,
                 run_id: "LATEST-PAPER-WINNER".into(),
                 updated_at: chrono::Utc::now().to_rfc3339(),
             },
@@ -4073,9 +4076,11 @@ mod tests {
             .join(format!("tr_bot_campaign_origin_{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()));
         let _ = std::fs::remove_dir_all(&root);
         let origin = 1_700_000_000;
+        let activation = 1_700_001_800;
         let mut bot = PaperTradingBot::new(root.clone());
         bot.active_alternative_params = Some(AlternativeGridParams::default());
         bot.campaign_replay_origin_ts = Some(origin);
+        bot.campaign_replay_activation_ts = Some(activation);
         save_symbol_strategy(
             &root,
             &SymbolPaperConfig {
@@ -4085,6 +4090,7 @@ mod tests {
                 params: bot.active_params.clone(),
                 alternative_params: bot.active_alternative_params,
                 campaign_replay_origin_ts: Some(origin),
+                campaign_replay_activation_ts: Some(activation),
                 run_id: "ORIGIN-TEST".into(),
                 updated_at: chrono::Utc::now().to_rfc3339(),
             },
@@ -4094,6 +4100,7 @@ mod tests {
 
         let restarted = PaperTradingBot::new(root.clone());
         assert_eq!(restarted.campaign_replay_origin_ts, Some(origin));
+        assert_eq!(restarted.campaign_replay_activation_ts, Some(activation));
         assert_eq!(restarted.active_alternative_params, bot.active_alternative_params);
         let _ = std::fs::remove_dir_all(root);
     }
