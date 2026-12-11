@@ -2,7 +2,7 @@
 
 ## Scope and invariants
 
-This record describes the implemented BTCUSDT long-only exit path in this
+This record describes the implemented BTCUSDT exit path in this
 repository. It is not a future multi-direction plan.
 
 - Bybit BTCUSDT linear perpetual only.

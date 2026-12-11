@@ -1,7 +1,7 @@
 # BTCUSDT Long Bot — Canonical Causal Entry and Exit
 
-This is the authoritative specification for the long-only bot. Older entry and
-exit behavior is invalid.
+This is the authoritative specification for the BTCUSDT bot. Older entry and
+exit behavior is invalid; long and short directions are symmetric where enabled.
 
 ## Execution invariants
 

@@ -6,13 +6,13 @@ The local paper engine is the sole strategy authority. The application is curren
 
 ## Operating rules
 
-- BTCUSDT perpetual only; no equities, spot pairs, or legacy QFEX symbols.
+- BTCUSDT perpetual only; no equities or spot pairs.
 - Paper-signal authority with maximum one open position. Live order placement is hard-disabled during the validation window.
 - Isolated 11x leverage with Bybit fee/slippage modeling.
 - Real Bybit data only, WebSocket-first; REST is recovery/backfill.
 - SQLite is authoritative for market data, paper state, strategy evidence, learning memory, and restart recovery; model artifacts are persisted alongside it.
 - 24x7 crypto operation; there is no equity-market session gate.
-- Long candidates are tested with one causal replay and the selected long result receives the blind out-of-sample replay. This project is strictly long-only: short candidates, short positions, short labels, and long/short pivoting are not production behaviors.
+- Long and short candidates use the same causal replay contract; the active direction is determined by the current promoted BTCUSDT configuration.
 - The latest completed research cycle is the authoritative direction/interval selection; a newly promoted strategy is applied automatically when the paper account is flat.
 - Signals use completed candles only; unfinished candles cannot create or repaint signals.
 - A completed-candle signal is executed on the next available 4m candle, matching the paper execution model; no live order is placed during validation.
@@ -20,7 +20,7 @@ The local paper engine is the sole strategy authority. The application is curren
 - Protective exits use completed-candle causal inputs; no learned or external model can create or veto the long entry.
 - All development, testing, deployment, and Git operations are restricted to this repository.
 
-The BTCUSDT production path does not load or trade equity, Yahoo, Congress, internet-research, or other legacy state. JEPA is permitted only as the bounded, research-only hypothesis proposer described below; it cannot place orders, create/veto signals, or bypass validation. Generic modules and fixtures are outside the production path.
+The BTCUSDT production path does not load external-project or internet-research state. JEPA is local, deterministic, causal research telemetry; it cannot place orders, create an independent execution path, or bypass validation.
 
 ## Architecture
 
@@ -57,30 +57,31 @@ Important stores:
 
 ### How the backtest and paper results work
 
-The optimizer searches long parameters only on completed 4-minute candles and promotes only the long result that has at least one completed profitable trade and no losing trades.
+The optimizer searches the configured BTCUSDT direction on completed 4-minute candles and promotes only a result with at least one completed profitable trade and no losing trades.
 
-The backtest banner identifies the result as the long-only causal replay. The sidebar reports the same long-only audit result used by paper trading.
+The backtest banner identifies the result as the causal BTCUSDT replay. The sidebar reports the same audit result used by paper trading.
 
-The paper engine allows only one BTCUSDT long position at a time. A valid long signal is entered on the next available candle and never repeats on the same completed candle.
+The paper engine allows only one BTCUSDT position at a time. A valid signal is entered on the next available candle and never repeats on the same completed candle.
 
-Signals are generated only on completed 4-minute candles. Execution is modeled on the next candle, with isolated 11x margin, taker fees, slippage, partial exits, trailing/protective exits, and one-position accounting. The backtest chart shows the persisted long-only replay trades, while the paper chart shows long-only paper fills.
+Signals are generated only on completed 4-minute candles. Execution is modeled on the next candle, with isolated 11x margin, taker fees, slippage, protective bracket exits, and one-position accounting. The backtest chart shows persisted replay trades, while the paper chart shows paper fills.
 
-The engine has one entry contract: causal Donchian/EMA breakout hypotheses proposed by JEPA and validated before promotion. It evaluates completed 4m locally aggregated candles with isolated 11x margin, Bybit taker fees, and the trailing five-day scored window plus real indicator warmup candles. Promotion requires at least one completed profitable trade and zero losing trades. Paper mode is the only enabled execution mode.
+The engine has one entry contract: causal breakout hypotheses using prior Donchian structure, ATR expansion, efficiency, EMA direction, VWAP displacement, volume, and a fee/slippage hurdle. JEPA may report bounded research proposals, but the shared replay validates them. It evaluates completed 4m locally aggregated candles with isolated 11x margin, Bybit taker fees, and the trailing five-day scored window plus real indicator warmup candles. Promotion requires at least one completed profitable trade and zero losing trades. Paper mode is the only enabled execution mode.
 
-Risk exits use the shared `PaperOrderEngine` in backtesting and paper execution. At entry, ATR14 on completed 4m candles sets the configured bracket and all fills include the Bybit fee/slippage model. Live order placement is disabled.
+Risk exits use the shared `PaperOrderEngine` in backtesting and paper execution. At entry, ATR14 on completed 4m candles sets the directionally symmetric bracket and all fills include the Bybit fee/slippage model. Live order placement is disabled.
 
-The optimizer evaluates up to 200,000 randomized, deduplicated long parameter combinations per production sweep. Each candidate receives one causal replay and the selected long result is validated on the same completed-candle window through the shared order engine.
+The optimizer evaluates up to 200,000 randomized, deduplicated parameter combinations per production sweep. Each candidate receives one causal replay and the selected result is replayed continuously across the full five-day scored window through the shared order engine.
 
 One research cycle is requested at startup and repeats at the start of every local clock hour (`:00`). If a cycle is already running, the request is skipped rather than queued or restarted. Open paper positions are never replaced by a newly optimized strategy.
 
-Paper charts and backtest charts are separate. The backtest pane follows the currently promoted 4m paper strategy. No grid or SMA signal overlay is used.
+Paper charts and backtest charts are separate. The backtest pane follows the currently promoted 4m paper strategy. Grid entries, grid regimes, SMA, pivot, and reversal signal overlays are not used.
 
 ## Deterministic execution
 
-The project uses no AI, LLM, learned mask, prompt, or internet-research
-decision path. JEPA may propose a bounded hypothesis for research, but entry
-and exit decisions are made only by the canonical causal breakout and shared
-`PaperOrderEngine` state machine after untouched validation and promotion gates.
+The project uses no external AI, LLM, prompt, or internet-research decision
+path. JEPA is a local deterministic causal observer with bounded market-state
+features and 1/3/6-candle forecasts. It may propose a bounded research
+hypothesis, but entry and exit decisions are made only by the canonical causal
+breakout and shared `PaperOrderEngine` state machine after replay validation.
 
 ## Build and run
 

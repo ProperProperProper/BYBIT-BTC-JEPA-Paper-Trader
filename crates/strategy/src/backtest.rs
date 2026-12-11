@@ -1,6 +1,6 @@
 use crate::exits::{
     AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
-    long_stop_fill_price, long_trigger_fill_price, rounded_partial_qty,
+    long_stop_fill_price, long_trigger_fill_price,
 };
 use crate::model::{BacktestResult, StrategyMarker, StrategyParams, Trade, TradeDirection};
 use crate::signals::evaluate_signals;
@@ -312,43 +312,13 @@ pub fn run_backtest_range(
             } else if let Some(tracker) = risk_tracker.as_mut() {
                 tracker.peak_price = tracker.peak_price.max(candle.close);
             }
-            if exit_stage >= 1
-                && let Some(tracker) = risk_tracker.as_ref()
-            {
-                if is_short {
-                    paper_orders.amend_trailing_short(candle.close, tracker.entry_atr, candle.ts);
-                } else {
-                    paper_orders.amend_trailing(candle.close, tracker.entry_atr, candle.ts);
-                }
-            }
             let mut risk_reason = None;
             let mut hard_exit_price = None;
 
             // Check the adverse side first when a candle touches both risk
             // levels: long stops are hit on the low before a high target;
             // short stops are hit on the high before a low target.
-            if is_short {
-                let atr = entry_price * position_params.stop_loss_pct / 1.5;
-                let stop = entry_price + 1.5 * atr;
-                let target = entry_price - 1.5 * atr;
-                let trail = favorable_extreme + 1.5 * atr;
-                for price in [candle.high, candle.low] {
-                    let hit = if price >= stop {
-                        Some(("STOP_LOSS", stop))
-                    } else if exit_stage == 0 && price <= target {
-                        Some(("TAKE_PROFIT", target))
-                    } else if exit_stage >= 1 && price >= trail {
-                        Some(("TRAILING_STOP", trail))
-                    } else {
-                        None
-                    };
-                    if let Some((reason, level)) = hit {
-                        risk_reason = Some(reason);
-                        hard_exit_price = Some(level);
-                        break;
-                    }
-                }
-            } else if let Some(tracker) = risk_tracker.as_mut() {
+            if let Some(tracker) = risk_tracker.as_mut() {
                 for price in [candle.low, candle.high] {
                     if let Some(r) = tracker.evaluate_intrabar_exit(price) {
                         risk_reason = Some(r);
@@ -374,10 +344,7 @@ pub fn run_backtest_range(
             });
             let (exit_qty, reason, full_exit) = match action {
                 AdaptiveExitAction::Hold => (0.0, "", false),
-                AdaptiveExitAction::Partial { fraction, reason } => {
-                    let q = rounded_partial_qty(position_qty, fraction);
-                    if q > 0.0 { (q, reason, false) } else { (position_qty, "FULL_MINIMUM_LOT_EXIT", true) }
-                }
+                AdaptiveExitAction::Partial { reason, .. } => (position_qty, reason, true),
                 AdaptiveExitAction::Full { reason } => (position_qty, reason, true),
             };
 
@@ -502,24 +469,16 @@ pub fn run_backtest_range(
                 entry_time = candle.ts.to_string();
                 entry_signal_time = execute_signal_time;
                 favorable_extreme = fill_p;
-                risk_tracker = Some(RiskTracker::new(symbol.to_string(), fill_p, qty, effective_params));
-                if is_short {
-                    paper_orders.place_short(
-                        symbol,
-                        fill_p,
-                        qty,
-                        fill_p * position_params.stop_loss_pct / 1.5,
-                        candle.ts,
-                    );
-                } else {
-                    paper_orders.place_long(
-                        symbol,
-                        fill_p,
-                        qty,
-                        fill_p * position_params.stop_loss_pct / 1.5,
-                        candle.ts,
-                    );
-                }
+                risk_tracker =
+                    Some(RiskTracker::new_signed(params.direction, symbol.to_string(), fill_p, qty, effective_params));
+                paper_orders.place_signed(
+                    params.direction,
+                    symbol,
+                    fill_p,
+                    qty,
+                    risk_tracker.as_ref().unwrap().entry_atr,
+                    candle.ts,
+                );
             }
         }
 

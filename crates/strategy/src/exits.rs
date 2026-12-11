@@ -1,5 +1,4 @@
 use crate::model::{PaperOrder, PaperOrderEvent, PaperOrderKind, PaperOrderStatus, StrategyParams, TradeDirection};
-const MIN_PARTIAL_NOTIONAL: f64 = 10.0;
 const MIN_QTY: f64 = 0.001;
 const QTY_STEP: f64 = 0.001;
 const TICK_SIZE: f64 = 0.10;
@@ -22,13 +21,22 @@ impl PaperOrderEngine {
         self.place_signed(TradeDirection::Short, symbol, entry, qty, atr, ts);
     }
 
-    fn place_signed(&mut self, direction: TradeDirection, symbol: &str, entry: f64, qty: f64, atr: f64, ts: i64) {
+    pub(crate) fn place_signed(
+        &mut self,
+        direction: TradeDirection,
+        symbol: &str,
+        entry: f64,
+        qty: f64,
+        atr: f64,
+        ts: i64,
+    ) {
         let tick = |p: f64| (p / TICK_SIZE).round() * TICK_SIZE;
         let id = |kind: &str| format!("PAPER-{kind}-{symbol}-{ts}");
         let stop_id = id("STOP");
         let tp_id = id("TP1");
-        let split = qty >= MIN_QTY * 2.0;
-        let tp_qty = if split { (qty * 0.5 / QTY_STEP).floor() * QTY_STEP } else { qty };
+        // The canonical bracket is always all-in/all-out. Quantity thresholds
+        // only validate exchange lot sizing; they never create a runner leg.
+        let tp_qty = (qty / QTY_STEP).floor() * QTY_STEP;
         self.orders = vec![
             PaperOrder {
                 order_id: stop_id.clone(),
@@ -82,21 +90,16 @@ impl PaperOrderEngine {
         self.fill_tp1_signed(TradeDirection::Long, qty, price, entry, ts);
     }
 
-    pub fn fill_tp1_signed(&mut self, direction: TradeDirection, qty: f64, price: f64, entry: f64, ts: i64) {
+    pub fn fill_tp1_signed(&mut self, _direction: TradeDirection, _qty: f64, price: f64, _entry: f64, ts: i64) {
         let mut filled_id = None;
         let mut filled_qty = 0.0;
         for order in &mut self.orders {
             if matches!(order.kind, PaperOrderKind::Tp1Limit)
                 && matches!(order.status, PaperOrderStatus::Open | PaperOrderStatus::Amended)
             {
-                filled_qty = qty.min(order.remaining_qty).max(0.0);
-                order.remaining_qty -= filled_qty;
-                order.status = if order.remaining_qty <= QTY_STEP / 2.0 {
-                    order.remaining_qty = 0.0;
-                    PaperOrderStatus::Filled
-                } else {
-                    PaperOrderStatus::Amended
-                };
+                filled_qty = order.remaining_qty;
+                order.remaining_qty = 0.0;
+                order.status = PaperOrderStatus::Filled;
                 order.updated_at = ts;
                 filled_id = Some(order.order_id.clone());
             }
@@ -107,31 +110,16 @@ impl PaperOrderEngine {
             }
             self.event(&id, "FILLED_TP1", filled_qty, price, ts);
         }
-        let fee_buffer = 2.0 * tr_data::TAKER_FEE_RATE + 0.0005;
-        let be = round_tick(match direction {
-            TradeDirection::Long => entry * (1.0 + fee_buffer),
-            TradeDirection::Short => entry * (1.0 - fee_buffer),
-        });
-        let mut amend = None;
+        // A target fill closes the complete position and cancels its OCO stop.
         for order in &mut self.orders {
-            if matches!(order.kind, PaperOrderKind::StopMarket) && matches!(order.status, PaperOrderStatus::Open) {
-                order.trigger_or_limit_price = match direction {
-                    TradeDirection::Long => order.trigger_or_limit_price.max(be),
-                    TradeDirection::Short => order.trigger_or_limit_price.min(be),
-                };
-                order.remaining_qty = (order.remaining_qty - filled_qty).max(0.0);
-                if order.remaining_qty > 0.0 {
-                    order.status = PaperOrderStatus::Amended;
-                    order.updated_at = ts;
-                    amend = Some((order.order_id.clone(), order.remaining_qty, order.trigger_or_limit_price));
-                } else {
-                    order.status = PaperOrderStatus::Cancelled;
-                    order.updated_at = ts;
-                }
+            if matches!(order.kind, PaperOrderKind::StopMarket)
+                && matches!(order.status, PaperOrderStatus::Open | PaperOrderStatus::Amended)
+            {
+                order.status = PaperOrderStatus::Cancelled;
+                order.remaining_qty = 0.0;
+                order.updated_at = ts;
+                self_event(&mut self.events, order.order_id.clone(), "CANCELLED_STOP_OCO", 0.0, price, ts);
             }
-        }
-        if let Some((id, q, p)) = amend {
-            self.event(&id, "AMENDED_BREAKEVEN", q, p, ts);
         }
     }
 
@@ -144,28 +132,10 @@ impl PaperOrderEngine {
     }
 
     fn amend_trailing_signed(&mut self, direction: TradeDirection, close: f64, atr: f64, ts: i64) {
-        let candidate = round_tick(match direction {
-            TradeDirection::Long => close - 1.5 * atr,
-            TradeDirection::Short => close + 1.5 * atr,
-        });
-        let mut amend = None;
-        for order in &mut self.orders {
-            if matches!(order.kind, PaperOrderKind::StopMarket)
-                && matches!(order.status, PaperOrderStatus::Open | PaperOrderStatus::Amended)
-                && match direction {
-                    TradeDirection::Long => candidate > order.trigger_or_limit_price,
-                    TradeDirection::Short => candidate < order.trigger_or_limit_price,
-                }
-            {
-                order.trigger_or_limit_price = candidate;
-                order.status = PaperOrderStatus::Amended;
-                order.updated_at = ts;
-                amend = Some((order.order_id.clone(), order.remaining_qty));
-            }
-        }
-        if let Some((id, q)) = amend {
-            self.event(&id, "AMENDED_TRAILING_STOP", q, candidate, ts);
-        }
+        // No ratchets or trailing amendments are part of the canonical
+        // all-out bracket. Keep this compatibility method as a no-op so older
+        // callers cannot mutate the bracket state.
+        let _ = (direction, close, atr, ts);
     }
 
     pub fn fill_stop(&mut self, qty: f64, price: f64, ts: i64) {
@@ -229,14 +199,19 @@ fn round_tick(price: f64) -> f64 {
     (price / TICK_SIZE).round() * TICK_SIZE
 }
 
-/// One causal decision from the shared adaptive exit engine. Hard risk and
-/// direction reversal decisions are always full exits; profit-taking decisions
-/// may reduce the position while keeping one position open.
+/// One causal decision from the shared all-out bracket exit engine.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AdaptiveExitAction {
     Hold,
-    Partial { fraction: f64, reason: &'static str },
-    Full { reason: &'static str },
+    /// Retained for source compatibility only; the canonical policy never
+    /// returns this variant.
+    Partial {
+        fraction: f64,
+        reason: &'static str,
+    },
+    Full {
+        reason: &'static str,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -262,11 +237,6 @@ fn stable_reason(reason: Option<&str>) -> &'static str {
     }
 }
 
-fn partial_allowed(input: &AdaptiveExitInput<'_>) -> bool {
-    input.initial_qty * input.entry_price * 0.5 >= MIN_PARTIAL_NOTIONAL * 2.0
-        && rounded_partial_qty(input.initial_qty, 0.5) >= MIN_QTY
-}
-
 /// Shared paper/backtest/optimizer exit policy. It is intentionally pure: all
 /// inputs are from the entry snapshot, the current quote, a completed-candle
 /// grid, and the latest completed-candle TECHNICAL forecast.
@@ -285,13 +255,7 @@ pub fn adaptive_exit_decision(input: AdaptiveExitInput<'_>) -> AdaptiveExitActio
     // Signal-driven exits are intentionally disabled. The canonical long bot
     // exits only through the persistent STOP_MARKET/TP1 state machine.
     if risk_profit {
-        if input.exit_stage >= 1 {
-            return AdaptiveExitAction::Full { reason: stable_reason(input.risk_reason) };
-        }
-        if !partial_allowed(&input) {
-            return AdaptiveExitAction::Full { reason: stable_reason(input.risk_reason) };
-        }
-        return AdaptiveExitAction::Partial { fraction: 0.50, reason: stable_reason(input.risk_reason) };
+        return AdaptiveExitAction::Full { reason: stable_reason(input.risk_reason) };
     }
     AdaptiveExitAction::Hold
 }
@@ -421,23 +385,12 @@ impl RiskTracker {
             return Some("TAKE_PROFIT");
         }
 
-        let trail = match self.direction {
-            TradeDirection::Long => round_tick(self.peak_price - 1.5 * self.entry_atr),
-            TradeDirection::Short => round_tick(self.peak_price + 1.5 * self.entry_atr),
-        };
-        if self.exit_stage >= 1
-            && ((self.direction == TradeDirection::Long && current_price <= trail)
-                || (self.direction == TradeDirection::Short && current_price >= trail))
-        {
-            return Some("TRAILING_STOP");
-        }
-
         None
     }
 
     /// Returns whether the trailing stop is currently armed.
     pub fn is_trailing_armed(&self) -> bool {
-        self.exit_stage >= 1 && self.params.trailing_stop_pct > 0.0
+        false
     }
 
     pub fn update_extreme(&mut self, price: f64) {
@@ -452,20 +405,7 @@ impl RiskTracker {
 
     /// Returns the current stop level if trailing is armed.
     pub fn trailing_stop_price(&self) -> Option<f64> {
-        if self.is_trailing_armed() {
-            Some(match self.direction {
-                TradeDirection::Long => round_tick(self.peak_price - 1.5 * self.entry_atr),
-                TradeDirection::Short => round_tick(self.peak_price + 1.5 * self.entry_atr),
-            })
-        } else if self.exit_stage >= 1 {
-            let floor = self.entry_price * (1.0 + 2.0 * tr_data::TAKER_FEE_RATE + 0.0005);
-            Some(match self.direction {
-                TradeDirection::Long => round_tick(floor),
-                TradeDirection::Short => round_tick(2.0 * self.entry_price - floor),
-            })
-        } else {
-            None
-        }
+        None
     }
 
     /// Returns the executable underlying price for an intrabar risk trigger.
@@ -482,7 +422,7 @@ impl RiskTracker {
                 TradeDirection::Long => round_tick(self.entry_price + 1.5 * self.entry_atr),
                 TradeDirection::Short => round_tick(self.entry_price - 1.5 * self.entry_atr),
             },
-            "TRAILING_STOP" => self.trailing_stop_price().unwrap_or(trigger_price),
+            "TRAILING_STOP" => trigger_price,
             _ => trigger_price,
         }
     }
@@ -494,7 +434,7 @@ mod tests {
         AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision,
         exit_fill_accounting, long_stop_fill_price, long_trigger_fill_price, rounded_partial_qty,
     };
-    use crate::model::{StrategyParams, TradeDirection};
+    use crate::model::{PaperOrderStatus, StrategyParams, TradeDirection};
 
     #[test]
     fn short_risk_tracker_mirrors_long_levels() {
@@ -506,13 +446,13 @@ mod tests {
     }
 
     #[test]
-    fn short_paper_bracket_and_trailing_are_directional() {
+    fn short_paper_bracket_is_directional_and_fixed() {
         let mut engine = PaperOrderEngine::default();
         engine.place_short("BTCUSDT", 100.0, 0.010, 2.0, 1);
         assert_eq!(engine.orders[0].trigger_or_limit_price, 103.0);
         assert_eq!(engine.orders[1].trigger_or_limit_price, 97.0);
         engine.amend_trailing_short(95.0, 2.0, 2);
-        assert_eq!(engine.orders[0].trigger_or_limit_price, 98.0);
+        assert_eq!(engine.orders[0].trigger_or_limit_price, 103.0);
     }
 
     #[test]
@@ -526,11 +466,10 @@ mod tests {
         );
         e.fill_tp1(0.005, 103.0, 100.0, 2);
         assert!(e.events.iter().any(|x| x.event == "FILLED_TP1"));
-        assert!(e.events.iter().any(|x| x.event == "AMENDED_BREAKEVEN"));
+        assert!(e.events.iter().any(|x| x.event == "CANCELLED_STOP_OCO"));
+        assert!(e.orders.iter().all(|o| matches!(o.status, PaperOrderStatus::Filled | PaperOrderStatus::Cancelled)));
         e.amend_trailing(105.0, 2.0, 3);
-        assert!(e.events.iter().any(|x| x.event == "AMENDED_TRAILING_STOP"));
-        e.fill_stop(0.005, 104.0, 4);
-        assert!(e.events.iter().any(|x| x.event == "FILLED_STOP_MARKET"));
+        assert!(!e.events.iter().any(|x| x.event == "AMENDED_TRAILING_STOP"));
         e.reconcile_orphans(false, 5);
         let mut stop_first = super::PaperOrderEngine::default();
         stop_first.place_long("BTCUSDT", 100.0, 0.010, 2.0, 6);
@@ -591,19 +530,15 @@ mod tests {
     }
 
     #[test]
-    fn tp_fill_is_quantity_safe_and_preserves_residual() {
+    fn tp_fill_is_full_quantity_and_cancels_oco_stop() {
         let mut engine = super::PaperOrderEngine::default();
         engine.place_long("BTCUSDT", 100.0, 0.010, 2.0, 1);
         engine.fill_tp1(0.002, 103.0, 100.0, 2);
-        {
-            let tp = engine.orders.iter().find(|o| matches!(o.kind, crate::model::PaperOrderKind::Tp1Limit)).unwrap();
-            assert_eq!(tp.remaining_qty, 0.003);
-            assert!(matches!(tp.status, crate::model::PaperOrderStatus::Amended));
-        }
-        engine.fill_tp1(0.010, 103.0, 100.0, 3);
         let tp = engine.orders.iter().find(|o| matches!(o.kind, crate::model::PaperOrderKind::Tp1Limit)).unwrap();
         assert_eq!(tp.remaining_qty, 0.0);
         assert!(matches!(tp.status, crate::model::PaperOrderStatus::Filled));
+        let stop = engine.orders.iter().find(|o| matches!(o.kind, crate::model::PaperOrderKind::StopMarket)).unwrap();
+        assert!(matches!(stop.status, crate::model::PaperOrderStatus::Cancelled));
     }
 
     #[test]
@@ -618,7 +553,7 @@ mod tests {
     }
 
     #[test]
-    fn second_stage_uses_fee_covered_stop_and_trailing_only() {
+    fn bracket_does_not_change_after_a_stage_flag() {
         let params = StrategyParams::default();
         let mut tracker = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, params);
         tracker.exit_stage = 1;
@@ -634,7 +569,7 @@ mod tests {
     }
 
     #[test]
-    fn adaptive_profit_exit_scales_out_and_preserves_a_runner() {
+    fn adaptive_profit_exit_is_full_close() {
         let action = adaptive_exit_decision(AdaptiveExitInput {
             entry_price: 100.0,
             current_price: 103.0,
@@ -647,12 +582,8 @@ mod tests {
             strategy_exit: false,
             reversal: false,
         });
-        let AdaptiveExitAction::Partial { fraction, reason } = action else { panic!("expected adaptive partial") };
-        assert!(fraction > 0.0 && fraction < 1.0);
+        let AdaptiveExitAction::Full { reason } = action else { panic!("expected full bracket exit") };
         assert_eq!(reason, "TAKE_PROFIT");
-        let tranche = rounded_partial_qty(1.0, fraction);
-        assert!((0.2..1.0).contains(&tranche));
-        assert_eq!(rounded_partial_qty(0.001, fraction), 0.0);
     }
 
     #[test]

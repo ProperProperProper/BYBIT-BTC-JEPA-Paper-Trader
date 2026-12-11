@@ -1,81 +1,59 @@
-# Paper / Backtest Parity Worklist
+# BTCUSDT paper/backtest parity contract
 
-This is the current audit record for the BTCUSDT-only, long-only paper engine. It
-describes the implementation as it exists in this repository; it is not a
-profitability claim or a live-trading approval.
+This is the current audit contract for the single BTCUSDT project. It is not a
+profitability claim or live-trading approval.
 
-## Current production contract
+## Fixed production scope
 
 - Symbol: Bybit `BTCUSDT` linear perpetual only.
-- Mode: paper only. `PAPER_ONLY=true` and `LIVE_MIRROR_ENABLED=false`.
-- Direction: long-only. No short candidates, positions, reversals, labels, or
-  promotion decisions are part of the active product path.
-- Interval: one local 4-minute aggregate built from persisted real 1-minute
-  Bybit candles.
-- Window: the complete trailing five scored days plus real indicator warmup;
-  the forming aggregate is excluded. Any report from a shorter window is stale
-  and cannot qualify evidence.
-- Entry: a completed-candle long signal is persisted and can fill only in the
-  next 4-minute bucket using the first valid Bybit ask.
-- Management: one position maximum. ATR14 stop/target, one guarded 50% scale-out,
-  fee-covered breakeven, completed-close trailing, and binary invalidation are
-  the only exit decisions.
-- Restart: paper state, pending entry, position snapshot, fills, and last acted
-  candle are persisted in SQLite.
+- Execution: local paper trading only; live order placement and mirroring are disabled.
+- Interval: exactly `4m`, aggregated locally from persisted real Bybit `1m` candles.
+- Data window: the trailing five completed days plus real indicator warmup. The
+  forming aggregate is excluded from signals and scoring.
+- Position: at most one open long or short position; no same-candle re-entry.
+- Data transport: WebSocket-first, REST only for backfill and recovery; events are
+  persisted before they can drive decisions.
 
-## Verified in source and focused tests
+## Shared causal strategy
 
-1. Paper and replay use the fixed 11x isolated accounting constants and Bybit
-   taker-fee model.
-2. Signals are causal and execute no earlier than the next aggregate bucket.
-3. The forming 4-minute bucket is excluded from decisions and scored results.
-4. Intrabar replay preserves the first stop/target trigger price when persisted
-   1-minute data is available.
-5. Partial-exit rounding, released margin, fee allocation, and remaining
-   position state are persisted.
-6. Persisted BBO uses ask for long buys and bid for long sells; unavailable real
-   data fails closed instead of becoming synthetic BTC data.
-7. ATR14 stop/target values are calculated once from completed candles at entry
-   and persisted with the position; they never drift during management.
-8. Candidate generation and promotion are long-only and interval-locked to 4m.
-9. The app enforces canonical `BTCUSDT`/`PAPER`/`4m`/long-only config when an
-   older runtime file is loaded.
-10. A file lock prevents duplicate paper runners.
+Backtest and paper call the same signal and execution modules. Signals are
+evaluated only at a completed 4m close and, when valid, fill at the next candle
+open/first valid execution quote with the same fees, slippage, quantity rounding,
+and tick rounding.
 
-## Remaining validation work
+Entries are causal breakout hypotheses: prior Donchian breakout, ATR expansion,
+efficiency, EMA direction, VWAP displacement, volume confirmation, and a
+fee/slippage hurdle. Grid crossings, grid levels, SMA crosses, pivots, reversal
+overrides, and after-the-fact signals cannot create an entry.
 
-The repository contains the audit APIs and focused regression coverage for the
-ledger, restart lifecycle, and one-minute integrity report.  A live research
-cycle still cannot be certified until it supplies a complete five-day persisted
-dataset and records the resulting run-specific ledger and holdout artifacts.
-Incomplete, duplicated, gapped, off-grid, or non-finite one-minute input now
-fails closed before 4-minute aggregation, so it cannot produce promotable
-evidence.
+Exits use the shared order state machine and are directionally symmetric. The
+active bracket is fixed from the completed signal candle and actual fill. Stop
+and target collisions resolve conservatively, the opposing order is cancelled
+after a fill, and end-of-data/restart reconciliation is recorded.
 
-## Audit artifact APIs
+## JEPA behaviour
 
-The shared strategy crate now exposes `ExecutionLedgerRow` and
-`execution_ledger()` for deterministic JSON/SQLite export of every canonical
-trade fill, including signal/eligible-fill timestamps, quote-side fields,
-quantity, fee allocation, funding, exit reason, balance, and remaining
-position. It also exposes `DataIntegrityReport` and
-`inspect_one_minute_source()`, which fail closed on duplicate or missing
-one-minute timestamps and record warmup/scored boundaries and forming-bucket
-exclusion. These APIs are intentionally shared by paper and replay callers;
-they do not authorize promotion or live execution.
+JEPA is local, deterministic, causal research telemetry. It observes completed
+candle transitions, builds bounded market-state features, and reports 1/3/6
+candle latent forecasts, regime, and uncertainty. It cannot place orders, call
+external research, bypass the shared strategy, or use future candles at signal
+time. Any research proposal must be replayed through the same causal engine
+before it can become the paper configuration.
 
-The canonical model default is now 4 minutes. Legacy persisted values are still
-normalized and rejected from active production evidence.
+## Evidence requirements
 
-## Safety conclusion
+Every run must retain its run id, exact scored start/end, warmup boundary,
+source row counts, forming-bucket exclusion, fee/slippage settings, candidate
+count, parameters, ledger, and completion status. A selected candidate receives
+one continuous chronological replay over the full five-day scored window; fold
+curves must not be presented as a substitute for that replay.
 
-The application is paper-only and the live order adapter remains hard-disabled.
+Promotion follows the current project rule: at least one completed profitable
+trade and zero losing trades after costs. Trade count, drawdown, holdout and
+cost-sensitivity metrics remain visible telemetry and are not silently omitted.
 
-JEPA audit safeguard: its online learner is updated only with completed
-transitions `(previous, current)`; it receives no next-candle target at signal
-time. Promotion requires at least one completed profitable trade and zero
-losing trades. This minimum rule is not a robustness claim; five-day replay,
-chronological validation, a never-reused final holdout, nearby-parameter checks,
-and cost sensitivity remain mandatory.
-Backtest results are research evidence until the ledger/restart/data-integrity
-checks above are complete. No result is a live-trading authorization.
+## Safety status
+
+The project remains paper-only. Missing, stale, duplicated, gapped, or
+non-finite source data fails closed. Runtime state and research evidence remain
+persistent under the configured BTC project data directory.
