@@ -5,7 +5,7 @@
 //! separate so entry selection cannot be contaminated by exit selection, and
 //! the final OOS candles are never supplied to stages 1--3.
 
-use crate::alternative_grid::{AlternativeGridParams, run_alternative_grid_backtest_range};
+use crate::alternative_grid::AlternativeGridParams;
 use crate::ema_grid_optimizer::{FIVE_DAY_4M_CANDLE_COUNT, exact_trailing_five_day_4m};
 use crate::model::BacktestResult;
 use crate::randomized_research::{
@@ -413,18 +413,17 @@ fn evaluate_stage_with_parents(
     let requested = candidates.len();
     let mut evaluated = Vec::with_capacity(requested);
     for (index, (params, parent_candidate_ids)) in candidates.into_iter().enumerate() {
-        let result = run_alternative_grid_backtest_range(
+        let result = crate::canonical::replay(
             symbol,
-            4,
             candles,
-            params,
+            crate::canonical::StrategySpec::AlternativeGrid(params),
             config.capital,
             config.allocation,
             config.slippage_bps,
             config.commission,
-            score_start,
-            score_end,
-        )?;
+            crate::canonical::ReplayRange { score_start, score_end, activation_ts: None },
+        )?
+        .result;
         evaluated.push(StagedCandidateReport {
             candidate_id: candidate_id(&stage_id, index, params, &parent_candidate_ids),
             parent_candidate_ids,
