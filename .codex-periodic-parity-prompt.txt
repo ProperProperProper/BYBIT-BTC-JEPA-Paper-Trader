@@ -1,0 +1,11 @@
+Audit and fix the unified trader repository and installed app for exact parity with the external JEPA/agent research workflow. Work only in the repository and preserve PAPER_ONLY=true; never enable or place live Bybit orders.
+
+Use agents/subtasks where useful. Inspect and test:
+- canonical JEPA/AlternativeGrid event replay versus paper ledger transitions;
+- fixed campaign origin and activation boundary, restart cursors, residual sublots, fees, slippage, cash, margin, PnL, and end-of-data;
+- exact 9,200 one-minute input, 256 warm-up, 1,800 completed 4-minute campaign, 1,200 development and 600 untouched OOS;
+- exact persisted symbol/interval/parameters/result evidence identity and no legacy fallback;
+- malformed, invalid, duplicate, gapped, stale, forming, and non-4-minute candles;
+- supervisor/PID ownership, duplicate processes, persistence failures, installed bundle provenance, and paper-only order boundaries.
+
+If a reproducible fault is found, implement the smallest safe fix, add a regression test, run cargo fmt, clippy with warnings denied, and the relevant/full tests. Rebuild/redeploy only when code changes require it. Never weaken a gate or promote a failing strategy. Commit and push verified fixes to the current branch. If no fault is found, do not create churn; record the audit result. Report evidence and blockers in the final message.
