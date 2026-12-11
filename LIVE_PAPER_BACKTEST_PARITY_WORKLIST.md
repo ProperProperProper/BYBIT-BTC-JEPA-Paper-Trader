@@ -13,8 +13,8 @@ profitability claim or a live-trading approval.
 - Interval: one local 4-minute aggregate built from persisted real 1-minute
   Bybit candles.
 - Window: the complete trailing five scored days plus real indicator warmup;
-  the forming aggregate is excluded. Any older 12-hour report is stale and
-  cannot qualify evidence.
+  the forming aggregate is excluded. Any report from a shorter window is stale
+  and cannot qualify evidence.
 - Entry: a completed-candle long signal is persisted and can fill only in the
   next 4-minute bucket using the first valid Bybit ask.
 - Management: one position maximum. ATR14 stop/target, one guarded 50% scale-out,
