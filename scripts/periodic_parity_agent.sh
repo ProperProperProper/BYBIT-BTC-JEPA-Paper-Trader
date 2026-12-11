@@ -24,7 +24,6 @@ fi
     /Users/local.local/.local/bin/codex exec \
         --cd "$REPO" \
         --approve-for-me \
-        --sandbox workspace-write \
         --output-last-message "$DATA_ROOT/periodic-parity-last-result.txt" \
         "$(/bin/cat "$PROMPT")"
     printf '[%s] periodic parity agent finished\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
