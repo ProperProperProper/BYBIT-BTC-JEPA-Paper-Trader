@@ -55,7 +55,8 @@ pub use optimizer::{
 };
 pub use parity::{
     DataIntegrityReport, ExecutionLedgerRow, LedgerParityReport, ReplayManifest, build_replay_manifest,
-    compare_execution_ledgers, execution_ledger, inspect_one_minute_bars, inspect_one_minute_source,
+    compare_backtest_paper_results, compare_execution_ledgers, execution_ledger, inspect_one_minute_bars,
+    inspect_one_minute_source,
 };
 pub use runner::{BotCommand, BotSnapshot, PaperTradingRunner};
 pub use signals::{evaluate_signals, get_market_session_phase, strategy_signal_latest, utc_to_us_eastern};

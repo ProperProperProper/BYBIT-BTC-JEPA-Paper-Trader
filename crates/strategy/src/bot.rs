@@ -3268,9 +3268,6 @@ mod tests {
             close_signal: false,
             long_signal: true,
             short_signal: false,
-            grid_regime: crate::model::GridRegime::Long,
-            grid_long_cross: true,
-            grid_short_cross: false,
             reverse_signal: false,
             exit_signal: false,
             entry_strategy: "SharedGridLong".to_string(),
@@ -3813,9 +3810,6 @@ mod tests {
             close_signal: false,
             long_signal: true,
             short_signal: false,
-            grid_regime: crate::model::GridRegime::Long,
-            grid_long_cross: true,
-            grid_short_cross: false,
             reverse_signal: false,
             exit_signal: false,
             entry_strategy: "SharedGridLong".to_string(),
@@ -3824,17 +3818,12 @@ mod tests {
         assert!(!PaperDirectionMode::Neutral.allows_long_entry(&signal));
         assert!(!PaperDirectionMode::Short.allows_long_entry(&signal));
         assert!(PaperDirectionMode::Long.allows_long_entry(&signal));
-        let mut non_cross = signal.clone();
-        non_cross.grid_long_cross = false;
-        non_cross.grid_regime = crate::model::GridRegime::Neutral;
+        let non_cross = signal.clone();
         assert!(PaperDirectionMode::Long.allows_long_entry(&non_cross));
         let mut short_signal = signal.clone();
         short_signal.long_signal = false;
         short_signal.buy_signal = false;
         short_signal.short_signal = true;
-        short_signal.grid_regime = crate::model::GridRegime::Neutral;
-        short_signal.grid_long_cross = false;
-        short_signal.grid_short_cross = false;
         assert!(PaperDirectionMode::Short.allows_short_entry(&short_signal));
         assert!(!PaperDirectionMode::Long.allows_short_entry(&short_signal));
     }
@@ -3851,9 +3840,6 @@ mod tests {
             close_signal: false,
             long_signal: true,
             short_signal: false,
-            grid_regime: crate::model::GridRegime::Neutral,
-            grid_long_cross: false,
-            grid_short_cross: false,
             reverse_signal: false,
             exit_signal: false,
             entry_strategy: "DonchianEma".to_string(),

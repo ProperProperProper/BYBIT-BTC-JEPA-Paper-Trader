@@ -203,10 +203,7 @@ pub fn compare_backtest_paper_results(
     paper: &BacktestResult,
     initial_balance: f64,
 ) -> LedgerParityReport {
-    compare_execution_ledgers(
-        &execution_ledger(backtest, initial_balance),
-        &execution_ledger(paper, initial_balance),
-    )
+    compare_execution_ledgers(&execution_ledger(backtest, initial_balance), &execution_ledger(paper, initial_balance))
 }
 
 pub fn inspect_one_minute_source(

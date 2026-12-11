@@ -26,17 +26,6 @@ pub enum TradeDirection {
     Short,
 }
 
-/// Directional regime used by grid/risk consumers. Neutral is the safe
-/// default when evidence is incomplete or conflicting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum GridRegime {
-    #[default]
-    Neutral,
-    Long,
-    Short,
-}
-
 /// Cash impact of one Bybit funding settlement for the long position.
 pub fn funding_cashflow(notional: f64, rate: f64) -> f64 {
     -(notional.max(0.0) * rate)
@@ -274,9 +263,6 @@ mod tests {
             close_signal: false,
             long_signal: true,
             short_signal: false,
-            grid_regime: super::GridRegime::Long,
-            grid_long_cross: true,
-            grid_short_cross: false,
             reverse_signal: false,
             exit_signal: false,
             entry_strategy: "OriginalBreakout".to_string(),
@@ -450,12 +436,6 @@ pub struct StrategySignal {
     pub long_signal: bool,
     #[serde(default)]
     pub short_signal: bool,
-    #[serde(default)]
-    pub grid_regime: GridRegime,
-    #[serde(default)]
-    pub grid_long_cross: bool,
-    #[serde(default)]
-    pub grid_short_cross: bool,
     #[serde(default)]
     pub reverse_signal: bool,
     pub exit_signal: bool,
