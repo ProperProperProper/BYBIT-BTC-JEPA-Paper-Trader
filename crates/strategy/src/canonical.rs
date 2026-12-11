@@ -91,8 +91,17 @@ pub fn replay(
     commission: f64,
     range: ReplayRange,
 ) -> Result<ReplayResult, String> {
+    if range.score_start < 1 || range.score_start >= range.score_end || range.score_end > candles.len() {
+        return Err("canonical replay received an invalid score range".into());
+    }
     if candles.len() > SOURCE_ONE_MINUTE_BARS * 2 {
         return Err("canonical replay received unbounded history".into());
+    }
+    let score_start = range.activation_ts.map_or(range.score_start, |activation_ts| {
+        range.score_start.max(candles.partition_point(|bar| bar.ts < activation_ts))
+    });
+    if score_start >= range.score_end {
+        return Err("canonical replay activation is outside the scored range".into());
     }
     let raw = run_alternative_grid_event_stream_range(
         symbol,
@@ -103,11 +112,13 @@ pub fn replay(
         allocation,
         slippage_bps,
         commission,
-        range.score_start,
+        score_start,
         range.score_end,
     )?;
-    let events: Vec<_> =
-        raw.events.into_iter().filter(|e| range.activation_ts.is_none_or(|ts| e.timestamp >= ts)).collect();
+    // Activation is applied to the replay range itself, not merely to the
+    // returned event vector. This keeps result metrics, cash/equity, open
+    // state, and hashes free of historical pre-activation fills.
+    let events = raw.events;
     let total_fees = events.iter().map(|event| event.fee).sum::<f64>();
     let realized_pnl = raw.result.ending_equity - capital;
     let final_state = FinalState {
@@ -182,6 +193,19 @@ mod tests {
         )
         .unwrap();
         assert!(r.events.iter().all(|e| e.timestamp >= b[40].ts));
+        let baseline = replay(
+            "BTCUSDT",
+            &b,
+            StrategySpec::AlternativeGrid(AlternativeGridParams::default()),
+            1000.0,
+            0.95,
+            2.0,
+            0.0006,
+            ReplayRange { score_start: 40, score_end: b.len(), activation_ts: None },
+        )
+        .unwrap();
+        assert_eq!(r.event_hash, baseline.event_hash);
+        assert_eq!(r.final_state_hash, baseline.final_state_hash);
     }
 
     #[test]
