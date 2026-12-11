@@ -171,6 +171,24 @@ fn forming_aggregate_bucket_is_not_research_input() {
 }
 
 #[test]
+fn interval_resolution_fails_closed_on_non_continuous_one_minute_source() {
+    let complete = (0..8).map(|i| Bar::new(i * 60, 100.0, 101.0, 99.0, 100.5, 1.0)).collect::<Vec<_>>();
+    assert!(!resolve_interval_bars(&complete, None, 4).is_empty());
+
+    let mut missing = complete.clone();
+    missing.remove(3);
+    assert!(resolve_interval_bars(&missing, None, 4).is_empty());
+
+    let mut duplicate = complete.clone();
+    duplicate[4].ts = duplicate[3].ts;
+    assert!(resolve_interval_bars(&duplicate, None, 4).is_empty());
+
+    let mut invalid = complete;
+    invalid[2].close = f64::NAN;
+    assert!(resolve_interval_bars(&invalid, None, 4).is_empty());
+}
+
+#[test]
 fn btc_replay_rejects_non_production_intervals() {
     let bars = (0..80).map(|i| Bar::new(i * 60, 100.0, 101.0, 99.0, 100.5, 1_000.0)).collect::<Vec<_>>();
     let result = run_backtest("BTCUSDT", 7, &bars, &StrategyParams::default(), 100.0, 0.95, 0.0, 0.0);

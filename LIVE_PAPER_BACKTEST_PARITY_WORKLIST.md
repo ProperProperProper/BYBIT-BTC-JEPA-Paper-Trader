@@ -44,15 +44,13 @@ profitability claim or a live-trading approval.
 
 ## Remaining validation work
 
-- Persist and compare a complete per-candle paper-vs-replay ledger covering
-  signal time, fill price, quantity, fees, exit reason, and balance.
-- Add an interrupted-versus-uninterrupted restart replay test using the same
-  persisted 1-minute sequence.
-- Emit a machine-readable data-integrity report with missing minutes, duplicate
-  timestamps, repaired gaps, warmup range, and scored range for every research
-  cycle.
-- Keep historical audit rows, but ensure legacy short rows can never be loaded
-  into active config, charts, paper state, or promotion.
+The repository contains the audit APIs and focused regression coverage for the
+ledger, restart lifecycle, and one-minute integrity report.  A live research
+cycle still cannot be certified until it supplies a complete five-day persisted
+dataset and records the resulting run-specific ledger and holdout artifacts.
+Incomplete, duplicated, gapped, off-grid, or non-finite one-minute input now
+fails closed before 4-minute aggregation, so it cannot produce promotable
+evidence.
 
 ## Audit artifact APIs
 

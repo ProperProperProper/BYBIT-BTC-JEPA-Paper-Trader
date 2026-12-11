@@ -151,6 +151,30 @@ pub fn merge_bar_series(base: &[Bar], overlay: &[Bar]) -> Vec<Bar> {
 
 /// Resolves bars for `interval` strictly by aggregating the canonical 1-minute series.
 pub fn resolve_interval_bars(bars_1m: &[Bar], _legacy_bars_1h: Option<&[Bar]>, interval: usize) -> Vec<Bar> {
+    // A replay with a repaired/implicitly skipped minute is not equivalent to
+    // paper execution.  Fail closed before aggregation so a partial window
+    // cannot masquerade as continuous evidence.
+    if bars_1m.len() < 2
+        || bars_1m.windows(2).any(|pair| {
+            pair[1].ts - pair[0].ts != 60
+                || pair[0].ts.rem_euclid(60) != 0
+                || !pair[0].open.is_finite()
+                || !pair[0].high.is_finite()
+                || !pair[0].low.is_finite()
+                || !pair[0].close.is_finite()
+                || !pair[0].volume.is_finite()
+        })
+        || bars_1m.last().is_some_and(|bar| {
+            !bar.open.is_finite()
+                || !bar.high.is_finite()
+                || !bar.low.is_finite()
+                || !bar.close.is_finite()
+                || !bar.volume.is_finite()
+                || bar.ts.rem_euclid(60) != 0
+        })
+    {
+        return Vec::new();
+    }
     let iv = normalize_strategy_interval(interval);
     let mut bars = aggregate_bars(bars_1m, iv);
     // The newest bucket may still be forming. Paper execution removes it

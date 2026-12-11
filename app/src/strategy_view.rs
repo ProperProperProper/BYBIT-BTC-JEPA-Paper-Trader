@@ -909,7 +909,10 @@ mod tests {
 
     #[test]
     fn unified_ui_backtest_uses_warmup_but_scores_only_trailing_five_days() {
-        let start = 1_700_000_000_i64;
+        // Persisted Bybit 1-minute candles are minute-grid aligned; keep the
+        // fixture aligned so the production continuity guard is exercised
+        // without manufacturing an invalid source.
+        let start = 1_700_000_040_i64;
         let bars: Vec<Bar> = (0..(tr_data::REQUIRED_ONE_MINUTE_BARS + 20))
             .map(|i| {
                 let ts = start + i as i64 * 60;
