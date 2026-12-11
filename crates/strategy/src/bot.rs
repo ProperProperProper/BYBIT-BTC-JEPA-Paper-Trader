@@ -1315,8 +1315,16 @@ impl PaperTradingBot {
         if result.symbol != report.symbol || result.interval != report.interval_minutes {
             bail!("staged winner evidence identity mismatch");
         }
-        if load_latest_unified_promoted(&self.config_root, &report.symbol).is_none() {
-            bail!("staged winner has no persisted unified replay evidence");
+        let persisted = load_latest_unified_promoted(&self.config_root, &report.symbol)
+            .ok_or_else(|| anyhow::anyhow!("staged winner has no persisted unified replay evidence"))?;
+        let persisted_result = persisted.3;
+        if persisted.0 != report.interval_minutes
+            || persisted_result.symbol != result.symbol
+            || persisted_result.interval != result.interval
+            || persisted_result.params != result.params
+            || serde_json::to_vec(&persisted_result).ok() != serde_json::to_vec(result).ok()
+        {
+            bail!("staged winner persisted evidence does not match exact OOS result identity");
         }
         let config = SymbolPaperConfig {
             symbol: tr_data::normalize_bybit_symbol(&report.symbol),
@@ -3020,7 +3028,12 @@ impl PaperTradingBot {
             // selected aggregate interval and breakout lookback. A fresh process
             // otherwise sees only the REST tail and silently cannot produce
             // signals for the selected interval.
-            let required_1m_bars = strat_interval.saturating_mul(47).max(1_000);
+            // The staged JEPA campaign needs exactly 1,800 completed 4-minute
+            // candles plus the configured one-minute warmup.  The previous
+            // interval-only bound (188, clamped to 1,000) could leave the
+            // live path with too little history to reproduce the research
+            // campaign, even though the REST client supports larger paging.
+            let required_1m_bars = tr_data::REQUIRED_ONE_MINUTE_BARS.max(strat_interval.saturating_mul(47));
             // Bybit caps each kline response at 1,000 rows. The client
             // batches this request when the selected strategy needs more.
             let bars_1m = self.fetch_1m_bybit(&sym, required_1m_bars.min(10_000)).await;
@@ -3140,6 +3153,15 @@ impl PaperTradingBot {
             // canonical replay transition stream. Do not let the legacy risk
             // tracker add a second, different exit/accounting decision.
             if let Some(alternative_params) = self.active_alternative_params {
+                // A persisted alternative config is not authorization by
+                // itself: it may be stale or left behind by an interrupted
+                // promotion. Require both the exact persisted qualified
+                // winner and a completed backtest before replay can act.
+                if !paper_entry_authorized {
+                    self.status_message =
+                        "PAPER PAUSED: waiting for a qualified JEPA/agent strategy promotion".to_string();
+                    continue;
+                }
                 if replay_signal_bars.is_empty()
                     || replay_signal_bars.first().is_none_or(|bar| Some(bar.ts) != self.campaign_replay_origin_ts)
                 {
