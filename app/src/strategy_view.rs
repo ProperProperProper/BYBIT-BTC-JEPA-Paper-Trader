@@ -4,7 +4,7 @@ use chrono::Timelike;
 use egui::{Color32, RichText, Stroke, Ui};
 use tr_strategy::{
     BacktestResult, PaperTradingBot, PromotionGate, StrategyParams, SymbolPaperConfig, format_interval_label,
-    generate_ranked_proposals_with_history, normalize_strategy_interval,
+    generate_ranked_proposals_with_history,
 };
 
 use crate::action::Action;
@@ -397,6 +397,13 @@ fn jepa_research_panel(ui: &mut Ui, staged: &tr_strategy::StagedResearchTelemetr
     });
 }
 
+fn format_pipeline_ts(timestamp: Option<i64>) -> String {
+    timestamp
+        .and_then(|ts| chrono::DateTime::<chrono::Utc>::from_timestamp(ts, 0))
+        .map(|dt| dt.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+        .unwrap_or_else(|| "not set".to_string())
+}
+
 fn jepa_report_line_color(line: &str) -> Color32 {
     let lower = line.to_ascii_lowercase();
     if lower.contains("fixed")
@@ -726,73 +733,77 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
         ui.separator();
         ui.add_space(dp(8.0));
 
-        // --- 3. Active Strategy Parameters & Controls ---
-        ui.label(RichText::new("STRATEGY PARAMETERS & RISK EXITS").font(ui_font(12.0)).strong());
-        ui.label(RichText::new("ACTIVE ENGINE: LONG-ONLY · 4m").font(mono(10.5)).color(up()));
+        // --- 3. Canonical pipeline telemetry ---
+        // This is intentionally read-only.  Legacy SL/TP widgets described the
+        // old StrategyParams executor and could imply that editing them changed
+        // the active AlternativeGrid winner.  The canonical replay/evidence
+        // state is now the useful source of truth for this pane.
+        ui.label(RichText::new("CANONICAL JEPA / BACKTEST / PAPER PIPELINE").font(ui_font(12.0)).strong().color(amber()));
+        ui.label(RichText::new("Read-only telemetry · the active AlternativeGrid strategy is changed only by qualified promotion").font(mono(10.0)).color(muted()));
         ui.add_space(dp(4.0));
-
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label("Entry: registered causal breakout family");
-            });
-
-            ui.add_space(dp(20.0));
-
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Stop Loss %:");
-                    let mut sl = state.active_params.stop_loss_pct * 100.0;
-                    if ui.add(egui::DragValue::new(&mut sl).range(0.2..=20.0).speed(0.2)).changed() {
-                        state.active_params.stop_loss_pct = sl / 100.0;
-                    }
-                    ui.label("%");
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Take Profit %:");
-                    let mut tp = state.active_params.take_profit_pct * 100.0;
-                    if ui.add(egui::DragValue::new(&mut tp).range(0.2..=30.0).speed(0.2)).changed() {
-                        state.active_params.take_profit_pct = tp / 100.0;
-                    }
-                    ui.label("%");
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Trailing Arm %:");
-                    let mut ta = state.active_params.trailing_activation_pct * 100.0;
-                    if ui.add(egui::DragValue::new(&mut ta).range(0.0..=15.0).speed(0.2)).changed() {
-                        state.active_params.trailing_activation_pct = ta / 100.0;
-                    }
-                    ui.label("%");
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Trailing Stop %:");
-                    let mut ts = state.active_params.trailing_stop_pct * 100.0;
-                    if ui.add(egui::DragValue::new(&mut ts).range(0.0..=15.0).speed(0.2)).changed() {
-                        state.active_params.trailing_stop_pct = ts / 100.0;
-                    }
-                    ui.label("%");
-                });
-            });
-
-            ui.add_space(dp(20.0));
-
-            ui.vertical(|ui| {
-                if ui.button("💾 Save Strategy to Paper").clicked() {
-                    let config = SymbolPaperConfig {
-                        symbol: state.symbol.clone(),
-                        interval: normalize_strategy_interval(state.active_interval),
-                        mode: "PAPER".into(),
-                        params: state.active_params.clone(),
-                        alternative_params: None,
-                        campaign_replay_origin_ts: None,
-                        campaign_replay_activation_ts: None,
-                        staged_evidence_hash: None,
-                        run_id: format!("{}-MANUAL", state.symbol.replace('.', "-")),
-                        updated_at: chrono::Utc::now().to_rfc3339(),
-                    };
-                    if let Ok(()) = tr_strategy::save_symbol_strategy(&crate::worker::data_dir(), &config) {
-                        state.status_message = format!("Strategy saved for {}", state.symbol);
-                    }
+        ui.group(|ui| {
+            ui.label(RichText::new("RESEARCH CONTRACT").font(ui_font(11.0)).strong().color(text()));
+            ui.label(RichText::new(format!(
+                "Phase: {} · Status: {} · Stage: {} · Cycle: {}",
+                snap.staged_research.phase.label(),
+                snap.backtest_cycle_status,
+                snap.staged_research.current_stage_name,
+                snap.staged_research.run_id.as_deref().unwrap_or("none")
+            )).font(mono(9.5)).color(if matches!(snap.staged_research.phase, tr_strategy::StagedResearchPhase::Failed) { down() } else { text() }));
+            ui.label(RichText::new(format!(
+                "Data window: {} 1m input · {} 4m warm-up · {} 4m scored · {} development / {} untouched OOS",
+                tr_data::REQUIRED_ONE_MINUTE_BARS,
+                tr_strategy::WARMUP_FOUR_MINUTE_BARS,
+                tr_strategy::FIVE_DAY_4M_CANDLE_COUNT,
+                tr_strategy::FIVE_DAY_4M_CANDLE_COUNT - tr_strategy::FINAL_OOS_CANDLE_COUNT,
+                tr_strategy::FINAL_OOS_CANDLE_COUNT
+            )).font(mono(9.5)).color(text()));
+            ui.label(RichText::new(format!(
+                "Observed: {} completed {}m candles · ingestion {} · fetch {}",
+                snap.staged_research.candle_count,
+                snap.staged_research.interval_minutes,
+                snap.candle_ingestion_progress,
+                snap.fetch_status
+            )).font(mono(9.5)).color(muted()));
+            if let Some(seed) = snap.staged_research.generation_seed {
+                ui.label(RichText::new(format!("JEPA: {} · seed {:016x}", snap.staged_research.generator_version.as_deref().unwrap_or("unknown"), seed)).font(mono(9.5)).color(text()));
+            } else {
+                ui.label(RichText::new("JEPA: no completed deterministic generation yet").font(mono(9.5)).color(muted()));
+            }
+            for (label, value) in [
+                ("Spec hash", snap.staged_research.strategy_spec_hash.as_deref()),
+                ("Candle hash", snap.staged_research.candle_data_hash.as_deref()),
+                ("Evidence hash", state.bot.staged_evidence_hash.as_deref()),
+            ] {
+                ui.label(RichText::new(format!("{label}: {}", value.unwrap_or("not available"))).font(mono(9.5)).color(muted()));
+            }
+        });
+        ui.add_space(dp(5.0));
+        ui.columns(2, |columns| {
+            columns[0].group(|ui| {
+                ui.label(RichText::new("SEARCH / OOS RESULT").font(ui_font(11.0)).strong().color(text()));
+                for stage in &snap.staged_research.stages {
+                    ui.label(RichText::new(format!("{}: {}/{} evaluated · {} finalists{}", stage.stage_name, stage.candidates_evaluated, stage.candidates_requested, stage.finalist_count, if stage.uses_untouched_oos { " · OOS" } else { "" })).font(mono(9.5)).color(text()));
                 }
+                if let Some(oos) = &snap.staged_research.oos {
+                    ui.label(RichText::new(format!("OOS: {:+.2}% · PF {:.2} · DD {:.2}% · campaigns {} · fills {}", oos.total_return_pct, oos.profit_factor, oos.max_drawdown_pct, oos.campaign_count, oos.fill_count)).font(mono(9.5)).color(if oos.weak_evidence { amber() } else { text() }));
+                } else {
+                    ui.label(RichText::new("OOS metrics: not completed").font(mono(9.5)).color(muted()));
+                }
+                ui.label(RichText::new(format!("Promotion: {} · {}", snap.staged_research.promotion_status.label(), snap.staged_research.promotion_detail)).font(mono(9.5)).color(if matches!(snap.staged_research.promotion_status, tr_strategy::StagedPromotionStatus::Promoted) { up() } else { amber() }));
+                if let Some(error) = &snap.staged_research.error {
+                    ui.label(RichText::new(format!("Rejection/error: {error}")).font(mono(9.5)).color(down()));
+                }
+            });
+            columns[1].group(|ui| {
+                ui.label(RichText::new("PAPER AUTHORIZATION / REPLAY STATE").font(ui_font(11.0)).strong().color(text()));
+                let authorized = state.bot.active_alternative_params.is_some() && state.bot.last_backtest_completed_ts.is_some() && state.bot.campaign_replay_origin_ts.is_some() && state.bot.campaign_replay_activation_ts.is_some();
+                ui.label(RichText::new(format!("Paper authorization: {}", if authorized { "AUTHORIZED" } else { "PAUSED · awaiting qualified canonical winner" })).font(mono(9.5)).color(if authorized { up() } else { amber() }));
+                ui.label(RichText::new(format!("Origin: {} · Activation: {}", format_pipeline_ts(state.bot.campaign_replay_origin_ts), format_pipeline_ts(state.bot.campaign_replay_activation_ts))).font(mono(9.5)).color(text()));
+                let cursor = state.bot.alternative_event_sequence.get(&state.symbol).map(|(ts, ordinal)| format!("{ts} / #{ordinal}" )).or_else(|| state.bot.alternative_event_cursor.get(&state.symbol).map(|ts| ts.to_string())).unwrap_or_else(|| "none".into());
+                ui.label(RichText::new(format!("Event cursor: {cursor}")).font(mono(9.5)).color(text()));
+                ui.label(RichText::new(format!("Balance: ${:.2} · Positions: {} · Orders: {} · Trades: {}", snap.paper_balance, state.bot.positions.len(), state.bot.paper_orders.len(), telemetry_trade_count)).font(mono(9.5)).color(text()));
+                ui.label(RichText::new(if authorized { "Next action: continue canonical paper replay; promotion remains evidence-gated" } else if matches!(snap.staged_research.phase, tr_strategy::StagedResearchPhase::Running) { "Next action: wait for staged JEPA/backtest completion" } else { "Next action: run backtest and inspect OOS rejection reasons" }).font(mono(9.5)).color(if authorized { up() } else { amber() }));
             });
         });
 
@@ -921,7 +932,6 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                 ui.label(RichText::new("Entry Campaigns").strong().color(muted()));
                 ui.label(RichText::new("Sharpe").strong().color(muted()));
                 ui.label("");
-                ui.label("");
                 ui.end_row();
 
                 for (idx, r) in state.sweep_results.iter().enumerate() {
@@ -941,11 +951,6 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                     ui.label(RichText::new(format!("{}", r.entry_campaign_count())).font(mono(11.0)).color(text()));
                     ui.label(RichText::new(format!("{:.2}", r.sharpe)).font(mono(11.0)).color(text()));
 
-                    if ui.button("Apply").clicked() {
-                        state.active_interval = ACTIVE_INTERVAL;
-                        state.active_params = r.params.clone();
-                        state.status_message = format!("Selected {} params", intv_str);
-                    }
                     let tf = tr_core::Timeframe::M4;
                     if ui.button(RichText::new("Chart").color(up())).on_hover_text("View on chart with Buy/Sell markers").clicked() {
                         actions.push(Action::ShowStratChart(state.symbol.clone(), tf));
@@ -965,10 +970,6 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                         "Proposal #{}: Entry={:?}, Exit={:?}, TP={:.2}%, TrailArm={:.1}%",
                         i + 1, p.entry_family, p.exit_model, p.take_profit_pct * 100.0, p.trailing_activation_pct * 100.0
                     )).font(mono(10.5)));
-                    if ui.button("Adopt").clicked() {
-                        state.active_params = p.clone();
-                        state.status_message = format!("Adopted Proposal #{}", i + 1);
-                    }
                 });
             }
         }
@@ -1026,7 +1027,7 @@ fn load_real_history(symbol: &str, count: usize) -> Vec<tr_core::Bar> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ACTIVE_INTERVAL, INTERVALS_LABEL};
+    use super::{ACTIVE_INTERVAL, INTERVALS_LABEL, format_pipeline_ts};
     use tr_core::Bar;
 
     #[test]
@@ -1054,5 +1055,11 @@ mod tests {
         assert_eq!(tr_strategy::WARMUP_FOUR_MINUTE_BARS, 256);
         assert_eq!(tr_strategy::DEVELOPMENT_FOUR_MINUTE_BARS, 1_200);
         assert_eq!(tr_strategy::OOS_FOUR_MINUTE_BARS, 600);
+    }
+
+    #[test]
+    fn canonical_telemetry_formats_replay_boundaries_and_missing_values() {
+        assert_eq!(format_pipeline_ts(None), "not set");
+        assert_eq!(format_pipeline_ts(Some(0)), "1970-01-01 00:00:00 UTC");
     }
 }
