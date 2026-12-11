@@ -37,8 +37,9 @@ elif [[ -x "$SOURCE_BIN" ]]; then
 fi
 
 if ! launchctl print "gui/$(id -u)/com.properproper.bybit-jepa-worker" >/dev/null 2>&1; then
-  log "JEPA worker was not loaded; requesting launchd restart"
-  launchctl kickstart -k "gui/$(id -u)/com.properproper.bybit-jepa-worker" 2>/dev/null || true
+  # The worker is intentionally not restarted by health checks. Release/build
+  # ownership must be explicit so a research process cannot race deployment.
+  log "JEPA worker is not loaded; leaving it stopped for release safety"
 else
   log "JEPA worker loaded"
 fi
