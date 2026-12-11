@@ -56,7 +56,10 @@ impl PaperOrderEngine {
                     TradeDirection::Long => entry + 1.5 * atr,
                     TradeDirection::Short => entry - 1.5 * atr,
                 }),
-                post_only: true,
+                // TP1 is a marketable protective exit in the shared execution
+                // model. It must receive taker fees and adverse impact in both
+                // paper and replay; a maker flag would invalidate parity.
+                post_only: false,
                 reduce_only: true,
                 status: PaperOrderStatus::Open,
                 created_at: ts,

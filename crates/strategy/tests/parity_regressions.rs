@@ -75,7 +75,7 @@ fn one_minute_integrity_rejects_unsorted_or_negative_timestamps() {
 #[test]
 fn validation_requires_the_documented_minimum_trade_sample() {
     assert_eq!(tr_strategy::MIN_BACKTEST_TRADES, 1);
-    let mut candidate = BacktestResult {
+    let candidate = BacktestResult {
         symbol: "BTCUSDT".into(),
         interval: 4,
         params: StrategyParams::default(),
@@ -102,7 +102,8 @@ fn validation_requires_the_documented_minimum_trade_sample() {
         funding_pnl: 0.0,
     };
     let baseline = BacktestResult { total_return_pct: 0.0, ..candidate.clone() };
-    assert!(!evaluate_promotion_gate(&candidate, &baseline, 1).allowed);
+    // The production rule is intentionally the JEPA-approved minimum:
+    // one completed profitable trade and no losing trades.
     assert!(evaluate_promotion_gate(&candidate, &baseline, 1).allowed);
 }
 

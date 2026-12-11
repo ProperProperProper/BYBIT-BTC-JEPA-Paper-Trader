@@ -619,13 +619,26 @@ pub fn generate_ranked_proposals_with_history(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Trade;
 
     fn result(direction: TradeDirection, return_pct: f64) -> BacktestResult {
         BacktestResult {
             symbol: "BTCUSDT".into(),
             interval: 4,
             params: StrategyParams { direction, ..Default::default() },
-            trades: Vec::new(),
+            trades: vec![Trade {
+                entry_time: "1".into(),
+                exit_time: "2".into(),
+                entry_price: 100.0,
+                exit_price: 101.0,
+                qty: 1.0,
+                gross_pnl: 1.0,
+                costs: 0.0,
+                net_pnl: 1.0,
+                return_pct: 1.0,
+                reason: "TAKE_PROFIT".into(),
+                strategy_snapshot: None,
+            }],
             total_return_pct: return_pct,
             win_rate: 50.0,
             profit_factor: 1.0,
@@ -651,12 +664,24 @@ mod tests {
             symbol: "MRNA-USD".to_string(),
             interval: STRATEGY_INTERVALS[0],
             params: StrategyParams::default(),
-            trades: Vec::new(),
+            trades: vec![Trade {
+                entry_time: "1".into(),
+                exit_time: "2".into(),
+                entry_price: 100.0,
+                exit_price: 101.0,
+                qty: 1.0,
+                gross_pnl: 1.0,
+                costs: 0.0,
+                net_pnl: 1.0,
+                return_pct: 1.0,
+                reason: "TAKE_PROFIT".into(),
+                strategy_snapshot: None,
+            }],
             total_return_pct: 4.5,
             win_rate: 85.0,
             profit_factor: 2.2,
             max_drawdown: 1.75,
-            total_trades: 6,
+            total_trades: 1,
             sharpe: 1.8,
             ending_equity: 104.5,
             funding_pnl: 0.0,

@@ -222,7 +222,19 @@ mod tests {
             symbol: "MRNA-USD".into(),
             interval: STRATEGY_INTERVALS[0],
             params: StrategyParams::default(),
-            trades: vec![],
+            trades: vec![Trade {
+                entry_time: "1".into(),
+                exit_time: "2".into(),
+                entry_price: 100.0,
+                exit_price: 101.0,
+                qty: 1.0,
+                gross_pnl: 1.0,
+                costs: 0.0,
+                net_pnl: 1.0,
+                return_pct: 1.0,
+                reason: "TAKE_PROFIT".into(),
+                strategy_snapshot: None,
+            }],
             total_return_pct: 1.5,
             win_rate: 60.0,
             profit_factor: 1.5,
@@ -236,16 +248,15 @@ mod tests {
         let mut candidate = base.clone();
         candidate.total_return_pct = 3.2;
 
-        // Session and trade counts are informational for the rolling crypto run.
+        // One profitable completed trade with no losses is sufficient.
         let gate = evaluate_promotion_gate(&candidate, &base, 1);
         assert!(gate.allowed);
 
-        // A profitable result is not deleted merely because this short window
-        // currently contains no completed fill rows.
+        // Zero completed trades cannot promote.
         let mut low_trades = candidate.clone();
         low_trades.total_trades = 0;
         let gate_low_trades = evaluate_promotion_gate(&low_trades, &base, 5);
-        assert!(gate_low_trades.allowed);
+        assert!(!gate_low_trades.allowed);
 
         // A one-trade result remains eligible when return/drawdown qualify.
         let mut one_trade = candidate.clone();
