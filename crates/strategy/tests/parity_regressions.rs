@@ -10,7 +10,7 @@ use tr_strategy::{
     generate_technical_informed_candidates, resolve_interval_bars, run_backtest, run_backtest_range,
     stitch_walk_forward_results,
 };
-use tr_strategy::{registered_hypotheses, select_validated_hypothesis};
+use tr_strategy::{evaluate_promotion_gate, registered_hypotheses, select_validated_hypothesis};
 
 #[test]
 fn execution_ledger_does_not_fabricate_quotes_or_drop_funding() {
@@ -74,7 +74,17 @@ fn one_minute_integrity_rejects_unsorted_or_negative_timestamps() {
 
 #[test]
 fn validation_requires_the_documented_minimum_trade_sample() {
-    assert_eq!(tr_strategy::MIN_BACKTEST_TRADES, 1);
+    assert_eq!(tr_strategy::MIN_BACKTEST_TRADES, 20);
+    let mut candidate = BacktestResult {
+        symbol: "BTCUSDT".into(), interval: 4, params: StrategyParams::default(),
+        trades: vec![], total_return_pct: 10.0, win_rate: 100.0, profit_factor: 99.9,
+        max_drawdown: 0.0, total_trades: 19, sharpe: 0.0, ending_equity: 110.0,
+        funding_pnl: 0.0,
+    };
+    let baseline = BacktestResult { total_return_pct: 0.0, ..candidate.clone() };
+    assert!(!evaluate_promotion_gate(&candidate, &baseline, 1).allowed);
+    candidate.total_trades = 20;
+    assert!(evaluate_promotion_gate(&candidate, &baseline, 1).allowed);
 }
 
 #[test]
