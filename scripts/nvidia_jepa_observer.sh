@@ -22,10 +22,10 @@ if [[ -z "$MODEL" ]]; then
     https://integrate.api.nvidia.com/v1/models 2>/dev/null || true)"
   for candidate in \
     nvidia/nemotron-3.5-bolt-e4b \
-    meta/llama-3.1-8b-instruct \
-    meta/llama-3.2-3b-instruct \
-    nvidia/nemotron-mini-4b-instruct \
-    nvidia/nemotron-3-nano-30b-a3b; do
+    google/gemma-3-4b-it \
+    google/gemma-3-12b-it \
+    nvidia/nemotron-3-nano-omni-30b-a3b-reasoning \
+    minimaxai/minimax-m3.1-flash; do
     if jq -e --arg id "$candidate" '.data // [] | any(.[]; .id == $id)' \
       <<<"$catalog" >/dev/null 2>&1; then
       MODEL="$candidate"

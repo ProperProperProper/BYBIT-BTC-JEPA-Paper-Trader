@@ -97,11 +97,14 @@ Paper charts and backtest charts are separate. The backtest pane follows the cur
 
 ## Deterministic execution
 
-The project uses no external AI, LLM, prompt, or internet-research decision
-path. JEPA is a local deterministic causal observer with bounded market-state
-features and 1/3/6-candle forecasts. It may propose a bounded research
-hypothesis, but entry and exit decisions are made only by the canonical causal
-breakout and shared `PaperOrderEngine` state machine after replay validation.
+The trading path uses no external AI, LLM, prompt, or internet-research
+decision path. JEPA is a local deterministic causal observer with bounded
+market-state features and 1/3/6-candle forecasts. The optional NVIDIA
+observer (`scripts/nvidia_jepa_observer.sh`) is a read-only second opinion for
+research automation, selected from models available to the configured NVIDIA
+account; it cannot edit files, choose trades, or place orders. Entry and exit
+decisions are made only by the canonical causal breakout and shared
+`PaperOrderEngine` state machine after replay validation.
 
 ## Build and run
 
