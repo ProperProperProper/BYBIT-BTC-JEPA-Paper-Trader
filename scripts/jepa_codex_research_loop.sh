@@ -127,6 +127,11 @@ diagnose it, fix it in the repository, add a regression test where appropriate,
 rerun the relevant tests and release build, and restart the hidden paper app.
 Never leave a known compile, test, stale-lock, report-capture, or dashboard-data
 fault unresolved while claiming the cycle completed.
+HARD RULE: every red/unresolved audit finding must be fixed, tested, and
+re-audited. Do not accept, suppress, downgrade, or merely report an actionable
+finding. If a dependency or quota temporarily prevents repair, record the exact
+blocker and retry the same repair on the next cycle; never treat the cycle as
+clean or complete.
 
 Current evidence:
 $evidence
