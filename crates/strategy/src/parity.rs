@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use tr_core::Bar;
 
-/// One immutable execution record.  A partial exit is a row of its own while
-/// `campaign_id` keeps all fills belonging to one position together.
+/// One immutable execution record. `campaign_id` keeps all fills belonging to
+/// one position together.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExecutionLedgerRow {
     pub campaign_id: String,

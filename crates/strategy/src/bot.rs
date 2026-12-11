@@ -53,7 +53,7 @@ fn can_act_on_completed_bar(last_traded_bar_time: Option<i64>, completed_bar_tim
     completed_bar_time > 0 && last_traded_bar_time != Some(completed_bar_time)
 }
 
-/// Paper-side directional mode for the unified watchlist/grid presentation.
+/// Paper-side directional mode for the BTC watchlist presentation.
 ///
 /// The strategy engine remains the authority for signals and orders: this enum
 /// only selects which already-computed directional path the paper bot may use.
@@ -70,9 +70,9 @@ impl PaperDirectionMode {
     fn from_mode_and_params(mode: &str, params: &StrategyParams) -> Self {
         let normalized = mode.trim().to_ascii_lowercase().replace(['-', '_', ' '], "");
         match normalized.as_str() {
-            "neutral" | "flat" | "gridneutral" => Self::Neutral,
-            "short" | "gridshort" => Self::Short,
-            "long" | "gridlong" => Self::Long,
+            "neutral" | "flat" => Self::Neutral,
+            "short" => Self::Short,
+            "long" => Self::Long,
             // Existing persisted PAPER configs predate the directional mode
             // field. Preserve their direction from the promoted parameters.
             _ => match params.direction {
@@ -3270,7 +3270,7 @@ mod tests {
             short_signal: false,
             reverse_signal: false,
             exit_signal: false,
-            entry_strategy: "SharedGridLong".to_string(),
+            entry_strategy: "CausalBreakout".to_string(),
             exit_mode: "ATR14_STATE_MACHINE".to_string(),
         };
         first.pending_entries.insert(
@@ -3381,10 +3381,10 @@ mod tests {
         let _ = std::fs::create_dir_all(&temp_dir);
 
         let mut bot = PaperTradingBot::new(temp_dir.clone());
-        bot.active_symbol = "MRNA-USD".to_string();
-        bot.active_interval = 3;
+        bot.active_symbol = tr_data::BYBIT_SYMBOL.to_string();
+        bot.active_interval = 4;
 
-        // Create 1-minute US-QFEX bars priced above $100 USD ($250+) to verify $100 fractional sizing works
+        // Create 1-minute BTC bars priced above $100 to verify fractional sizing.
         let mut bars = Vec::new();
         let base_ts = 1796000000;
         for i in 0..600 {
@@ -3798,8 +3798,8 @@ mod tests {
     #[test]
     fn unified_direction_mode_is_fail_closed_for_neutral_and_short() {
         let params = StrategyParams::default();
-        assert_eq!(PaperDirectionMode::from_mode_and_params("GRID_NEUTRAL", &params), PaperDirectionMode::Neutral);
-        assert_eq!(PaperDirectionMode::from_mode_and_params("grid-short", &params), PaperDirectionMode::Short);
+        assert_eq!(PaperDirectionMode::from_mode_and_params("neutral", &params), PaperDirectionMode::Neutral);
+        assert_eq!(PaperDirectionMode::from_mode_and_params("short", &params), PaperDirectionMode::Short);
         let signal = crate::model::StrategySignal {
             bar_time: 1,
             open: 100.0,
@@ -3812,7 +3812,7 @@ mod tests {
             short_signal: false,
             reverse_signal: false,
             exit_signal: false,
-            entry_strategy: "SharedGridLong".to_string(),
+            entry_strategy: "CausalBreakout".to_string(),
             exit_mode: "ATR14_STATE_MACHINE".to_string(),
         };
         assert!(!PaperDirectionMode::Neutral.allows_long_entry(&signal));
@@ -3846,8 +3846,7 @@ mod tests {
             exit_mode: "ATR14_STATE_MACHINE".to_string(),
         };
 
-        // A canonical breakout remains actionable even when every legacy grid
-        // field says neutral/no-cross.  This is the paper/backtest parity rule.
+        // A canonical breakout remains actionable without secondary metadata.
         assert!(PaperDirectionMode::Long.allows_long_entry(&long));
 
         long.long_signal = false;

@@ -412,11 +412,9 @@ pub fn observe(state: &mut JepaState, previous: &Bar, current: &Bar) -> bool {
 pub fn propose(state: &JepaState, base: &StrategyParams) -> StrategyParams {
     let mut out = base.clone();
     if state.samples >= 20 && state.mean_error.is_finite() {
-        let confidence = (1.0 / (1.0 + state.mean_error * 100.0)).clamp(0.0, 1.0);
         let wider = if state.regime_bias.abs() < 0.0005 { 1 } else { 0 };
         out.donchian_lookback = out.donchian_lookback.saturating_add(wider).clamp(2, 45);
-        out.trailing_activation_pct = (out.trailing_activation_pct * (0.9 + 0.1 * confidence)).clamp(0.002, 0.10);
-        out.trailing_stop_pct = (out.trailing_stop_pct * (0.9 + 0.1 * confidence)).clamp(0.002, 0.10);
+        // Exit geometry is a fixed all-out bracket; JEPA never mutates it.
     }
     out.validated_for_entry()
 }

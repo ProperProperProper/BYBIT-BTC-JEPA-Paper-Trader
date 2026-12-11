@@ -80,7 +80,7 @@ fn test_live_session_and_full_history_backtest() {
     println!("\n===============================================================================================");
     println!(" OFFICIAL RUST BACKTEST ENGINE: NEXT-BAR OPEN EXECUTION (NO LOOKAHEAD BIAS)");
     println!(" Repository root: {}", root.display());
-    println!(" Verifying DRBT-Grid Strategy on Real Data across all Watchlist Symbols");
+    println!(" Verifying BTC breakout strategy on real data");
     println!("===============================================================================================");
 
     println!("\n--- PART 1: LAST LIVE SESSION (2026-11-27) WITH SAVED paper.json CONFIGS ---");

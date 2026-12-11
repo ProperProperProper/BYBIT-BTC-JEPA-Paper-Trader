@@ -1,5 +1,5 @@
 //! Apple Silicon core topology, thermal throttling monitor and Darwin background QoS cooling governor.
-//! Inspired by NASDAQ-US-ANT-TRADER cooling and resource management architecture.
+//! Resource and cooldown management for the BTC strategy runtime.
 
 use std::process::Command;
 use std::time::Duration;

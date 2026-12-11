@@ -142,20 +142,13 @@ pub fn trades_to_markers(trades: &[Trade]) -> Vec<StrategyMarker> {
             });
         }
         if exit_ts > 0 {
-            let partial = t.reason.contains("PARTIAL");
             markers.push(StrategyMarker {
                 ts: exit_ts,
                 price: t.exit_price,
                 is_buy: is_short,
                 label: format!(
                     "{} {} @ ${:.2}",
-                    if partial {
-                        if is_short { "SHORT PARTIAL EXIT" } else { "LONG PARTIAL EXIT" }
-                    } else if is_short {
-                        "SHORT EXIT"
-                    } else {
-                        "LONG EXIT"
-                    },
+                    if is_short { "SHORT EXIT" } else { "LONG EXIT" },
                     t.reason,
                     t.exit_price
                 ),
@@ -508,7 +501,7 @@ pub fn run_backtest_range(
         }
     }
 
-    // Close any trailing position at the final available candle (never past
+    // Close any remaining position at the final available candle (never past
     // oos_end_ts), not at the last candle that happened to emit a signal.
     // Otherwise a quiet tail after the last signal is silently omitted from
     // the reported P&L and diverges from the paper account's mark-to-market.

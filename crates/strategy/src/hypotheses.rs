@@ -19,10 +19,8 @@ pub enum EntryFamily {
 #[serde(rename_all = "snake_case")]
 pub enum ExitModel {
     FixedBracket,
-    AtrTrail,
     #[default]
     AtrBracket,
-    TrailingOnly,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,7 +33,11 @@ pub struct RegisteredHypothesis {
 pub fn registered_hypotheses() -> &'static [RegisteredHypothesis] {
     &[
         RegisteredHypothesis { id: "donchian_fixed", entry: EntryFamily::Donchian, exit: ExitModel::FixedBracket },
-        RegisteredHypothesis { id: "ema_momentum_trail", entry: EntryFamily::EmaMomentum, exit: ExitModel::AtrTrail },
+        RegisteredHypothesis {
+            id: "ema_momentum_bracket",
+            entry: EntryFamily::EmaMomentum,
+            exit: ExitModel::AtrBracket,
+        },
         RegisteredHypothesis {
             id: "volatility_volume_bracket",
             entry: EntryFamily::VolatilityVolume,
@@ -43,9 +45,9 @@ pub fn registered_hypotheses() -> &'static [RegisteredHypothesis] {
         },
         RegisteredHypothesis { id: "donchian_ema_atr", entry: EntryFamily::DonchianEma, exit: ExitModel::AtrBracket },
         RegisteredHypothesis {
-            id: "donchian_volume_trailing",
+            id: "donchian_volume_bracket",
             entry: EntryFamily::DonchianVolume,
-            exit: ExitModel::TrailingOnly,
+            exit: ExitModel::AtrBracket,
         },
         RegisteredHypothesis { id: "ema_volume_fixed", entry: EntryFamily::EmaVolume, exit: ExitModel::FixedBracket },
     ]

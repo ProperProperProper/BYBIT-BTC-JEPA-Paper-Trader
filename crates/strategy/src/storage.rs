@@ -771,8 +771,7 @@ pub fn load_backtest_stats_cached(root: &Path, symbol: &str) -> Option<BacktestS
     loaded
 }
 
-/// Maps any US/QFEX symbol representation (`"MRNA-USD"`, `"US.MRNA"`, `"MRNA US Equity"`, `"MRNA"`)
-/// to its canonical strategy folder slug (`"US-MRNA"`).
+/// Maps the active BTC symbol to its canonical strategy folder slug.
 pub fn symbol_slug(symbol: &str) -> String {
     let _ = symbol;
     "US-BTCUSDT".to_string()

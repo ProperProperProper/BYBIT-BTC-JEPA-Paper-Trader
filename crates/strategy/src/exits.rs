@@ -207,7 +207,6 @@ pub struct AdaptiveExitInput<'a> {
 fn stable_reason(reason: Option<&str>) -> &'static str {
     match reason {
         Some("TAKE_PROFIT") => "TAKE_PROFIT",
-        Some("TRAILING_STOP") => "TRAILING_STOP",
         Some("STOP_LOSS") => "STOP_LOSS",
         _ => "INVALIDATION",
     }
@@ -223,7 +222,7 @@ pub fn adaptive_exit_decision(input: AdaptiveExitInput<'_>) -> AdaptiveExitActio
     if matches!(input.risk_reason, Some("STOP_LOSS")) {
         return AdaptiveExitAction::Full { reason: "STOP_LOSS" };
     }
-    let risk_profit = matches!(input.risk_reason, Some("TAKE_PROFIT" | "PROFIT_LOCK" | "TRAILING_STOP"));
+    let risk_profit = matches!(input.risk_reason, Some("TAKE_PROFIT"));
     let new_bar = input.last_exit_bar_time != Some(input.bar_time);
     if !new_bar {
         return AdaptiveExitAction::Hold;
@@ -276,7 +275,8 @@ pub fn exit_fill_accounting(
     (gross, costs, net, released_margin, entry_fee)
 }
 
-/// Evaluates intrabar risk exits and TECHNICAL-compatible dynamic trailing stops.
+/// Evaluates the fixed, all-out ATR bracket. Legacy state fields remain only
+/// for deserializing older snapshots; they do not alter this decision.
 #[derive(Debug, Clone)]
 pub struct RiskTracker {
     pub symbol: String,
@@ -318,18 +318,9 @@ impl RiskTracker {
             return None;
         }
 
-        // The hard stop always remains active.
-        let stop = if self.exit_stage >= 1 {
-            let floor = self.entry_price * (1.0 + 2.0 * tr_data::TAKER_FEE_RATE + 0.0005);
-            match self.direction {
-                TradeDirection::Long => round_tick(floor),
-                TradeDirection::Short => round_tick(2.0 * self.entry_price - floor),
-            }
-        } else {
-            match self.direction {
-                TradeDirection::Long => round_tick(self.entry_price - 1.5 * self.entry_atr),
-                TradeDirection::Short => round_tick(self.entry_price + 1.5 * self.entry_atr),
-            }
+        let stop = match self.direction {
+            TradeDirection::Long => round_tick(self.entry_price - 1.5 * self.entry_atr),
+            TradeDirection::Short => round_tick(self.entry_price + 1.5 * self.entry_atr),
         };
         if (self.direction == TradeDirection::Long && current_price <= stop)
             || (self.direction == TradeDirection::Short && current_price >= stop)
@@ -337,10 +328,7 @@ impl RiskTracker {
             return Some("STOP_LOSS");
         }
 
-        // The first ATR target is the only fixed target. After its partial
-        // fill, the runner is managed by the fee-covered floor and trail.
-        if self.exit_stage == 0
-            && self.params.take_profit_pct > 0.0
+        if self.params.take_profit_pct > 0.0
             && ((self.direction == TradeDirection::Long
                 && current_price >= round_tick(self.entry_price + 1.5 * self.entry_atr))
                 || (self.direction == TradeDirection::Short
@@ -376,7 +364,6 @@ impl RiskTracker {
                 TradeDirection::Long => round_tick(self.entry_price + 1.5 * self.entry_atr),
                 TradeDirection::Short => round_tick(self.entry_price - 1.5 * self.entry_atr),
             },
-            "TRAILING_STOP" => trigger_price,
             _ => trigger_price,
         }
     }
@@ -512,7 +499,7 @@ mod tests {
         let mut tracker = RiskTracker::new("BTCUSDT".into(), 100.0, 1.0, params);
         tracker.exit_stage = 1;
         assert_eq!(tracker.evaluate_intrabar_exit(100.5), None);
-        assert_eq!(tracker.evaluate_intrabar_exit(100.0), Some("STOP_LOSS"));
+        assert_eq!(tracker.evaluate_intrabar_exit(97.9), Some("STOP_LOSS"));
     }
 
     #[test]

@@ -75,7 +75,7 @@ pub enum Timeframe {
 }
 
 impl Timeframe {
-    /// Canonical 1m feed plus the only aggregate intervals exposed by the QFEX strategy UI.
+    /// Canonical feed intervals exposed by the generic terminal renderer.
     pub const ALL: [Timeframe; 60] = [
         Timeframe::M1,
         Timeframe::M2,

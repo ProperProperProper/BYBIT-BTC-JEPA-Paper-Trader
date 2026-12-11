@@ -34,8 +34,17 @@ if ! mkdir "$LOCK_DIR" 2>/dev/null; then
   mkdir "$LOCK_DIR"
 fi
 printf '%s\n' "$$" > "$LOCK_DIR/pid"
-trap 'rm -rf "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM
 BUILD_LOCK="$RESEARCH_DIR/release-build.lock"
+
+cleanup_locks() {
+  if [[ -f "$LOCK_DIR/pid" ]] && [[ "$(cat "$LOCK_DIR/pid" 2>/dev/null || true)" == "$$" ]]; then
+    rm -rf "$LOCK_DIR"
+  fi
+  if [[ -f "$BUILD_LOCK/pid" ]] && [[ "$(cat "$BUILD_LOCK/pid" 2>/dev/null || true)" == "$$" ]]; then
+    rm -rf "$BUILD_LOCK"
+  fi
+}
+trap cleanup_locks EXIT INT TERM
 
 acquire_build_lock() {
   if [[ -d "$BUILD_LOCK" ]]; then
@@ -53,17 +62,24 @@ acquire_build_lock() {
 }
 
 release_build() {
-  acquire_build_lock || return 0
-  trap 'rm -rf "$BUILD_LOCK" 2>/dev/null || true' RETURN
-  cargo fmt --all
-  cargo test --workspace
-  cargo build --release --bin bybit-btc-trader
-  cargo xtask bundle-macos --bin target/release/bybit-btc-trader
-  ./scripts/verify-macos.sh 'target/release/Bybit BTC JEPA Paper Trader.app' target/release/bybit-btc-trader
-  git diff --check
+  # A concurrent release build is not a successful cycle.  Returning success
+  # here allowed the worker to continue and report a completed cycle without
+  # having verified the artifact it was responsible for releasing.
+  acquire_build_lock || return 75
+  local status=0
+  cargo fmt --all || status=$?
+  (( status == 0 )) && cargo test --workspace || status=$?
+  (( status == 0 )) && cargo build --release --bin bybit-btc-trader || status=$?
+  (( status == 0 )) && cargo xtask bundle-macos --bin target/release/bybit-btc-trader || status=$?
+  (( status == 0 )) && ./scripts/verify-macos.sh 'target/release/Bybit BTC JEPA Paper Trader.app' target/release/bybit-btc-trader || status=$?
+  (( status == 0 )) && git diff --check || status=$?
+  if [[ -f "$BUILD_LOCK/pid" ]] && [[ "$(cat "$BUILD_LOCK/pid" 2>/dev/null || true)" == "$$" ]]; then
+    rm -rf "$BUILD_LOCK"
+  fi
+  return "$status"
   # Deployment and GUI restarts belong exclusively to the app supervisor and
-  # health check. The research worker never writes /Applications and never
-  # launches or restarts the GUI, preventing build/deploy races and AppKit
+  # health check. The research worker never deploys or restarts the GUI,
+  # preventing build/deploy races and AppKit
   # duplicate-instance crashes.
 }
 
@@ -119,7 +135,6 @@ sync_repository_if_due() {
     git add -u
     if ! git diff --cached --quiet; then
       git commit -m "autonomous JEPA maintenance $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-      git push origin "$(git branch --show-current)"
     fi
   fi
 }
@@ -149,6 +164,16 @@ Required for every hypothesis:
 - promotion requires at least one completed profitable trade and zero losing trades;
 - run nearby-parameter and cost-sensitivity checks;
 - add or update tests for every changed behavior.
+- production contract: no grid entries and no unvalidated SMA/pivot/reversal/
+  trailing/partial exits; the active promoted strategy uses the shared causal
+  100%-quantity ATR bracket/OCO engine only;
+- research may test pivot, reversal, trailing, or partial-exit hypotheses only
+  as explicitly labelled candidates, using completed candles, continuous
+  five-day replay, real costs/slippage, nearby-parameter checks, and paper/
+  backtest ledger parity before any promotion;
+- never generate a production entry from grid metadata or compatibility fields;
+- never stitch different candidate/fold accounts into a reported result;
+- paper-only is mandatory: live order placement must remain disabled.
 
 If the JEPA proposal passes validation, implement it in the shared strategy module,
 wire all backtest/paper paths to it, update documentation, run the full test
@@ -156,7 +181,8 @@ suite, and commit the change. Do not merely report a suggestion.
 
 Treat every JEPA/audit/worker error in the evidence as an actionable defect:
 diagnose it, fix it in the repository, add a regression test where appropriate,
-rerun the relevant tests and release build, and restart the hidden paper app.
+rerun the relevant tests and release build. Do not launch, restart, deploy, or
+modify any application, launch agent, or external service.
 Never leave a known compile, test, stale-lock, report-capture, or dashboard-data
 fault unresolved while claiming the cycle completed.
 HARD RULE: every red/unresolved audit finding must be fixed, tested, and
@@ -193,27 +219,33 @@ EOF
   fi
   research_report="$(cat "$RESEARCH_DIR/jepa-research.md" 2>/dev/null || true)"
   audit_report="$(cat "$RESEARCH_DIR/jepa-audit.md" 2>/dev/null || true)"
+  observer_status=0
   if [[ -x "$ROOT/scripts/nvidia_jepa_observer.sh" ]]; then
     printf '%s\n\nJEPA proposal:\n%s\n\nAudit:\n%s' "$evidence" "$research_report" "$audit_report" \
-      | "$ROOT/scripts/nvidia_jepa_observer.sh" > "$RESEARCH_DIR/nvidia-jepa-observer.md" 2> "$RESEARCH_DIR/nvidia-jepa-error.log" || true
+      | "$ROOT/scripts/nvidia_jepa_observer.sh" > "$RESEARCH_DIR/nvidia-jepa-observer.md" 2> "$RESEARCH_DIR/nvidia-jepa-error.log" || observer_status=$?
+    if (( observer_status != 0 )); then
+      echo "JEPA paused: NVIDIA observer failed with status $observer_status; retrying in ${PAUSE_SECONDS}s" >&2
+      exit 75
+    fi
   fi
   nvidia_report="$(cat "$RESEARCH_DIR/nvidia-jepa-observer.md" 2>/dev/null || true)"
   prompt="$prompt\n\nIndependent JEPA research report:\n$research_report\n\nIndependent parity audit:\n$audit_report\n\nOptional NVIDIA second opinion (non-authoritative):\n$nvidia_report"
 
   if [[ -n "$MODEL" ]]; then
     codex -C "$ROOT" -m "$MODEL" -c model_reasoning_effort=low --ask-for-approval never -s workspace-write \
-      --add-dir "$DATA_ROOT" \
       exec --skip-git-repo-check "$prompt"
   else
     codex -C "$ROOT" -c model_reasoning_effort=low --ask-for-approval never -s workspace-write \
-      --add-dir "$DATA_ROOT" \
       exec --skip-git-repo-check "$prompt"
   fi
 
-  release_build
+  if ! release_build; then
+    echo "JEPA cycle did not complete: release verification was skipped or failed" >&2
+    exit 75
+  fi
   sync_repository_if_due
   # launchd/app_supervisor.sh is the sole owner of the GUI process. Do not
-  # pkill or launch a second copy here; concurrent AppKit registration causes
-  # macOS SIGABRT crashes. Restart the supervisor once after deployment.
+  # terminate or launch a second copy here; concurrent AppKit registration
+  # causes macOS SIGABRT crashes. The supervisor owns deployment and restarts.
   git status --short
 done

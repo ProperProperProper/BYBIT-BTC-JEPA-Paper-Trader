@@ -147,7 +147,7 @@ fn default_entry_family() -> crate::hypotheses::EntryFamily {
     crate::hypotheses::EntryFamily::DonchianEma
 }
 fn default_exit_model() -> crate::hypotheses::ExitModel {
-    crate::hypotheses::ExitModel::AtrTrail
+    crate::hypotheses::ExitModel::AtrBracket
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -523,7 +523,7 @@ impl BacktestResult {
         campaigns.len()
     }
 
-    /// Number of persisted execution fills, including partial exits.
+    /// Number of persisted execution fills.
     pub fn exit_fill_count(&self) -> usize {
         self.trades.len()
     }

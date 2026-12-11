@@ -287,8 +287,6 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
         // Exit geometry is fixed by the production ATR14 blueprint and is not
         // an optimizer dimension. The percentages are replaced with the
         // entry-time ATR distances by the execution engine.
-        let trailing_act = candidate_pct(attempt, 1, 0.002, 0.100);
-        let trailing_stop = candidate_pct(attempt, 2, 0.002, 0.100);
         let take_profit = candidate_pct(attempt, 3, 0.002, 0.180) * 0.70;
         let stop_loss = candidate_pct(attempt, 4, 0.002, 0.120);
         // Keep the search unique for large randomized budgets. The old
@@ -306,18 +304,16 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
                 4 => crate::hypotheses::EntryFamily::DonchianVolume,
                 _ => crate::hypotheses::EntryFamily::EmaVolume,
             },
-            exit_model: match attempt % 4 {
+            exit_model: match attempt % 2 {
                 0 => crate::hypotheses::ExitModel::FixedBracket,
-                1 => crate::hypotheses::ExitModel::AtrTrail,
-                2 => crate::hypotheses::ExitModel::AtrBracket,
-                _ => crate::hypotheses::ExitModel::TrailingOnly,
+                _ => crate::hypotheses::ExitModel::AtrBracket,
             },
             // Keep the randomized search balanced so every cycle tests both
             // directions instead of relying on a probabilistic split.
             stop_loss_pct: stop_loss,
             take_profit_pct: take_profit,
-            trailing_activation_pct: trailing_act,
-            trailing_stop_pct: trailing_stop,
+            trailing_activation_pct: base.trailing_activation_pct,
+            trailing_stop_pct: base.trailing_stop_pct,
             min_rel_volume,
             donchian_lookback: ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0
                 + candidate_index(attempt, 6, ENTRY_DONCHIAN_LOOKBACK_BOUNDS.1 - ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0 + 1),
@@ -351,7 +347,7 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
 /// Shared winner gate used by optimization, promotion, ranking, and storage.
 pub fn is_promotion_eligible(res: &BacktestResult) -> bool {
     // Promotion is a campaign-level decision.  A position may have several
-    // fills (for example TP1 followed by a trailing exit); checking individual
+    // fills; checking individual
     // fills can incorrectly promote a campaign whose aggregate result loses.
     // Do not trust a summary-only trade count: an eligible result must carry a
     // real completed ledger with at least one profitable campaign.
@@ -470,9 +466,6 @@ pub fn generate_technical_informed_candidates(
         // dimension. ATR14 determines the actual percentages at entry.
         let stop_loss_pct = candidate_pct(attempt, 21, 0.002, 0.120);
         let take_profit_pct = candidate_pct(attempt, 22, 0.002, 0.180) * 0.70;
-        let trailing_activation_pct = candidate_pct(attempt, 23, 0.002, 0.100);
-        let trailing_stop_pct = candidate_pct(attempt, 24, 0.002, 0.100);
-
         // A continuous deterministic sequence gives every requested
         // candidate a distinct volume threshold without an unbounded retry
         // loop once the pool exceeds the old nine-value table.
@@ -488,16 +481,14 @@ pub fn generate_technical_informed_candidates(
                 4 => crate::hypotheses::EntryFamily::DonchianVolume,
                 _ => crate::hypotheses::EntryFamily::EmaVolume,
             },
-            exit_model: match attempt % 4 {
+            exit_model: match attempt % 2 {
                 0 => crate::hypotheses::ExitModel::FixedBracket,
-                1 => crate::hypotheses::ExitModel::AtrTrail,
-                2 => crate::hypotheses::ExitModel::AtrBracket,
-                _ => crate::hypotheses::ExitModel::TrailingOnly,
+                _ => crate::hypotheses::ExitModel::AtrBracket,
             },
             stop_loss_pct,
             take_profit_pct,
-            trailing_activation_pct,
-            trailing_stop_pct,
+            trailing_activation_pct: base.trailing_activation_pct,
+            trailing_stop_pct: base.trailing_stop_pct,
             min_rel_volume,
             donchian_lookback: ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0
                 + candidate_index(attempt, 26, ENTRY_DONCHIAN_LOOKBACK_BOUNDS.1 - ENTRY_DONCHIAN_LOOKBACK_BOUNDS.0 + 1),
@@ -736,7 +727,8 @@ mod tests {
         assert_eq!(candidates.len(), 512);
         assert!(candidates.iter().all(|c| (0.002..=0.120).contains(&c.stop_loss_pct)));
         assert!(candidates.iter().all(|c| (0.0014..=0.126).contains(&c.take_profit_pct)));
-        assert!(candidates.iter().all(|c| (0.002..=0.100).contains(&c.trailing_stop_pct)));
+        assert!(candidates.iter().all(|c| c.exit_model != crate::hypotheses::ExitModel::FixedBracket
+            || c.trailing_stop_pct == base.trailing_stop_pct));
         assert!(candidates.iter().all(|c| (0.1..=2.0).contains(&c.min_rel_volume)));
         assert!(candidates.iter().all(|c| (2..=45).contains(&c.donchian_lookback)));
         assert!(candidates.iter().all(|c| (4..=14).contains(&c.atr_period)));
