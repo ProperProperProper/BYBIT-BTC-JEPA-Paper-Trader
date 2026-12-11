@@ -123,21 +123,6 @@ impl PaperOrderEngine {
         }
     }
 
-    pub fn amend_trailing(&mut self, close: f64, atr: f64, ts: i64) {
-        self.amend_trailing_signed(TradeDirection::Long, close, atr, ts);
-    }
-
-    pub fn amend_trailing_short(&mut self, close: f64, atr: f64, ts: i64) {
-        self.amend_trailing_signed(TradeDirection::Short, close, atr, ts);
-    }
-
-    fn amend_trailing_signed(&mut self, direction: TradeDirection, close: f64, atr: f64, ts: i64) {
-        // No ratchets or trailing amendments are part of the canonical
-        // all-out bracket. Keep this compatibility method as a no-op so older
-        // callers cannot mutate the bracket state.
-        let _ = (direction, close, atr, ts);
-    }
-
     pub fn fill_stop(&mut self, qty: f64, price: f64, ts: i64) {
         let mut ids = Vec::new();
         for order in &mut self.orders {
@@ -203,12 +188,6 @@ fn round_tick(price: f64) -> f64 {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AdaptiveExitAction {
     Hold,
-    /// Retained for source compatibility only; the canonical policy never
-    /// returns this variant.
-    Partial {
-        fraction: f64,
-        reason: &'static str,
-    },
     Full {
         reason: &'static str,
     },
@@ -258,18 +237,6 @@ pub fn adaptive_exit_decision(input: AdaptiveExitInput<'_>) -> AdaptiveExitActio
         return AdaptiveExitAction::Full { reason: stable_reason(input.risk_reason) };
     }
     AdaptiveExitAction::Hold
-}
-
-/// Rounds an adaptive tranche to the Bybit BTCUSDT quantity step. A tranche
-/// never consumes the final minimum lot; that remainder is reserved for the
-/// full-exit path.
-pub fn rounded_partial_qty(qty: f64, fraction: f64) -> f64 {
-    if qty < MIN_QTY * 2.0 {
-        return 0.0;
-    }
-    let max_partial = (qty - MIN_QTY).max(0.0);
-    let rounded = ((qty * fraction).min(max_partial) / QTY_STEP).floor() * QTY_STEP;
-    if rounded >= MIN_QTY { rounded.min(max_partial) } else { 0.0 }
 }
 
 /// Applies the same adverse market-impact model used by the long backtester to
@@ -521,12 +488,6 @@ mod tests {
         assert_eq!(short.evaluate_intrabar_exit(103.0), Some("STOP_LOSS"));
     }
 
-    #[test]
-    fn partial_exit_rounding_preserves_minimum_lot() {
-        assert_eq!(rounded_partial_qty(0.001, 0.5), 0.0);
-        assert_eq!(rounded_partial_qty(0.002, 0.5), 0.001);
-        assert!(rounded_partial_qty(1.0, 0.5) <= 0.999);
-    }
 
     #[test]
     fn long_trigger_fill_applies_adverse_sell_impact() {

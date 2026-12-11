@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DATA_ROOT="$HOME/Library/Application Support/Bybit BTC Unified Grid Trader"
@@ -8,10 +9,12 @@ mkdir -p "$LOG_DIR"
 log() { printf '[%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$LOG_DIR/health-check.log"; }
 fail=0
 
-# Remove only the exact legacy checkout runtime if it ever reappears.
+# Do not move/delete anything outside the project or its dedicated runtime
+# directory. A legacy checkout runtime is a health fault, not a reason for
+# this monitor to write to Trash or any other machine location.
 if [[ -d "$ROOT/.runtime" ]]; then
-  mv "$ROOT/.runtime" "$HOME/.Trash/BYBIT-BTC-legacy-runtime-health-$(date +%s)"
-  log "moved legacy checkout .runtime out of project scope"
+  log "ERROR: unexpected legacy checkout .runtime exists; manual cleanup required"
+  fail=1
 fi
 
 if [[ ! -f "$ROOT/Cargo.toml" ]]; then

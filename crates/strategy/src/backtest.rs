@@ -344,7 +344,6 @@ pub fn run_backtest_range(
             });
             let (exit_qty, reason, full_exit) = match action {
                 AdaptiveExitAction::Hold => (0.0, "", false),
-                AdaptiveExitAction::Partial { reason, .. } => (position_qty, reason, true),
                 AdaptiveExitAction::Full { reason } => (position_qty, reason, true),
             };
 

@@ -1,4 +1,5 @@
 use crate::model::{BacktestResult, DEFAULT_TESTING_BALANCE, StrategyParams, SymbolPaperConfig, TradingSystemConfig};
+use crate::parity::ReplayManifest;
 use crate::optimizer::STRATEGY_INTERVALS;
 use anyhow::{Context, Result};
 use rusqlite::params;
@@ -99,6 +100,12 @@ fn open_param_db(root: &Path) -> Result<rusqlite::Connection> {
             win_rate REAL NOT NULL, profit_factor REAL NOT NULL, total_trades INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS research_runs (
+            run_id TEXT PRIMARY KEY, symbol TEXT NOT NULL, interval INTEGER NOT NULL,
+            scored_start_ts INTEGER, scored_end_ts INTEGER, input_rows INTEGER NOT NULL,
+            scored_rows INTEGER NOT NULL, expected_scored_rows INTEGER NOT NULL,
+            data_hash TEXT NOT NULL, manifest_json TEXT NOT NULL, created_at INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS interval_evidence (
             symbol TEXT NOT NULL, interval INTEGER NOT NULL, return_pct REAL NOT NULL,
             win_rate REAL NOT NULL, profit_factor REAL NOT NULL, total_trades INTEGER NOT NULL,
@@ -130,6 +137,28 @@ fn open_param_db(root: &Path) -> Result<rusqlite::Connection> {
     conn.execute("DELETE FROM winning_strategies WHERE interval != 4", [])?;
     conn.execute("DELETE FROM optimizer_direction_runs WHERE interval != 4", [])?;
     Ok(conn)
+}
+
+/// Append an immutable machine-readable manifest for a completed replay.
+/// Reusing a run id is rejected: evidence must never be silently overwritten.
+pub fn save_replay_manifest(root: &Path, manifest: &ReplayManifest) -> Result<()> {
+    let dir = root.join("strategies").join(symbol_slug(&manifest.symbol));
+    std::fs::create_dir_all(&dir)?;
+    let json = serde_json::to_string_pretty(manifest)?;
+    std::fs::write(dir.join(format!("replay_manifest_{}.json", manifest.run_id)), &json)?;
+    let conn = open_param_db(root)?;
+    let inserted = conn.execute(
+        "INSERT OR IGNORE INTO research_runs(run_id,symbol,interval,scored_start_ts,scored_end_ts,input_rows,scored_rows,expected_scored_rows,data_hash,manifest_json,created_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+        params![manifest.run_id, manifest.symbol, manifest.interval_minutes as i64,
+            manifest.scored_start_ts, manifest.scored_end_ts, manifest.input_rows as i64,
+            manifest.scored_rows as i64, manifest.expected_scored_rows as i64,
+            manifest.data_hash, json, manifest.created_at_ts],
+    )?;
+    if inserted == 0 {
+        anyhow::bail!("research run id already exists: {}", manifest.run_id);
+    }
+    Ok(())
 }
 
 /// Upserts actual Bybit fills by execution ID; repeated polling is idempotent.

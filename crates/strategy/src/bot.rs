@@ -1,7 +1,7 @@
 use crate::backtest::run_backtest_range;
 use crate::exits::{
     AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
-    long_stop_fill_price, long_trigger_fill_price, rounded_partial_qty,
+    long_stop_fill_price, long_trigger_fill_price,
 };
 use crate::model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, MarketSessionPhase, PaperOrder, PaperOrderEvent, PaperPosition,
@@ -725,22 +725,11 @@ impl PaperTradingBot {
         self.paper_order_events.extend(engine.events);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn apply_short_paper_order_transition(
-        &mut self,
-        action: &str,
-        qty: f64,
-        price: f64,
-        entry: f64,
-        atr: f64,
-        ts: i64,
-        close: f64,
-    ) {
+    fn apply_short_paper_order_transition(&mut self, action: &str, qty: f64, price: f64, entry: f64, ts: i64) {
         let mut engine = PaperOrderEngine { orders: self.paper_orders.clone(), events: Vec::new() };
         match action {
             "TP1" => engine.fill_tp1_signed(TradeDirection::Short, qty, price, entry, ts),
             "STOP" => engine.fill_stop(qty, price, ts),
-            "TRAIL" => engine.amend_trailing_short(close, atr, ts),
             "EOD" => engine.end_of_data(qty, price, ts),
             _ => {}
         }
@@ -777,22 +766,11 @@ impl PaperTradingBot {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn apply_paper_order_transition(
-        &mut self,
-        action: &str,
-        qty: f64,
-        price: f64,
-        entry: f64,
-        atr: f64,
-        ts: i64,
-        close: f64,
-    ) {
+    fn apply_paper_order_transition(&mut self, action: &str, qty: f64, price: f64, entry: f64, ts: i64) {
         let mut engine = PaperOrderEngine { orders: self.paper_orders.clone(), events: Vec::new() };
         match action {
             "TP1" => engine.fill_tp1(qty, price, entry, ts),
             "STOP" => engine.fill_stop(qty, price, ts),
-            "TRAIL" => engine.amend_trailing(close, atr, ts),
             "EOD" => engine.end_of_data(qty, price, ts),
             _ => {}
         }
@@ -2634,10 +2612,6 @@ impl PaperTradingBot {
                 });
                 let (exit_qty, reason, full_exit) = match action {
                     AdaptiveExitAction::Hold => (0.0, "", false),
-                    AdaptiveExitAction::Partial { fraction, reason } => {
-                        let q = rounded_partial_qty(pos.qty, fraction);
-                        if q > 0.0 { (q, reason, false) } else { (pos.qty, "FULL_MINIMUM_LOT_EXIT", true) }
-                    }
                     AdaptiveExitAction::Full { reason } => (pos.qty, reason, true),
                 };
 
@@ -2732,9 +2706,7 @@ impl PaperTradingBot {
                                 exit_qty,
                                 exit_price,
                                 pos.entry_price,
-                                risk_tracker.entry_atr,
                                 event_ts,
-                                exit_price,
                             );
                         } else {
                             self.apply_paper_order_transition(
@@ -2742,9 +2714,7 @@ impl PaperTradingBot {
                                 exit_qty,
                                 exit_price,
                                 pos.entry_price,
-                                risk_tracker.entry_atr,
                                 event_ts,
-                                exit_price,
                             );
                         }
                     } else if full_exit {
@@ -2769,17 +2739,6 @@ impl PaperTradingBot {
                                 exit_price,
                             );
                         }
-                    }
-                    if !full_exit && next_pos.trailing_armed {
-                        self.apply_paper_order_transition(
-                            "TRAIL",
-                            remaining_qty,
-                            exit_price,
-                            pos.entry_price,
-                            risk_tracker.entry_atr,
-                            event_ts,
-                            exit_price,
-                        );
                     }
                     if full_exit || remaining_qty < tr_data::EXECUTION_QTY_STEP {
                         self.positions.remove(&sym);

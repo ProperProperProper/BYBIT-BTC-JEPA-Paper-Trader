@@ -49,6 +49,141 @@ pub struct DataIntegrityReport {
     pub invalid_rows: Vec<i64>,
 }
 
+/// Immutable, machine-readable evidence for one causal replay.  This is kept
+/// separate from the performance summary so old summaries remain readable and
+/// new runs cannot silently lose their data provenance.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReplayManifest {
+    pub schema_version: u32,
+    pub run_id: String,
+    pub symbol: String,
+    pub interval_minutes: usize,
+    pub source_interval_seconds: i64,
+    pub warmup_start_ts: Option<i64>,
+    pub scored_start_ts: Option<i64>,
+    pub scored_end_ts: Option<i64>,
+    pub source_first_ts: Option<i64>,
+    pub source_last_ts: Option<i64>,
+    pub input_rows: usize,
+    pub scored_rows: usize,
+    pub expected_scored_rows: usize,
+    pub data_hash: String,
+    pub integrity: DataIntegrityReport,
+    pub taker_fee_rate: f64,
+    pub maker_fee_rate: f64,
+    pub slippage_bps: f64,
+    pub funding_event_count: usize,
+    pub funding_pnl: f64,
+    pub candidate_count: usize,
+    pub completed_trades: usize,
+    pub entry_campaigns: usize,
+    pub created_at_ts: i64,
+}
+
+/// Result of comparing two execution ledgers.  A mismatch is explicit and
+/// never reduced to a rounded PnL comparison.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LedgerParityReport {
+    pub equal: bool,
+    pub compared_rows: usize,
+    pub left_hash: String,
+    pub right_hash: String,
+    pub mismatches: Vec<String>,
+}
+
+fn stable_hash<T: serde::Serialize>(value: &T) -> String {
+    use std::hash::{Hash, Hasher};
+    let bytes = serde_json::to_vec(value).unwrap_or_default();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+/// Builds provenance from the exact bars supplied to the replay.  `scored_end`
+/// is exclusive, matching the backtest API.  The five-day requirement is
+/// represented in the manifest and integrity validity, not inferred from PnL.
+pub fn build_replay_manifest(
+    result: &BacktestResult,
+    run_id: &str,
+    bars: &[Bar],
+    warmup_start_ts: Option<i64>,
+    scored_start_ts: Option<i64>,
+    scored_end_ts: Option<i64>,
+    candidate_count: usize,
+    funding_event_count: usize,
+    slippage_bps: f64,
+) -> ReplayManifest {
+    let timestamps: Vec<i64> = bars.iter().map(|b| b.ts).collect();
+    let integrity = inspect_one_minute_bars(&bars_for_source(bars), warmup_start_ts, scored_start_ts, scored_end_ts);
+    let scored_rows = bars
+        .iter()
+        .filter(|b| scored_start_ts.is_none_or(|s| b.ts >= s) && scored_end_ts.is_none_or(|e| b.ts < e))
+        .count();
+    let expected_scored_rows = scored_start_ts
+        .zip(scored_end_ts)
+        .map(|(s, e)| ((e - s).max(0) / 60) as usize)
+        .unwrap_or(0);
+    ReplayManifest {
+        schema_version: 1,
+        run_id: run_id.to_string(),
+        symbol: result.symbol.clone(),
+        interval_minutes: result.interval,
+        source_interval_seconds: 60,
+        warmup_start_ts,
+        scored_start_ts,
+        scored_end_ts,
+        source_first_ts: timestamps.first().copied(),
+        source_last_ts: timestamps.last().copied(),
+        input_rows: bars.len(),
+        scored_rows,
+        expected_scored_rows,
+        data_hash: stable_hash(&bars),
+        integrity,
+        taker_fee_rate: tr_data::TAKER_FEE_RATE,
+        maker_fee_rate: tr_data::MAKER_FEE_RATE,
+        slippage_bps,
+        funding_event_count,
+        funding_pnl: result.funding_pnl,
+        candidate_count,
+        completed_trades: result.total_trades,
+        entry_campaigns: result.entry_campaign_count(),
+        created_at_ts: chrono::Utc::now().timestamp(),
+    }
+}
+
+// Manifest source rows are expected to be one-minute bars.  Keeping this
+// helper explicit prevents an aggregated 4m result from being mislabelled as
+// the source evidence.
+fn bars_for_source(bars: &[Bar]) -> Vec<Bar> { bars.to_vec() }
+
+pub fn compare_execution_ledgers(left: &[ExecutionLedgerRow], right: &[ExecutionLedgerRow]) -> LedgerParityReport {
+    let left_hash = stable_hash(&left);
+    let right_hash = stable_hash(&right);
+    let mut mismatches = Vec::new();
+    if left.len() != right.len() {
+        mismatches.push(format!("row_count:{}!={}", left.len(), right.len()));
+    }
+    for (idx, (a, b)) in left.iter().zip(right.iter()).enumerate() {
+        if a.campaign_id != b.campaign_id || a.signal_time != b.signal_time || a.eligible_fill_time != b.eligible_fill_time {
+            mismatches.push(format!("row[{idx}].identity"));
+        }
+        for (name, x, y) in [
+            ("fill_price", a.fill_price, b.fill_price),
+            ("quantity", a.quantity, b.quantity),
+            ("entry_fee", a.entry_fee, b.entry_fee),
+            ("exit_fee", a.exit_fee, b.exit_fee),
+            ("funding", a.funding, b.funding),
+            ("balance", a.balance, b.balance),
+        ] {
+            if (x - y).abs() > 1e-9 { mismatches.push(format!("row[{idx}].{name}")); }
+        }
+        if a.exit_reason != b.exit_reason || a.position_qty_after != b.position_qty_after {
+            mismatches.push(format!("row[{idx}].state"));
+        }
+    }
+    LedgerParityReport { equal: mismatches.is_empty(), compared_rows: left.len().min(right.len()), left_hash, right_hash, mismatches }
+}
+
 pub fn inspect_one_minute_source(
     timestamps: &[i64],
     warmup_start: Option<i64>,

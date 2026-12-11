@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 
 # Autonomous research worker. It may change strategy/code, but every iteration
 # must leave a tested, paper-only build and an auditable git commit.
@@ -60,9 +61,10 @@ release_build() {
   cargo xtask bundle-macos --bin target/release/bybit-btc-trader
   ./scripts/verify-macos.sh 'target/release/Bybit BTC JEPA Paper Trader.app' target/release/bybit-btc-trader
   git diff --check
-  ditto 'target/release/Bybit BTC JEPA Paper Trader.app' '/Applications/Bybit BTC JEPA Paper Trader.app'
-  ./scripts/verify-macos.sh '/Applications/Bybit BTC JEPA Paper Trader.app' target/release/bybit-btc-trader
-  launchctl kickstart -k "gui/$(id -u)/com.properproper.bybit-btc-app" 2>/dev/null || true
+  # Deployment and GUI restarts belong exclusively to the app supervisor and
+  # health check. The research worker never writes /Applications and never
+  # launches or restarts the GUI, preventing build/deploy races and AppKit
+  # duplicate-instance crashes.
 }
 
 archive_previous_reports() {
