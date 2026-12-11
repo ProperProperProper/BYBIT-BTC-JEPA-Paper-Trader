@@ -256,7 +256,11 @@ pub fn exact_trailing_five_day_4m_from_1m(bars_1m: &[Bar]) -> Result<Vec<Bar>, S
             bars_1m.len()
         ));
     }
-    let completed_4m = crate::optimizer::resolve_interval_bars(bars_1m, None, 4);
+    // The production contract is the exact trailing 9,200 completed 1m bars:
+    // 2,000 warm-up bars plus 7,200 bars covering five scored days.  Do not
+    // let a larger cache silently change the campaign origin.
+    let canonical_1m = &bars_1m[bars_1m.len() - tr_data::REQUIRED_ONE_MINUTE_BARS..];
+    let completed_4m = crate::optimizer::resolve_interval_bars(canonical_1m, None, 4);
     exact_trailing_five_day_4m(&completed_4m)
 }
 
