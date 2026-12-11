@@ -4,7 +4,7 @@ use chrono::Timelike;
 use egui::{Color32, RichText, Stroke, Ui};
 use tr_strategy::{
     BacktestResult, PaperTradingBot, PromotionGate, StrategyParams, SymbolPaperConfig, format_interval_label,
-    generate_ranked_proposals_with_history, normalize_strategy_interval, resolve_interval_bars, run_backtest_range,
+    generate_ranked_proposals_with_history, normalize_strategy_interval,
 };
 
 use crate::action::Action;
@@ -62,9 +62,10 @@ impl StrategyPaneState {
             updated_at: String::new(),
         });
 
-        let (active_params, active_interval) = tr_strategy::load_latest_unified_promoted(&root, &active_symbol)
-            .map(|(_, long_params, _, _)| (long_params, ACTIVE_INTERVAL))
-            .unwrap_or_else(|| (strat.params.clone(), ACTIVE_INTERVAL));
+        // The canonical JEPA winner is stored as `alternative_params`; the
+        // legacy StrategyParams view is only a compatibility display and must
+        // not attempt to deserialize the unified winner as legacy parameters.
+        let (active_params, active_interval) = (strat.params.clone(), ACTIVE_INTERVAL);
 
         // Do not run or display a launch-time sweep.  It can expose an
         // unqualified baseline as if it were the current promoted research
@@ -159,41 +160,49 @@ fn seed_strategy_config(root: &std::path::Path) {
 /// the legacy long-only interval sweep.
 fn run_unified_ui_backtest(symbol: &str, bars_1m: &[tr_core::Bar]) -> BacktestResult {
     let root = crate::worker::data_dir();
-    let long_params = tr_strategy::load_latest_unified_promoted(&root, symbol)
-        .map(|(_, long, _, _)| long.clone())
-        .or_else(|| tr_strategy::load_symbol_strategy(&root, symbol).ok().map(|cfg| cfg.params))
-        .unwrap_or_default();
-    let (candles, scored_start_ts) = ui_rolling_backtest_window(bars_1m);
-    let long_technical = vec![true; candles.len()];
-    run_backtest_range(
+    let params = tr_strategy::load_symbol_strategy(&root, symbol).ok().and_then(|config| config.alternative_params);
+    let Some(params) = params else {
+        return empty_ui_backtest(symbol, "no canonical JEPA strategy has been promoted");
+    };
+    let Ok(candles) = tr_strategy::exact_trailing_five_day_4m_from_1m(bars_1m) else {
+        return empty_ui_backtest(symbol, "canonical replay requires exactly 9,200 one-minute bars");
+    };
+    let replay = tr_strategy::canonical_replay(
         symbol,
-        ACTIVE_INTERVAL,
         &candles,
-        &long_params,
+        tr_strategy::StrategySpec::AlternativeGrid(params),
         tr_strategy::DEFAULT_TESTING_BALANCE,
         0.95,
-        2.0,
-        0.0,
-        &long_technical,
-        Some(scored_start_ts),
-        None,
-    )
+        tr_data::BACKTEST_SLIPPAGE_BPS,
+        tr_data::TAKER_FEE_RATE,
+        tr_strategy::ReplayRange {
+            score_start: tr_strategy::WARMUP_FOUR_MINUTE_BARS,
+            score_end: tr_strategy::CAMPAIGN_FOUR_MINUTE_BARS,
+            activation_ts: None,
+        },
+    );
+    match replay {
+        Ok(result) => result.result,
+        Err(error) => empty_ui_backtest(symbol, &error),
+    }
 }
 
-/// Build the exact history shape used by paper/optimizer replay:
-/// real one-minute warmup immediately preceding the latest completed five-day
-/// scored window, with the still-forming 4m bucket excluded.  The warmup is
-/// passed to the strategy so indicators/TECHNICAL have context, but `score_start`
-/// prevents any older signal from becoming a reported trade.
-fn ui_rolling_backtest_window(bars_1m: &[tr_core::Bar]) -> (Vec<tr_core::Bar>, i64) {
-    let completed = resolve_interval_bars(bars_1m, None, ACTIVE_INTERVAL);
-    let Some(last_completed) = completed.last() else {
-        return (Vec::new(), 0);
-    };
-    let scored_start_ts = last_completed.ts.saturating_sub(tr_data::TESTING_WINDOW_SECONDS);
-    let history_start_ts = scored_start_ts.saturating_sub(tr_data::WARMUP_ONE_MINUTE_BARS as i64 * 60);
-    let window_1m: Vec<tr_core::Bar> = bars_1m.iter().filter(|bar| bar.ts >= history_start_ts).cloned().collect();
-    (resolve_interval_bars(&window_1m, None, ACTIVE_INTERVAL), scored_start_ts)
+fn empty_ui_backtest(symbol: &str, reason: &str) -> BacktestResult {
+    tracing::warn!(symbol, reason, "canonical UI backtest unavailable");
+    BacktestResult {
+        symbol: symbol.to_string(),
+        interval: ACTIVE_INTERVAL,
+        params: StrategyParams::default(),
+        trades: Vec::new(),
+        total_return_pct: 0.0,
+        win_rate: 0.0,
+        profit_factor: 0.0,
+        max_drawdown: 0.0,
+        total_trades: 0,
+        sharpe: 0.0,
+        ending_equity: tr_strategy::DEFAULT_TESTING_BALANCE,
+        funding_pnl: 0.0,
+    }
 }
 
 fn do_switch_symbol(state: &mut StrategyPaneState, sym: &str, actions: &mut Vec<Action>) {
@@ -1017,7 +1026,7 @@ fn load_real_history(symbol: &str, count: usize) -> Vec<tr_core::Bar> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ACTIVE_INTERVAL, INTERVALS_LABEL, ui_rolling_backtest_window};
+    use super::{ACTIVE_INTERVAL, INTERVALS_LABEL};
     use tr_core::Bar;
 
     #[test]
@@ -1027,7 +1036,7 @@ mod tests {
     }
 
     #[test]
-    fn unified_ui_backtest_uses_warmup_but_scores_only_trailing_five_days() {
+    fn canonical_contract_is_exactly_9200_1m_and_256_plus_1800_4m() {
         // Persisted Bybit 1-minute candles are minute-grid aligned; keep the
         // fixture aligned so the production continuity guard is exercised
         // without manufacturing an invalid source.
@@ -1039,12 +1048,11 @@ mod tests {
             })
             .collect();
 
-        let (candles, scored_start_ts) = ui_rolling_backtest_window(&bars);
-        let last = candles.last().expect("completed candle");
-        let expected_start = last.ts - tr_data::TESTING_WINDOW_SECONDS;
-        assert_eq!(scored_start_ts, expected_start);
-        assert!(candles.first().expect("warmup candle").ts < scored_start_ts);
-        assert!(candles.iter().all(|bar| bar.ts <= last.ts));
-        assert_eq!(candles.len(), tr_data::REQUIRED_ONE_MINUTE_BARS.div_ceil(ACTIVE_INTERVAL) + 1);
+        let candles = tr_strategy::exact_trailing_five_day_4m_from_1m(&bars).expect("exact five-day window");
+        assert_eq!(bars.len(), tr_strategy::SOURCE_ONE_MINUTE_BARS + 20);
+        assert_eq!(candles.len(), tr_strategy::CAMPAIGN_FOUR_MINUTE_BARS);
+        assert_eq!(tr_strategy::WARMUP_FOUR_MINUTE_BARS, 256);
+        assert_eq!(tr_strategy::DEVELOPMENT_FOUR_MINUTE_BARS, 1_200);
+        assert_eq!(tr_strategy::OOS_FOUR_MINUTE_BARS, 600);
     }
 }
