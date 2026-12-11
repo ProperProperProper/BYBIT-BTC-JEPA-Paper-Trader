@@ -1,6 +1,6 @@
 use crate::model::{BacktestResult, DEFAULT_TESTING_BALANCE, StrategyParams, SymbolPaperConfig, TradingSystemConfig};
-use crate::parity::ReplayManifest;
 use crate::optimizer::STRATEGY_INTERVALS;
+use crate::parity::ReplayManifest;
 use anyhow::{Context, Result};
 use rusqlite::params;
 use std::collections::HashMap;

@@ -54,7 +54,8 @@ pub use optimizer::{
     strategy_timeframe,
 };
 pub use parity::{
-    DataIntegrityReport, ExecutionLedgerRow, execution_ledger, inspect_one_minute_bars, inspect_one_minute_source,
+    DataIntegrityReport, ExecutionLedgerRow, LedgerParityReport, ReplayManifest, build_replay_manifest,
+    compare_execution_ledgers, execution_ledger, inspect_one_minute_bars, inspect_one_minute_source,
 };
 pub use runner::{BotCommand, BotSnapshot, PaperTradingRunner};
 pub use signals::{evaluate_signals, get_market_session_phase, strategy_signal_latest, utc_to_us_eastern};
@@ -62,7 +63,8 @@ pub use storage::{
     LiveExecutionFill, LivePositionRisk, load_latest_unified_directional_results, load_latest_unified_promoted,
     load_live_execution_fills, load_live_position_risk, load_profitable_params, load_promoted_params,
     load_promoted_params_for_direction, load_symbol_strategy, load_trading_system, load_unified_promoted_params,
-    save_live_execution_fills, save_live_position_risk, save_symbol_strategy, save_trading_system, symbol_slug,
+    save_live_execution_fills, save_live_position_risk, save_replay_manifest, save_symbol_strategy,
+    save_trading_system, symbol_slug,
 };
 
 #[cfg(test)]
@@ -124,9 +126,6 @@ mod tests {
 
         // Before triggers
         assert_eq!(tracker.evaluate_intrabar_exit(101.0), None);
-        assert!(!tracker.is_trailing_armed());
-
-        assert!(!tracker.is_trailing_armed());
         assert_eq!(tracker.evaluate_intrabar_exit(98.4), Some("STOP_LOSS"));
     }
 

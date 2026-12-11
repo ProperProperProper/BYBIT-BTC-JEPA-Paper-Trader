@@ -66,6 +66,7 @@ pub struct ReplayManifest {
     pub source_last_ts: Option<i64>,
     pub input_rows: usize,
     pub scored_rows: usize,
+    pub scored_interval_rows: usize,
     pub expected_scored_rows: usize,
     pub data_hash: String,
     pub integrity: DataIntegrityReport,
@@ -102,10 +103,12 @@ fn stable_hash<T: serde::Serialize>(value: &T) -> String {
 /// Builds provenance from the exact bars supplied to the replay.  `scored_end`
 /// is exclusive, matching the backtest API.  The five-day requirement is
 /// represented in the manifest and integrity validity, not inferred from PnL.
+#[allow(clippy::too_many_arguments)]
 pub fn build_replay_manifest(
     result: &BacktestResult,
     run_id: &str,
-    bars: &[Bar],
+    source_bars: &[Bar],
+    scored_bars: &[Bar],
     warmup_start_ts: Option<i64>,
     scored_start_ts: Option<i64>,
     scored_end_ts: Option<i64>,
@@ -113,16 +116,14 @@ pub fn build_replay_manifest(
     funding_event_count: usize,
     slippage_bps: f64,
 ) -> ReplayManifest {
-    let timestamps: Vec<i64> = bars.iter().map(|b| b.ts).collect();
-    let integrity = inspect_one_minute_bars(&bars_for_source(bars), warmup_start_ts, scored_start_ts, scored_end_ts);
-    let scored_rows = bars
+    let timestamps: Vec<i64> = source_bars.iter().map(|b| b.ts).collect();
+    let integrity = inspect_one_minute_bars(source_bars, warmup_start_ts, scored_start_ts, scored_end_ts);
+    let scored_rows = source_bars
         .iter()
         .filter(|b| scored_start_ts.is_none_or(|s| b.ts >= s) && scored_end_ts.is_none_or(|e| b.ts < e))
         .count();
-    let expected_scored_rows = scored_start_ts
-        .zip(scored_end_ts)
-        .map(|(s, e)| ((e - s).max(0) / 60) as usize)
-        .unwrap_or(0);
+    let expected_scored_rows =
+        scored_start_ts.zip(scored_end_ts).map(|(s, e)| ((e - s).max(0) / 60) as usize).unwrap_or(0);
     ReplayManifest {
         schema_version: 1,
         run_id: run_id.to_string(),
@@ -134,10 +135,14 @@ pub fn build_replay_manifest(
         scored_end_ts,
         source_first_ts: timestamps.first().copied(),
         source_last_ts: timestamps.last().copied(),
-        input_rows: bars.len(),
+        input_rows: source_bars.len(),
         scored_rows,
+        scored_interval_rows: scored_bars
+            .iter()
+            .filter(|b| scored_start_ts.is_none_or(|s| b.ts >= s) && scored_end_ts.is_none_or(|e| b.ts < e))
+            .count(),
         expected_scored_rows,
-        data_hash: stable_hash(&bars),
+        data_hash: stable_hash(&source_bars),
         integrity,
         taker_fee_rate: tr_data::TAKER_FEE_RATE,
         maker_fee_rate: tr_data::MAKER_FEE_RATE,
@@ -151,11 +156,6 @@ pub fn build_replay_manifest(
     }
 }
 
-// Manifest source rows are expected to be one-minute bars.  Keeping this
-// helper explicit prevents an aggregated 4m result from being mislabelled as
-// the source evidence.
-fn bars_for_source(bars: &[Bar]) -> Vec<Bar> { bars.to_vec() }
-
 pub fn compare_execution_ledgers(left: &[ExecutionLedgerRow], right: &[ExecutionLedgerRow]) -> LedgerParityReport {
     let left_hash = stable_hash(&left);
     let right_hash = stable_hash(&right);
@@ -164,7 +164,10 @@ pub fn compare_execution_ledgers(left: &[ExecutionLedgerRow], right: &[Execution
         mismatches.push(format!("row_count:{}!={}", left.len(), right.len()));
     }
     for (idx, (a, b)) in left.iter().zip(right.iter()).enumerate() {
-        if a.campaign_id != b.campaign_id || a.signal_time != b.signal_time || a.eligible_fill_time != b.eligible_fill_time {
+        if a.campaign_id != b.campaign_id
+            || a.signal_time != b.signal_time
+            || a.eligible_fill_time != b.eligible_fill_time
+        {
             mismatches.push(format!("row[{idx}].identity"));
         }
         for (name, x, y) in [
@@ -175,13 +178,35 @@ pub fn compare_execution_ledgers(left: &[ExecutionLedgerRow], right: &[Execution
             ("funding", a.funding, b.funding),
             ("balance", a.balance, b.balance),
         ] {
-            if (x - y).abs() > 1e-9 { mismatches.push(format!("row[{idx}].{name}")); }
+            if (x - y).abs() > 1e-9 {
+                mismatches.push(format!("row[{idx}].{name}"));
+            }
         }
         if a.exit_reason != b.exit_reason || a.position_qty_after != b.position_qty_after {
             mismatches.push(format!("row[{idx}].state"));
         }
     }
-    LedgerParityReport { equal: mismatches.is_empty(), compared_rows: left.len().min(right.len()), left_hash, right_hash, mismatches }
+    LedgerParityReport {
+        equal: mismatches.is_empty(),
+        compared_rows: left.len().min(right.len()),
+        left_hash,
+        right_hash,
+        mismatches,
+    }
+}
+
+/// Compares complete result ledgers using the same initial balance used by
+/// both engines.  Callers should persist the returned report alongside the
+/// replay manifest; a summary PnL comparison alone is not sufficient.
+pub fn compare_backtest_paper_results(
+    backtest: &BacktestResult,
+    paper: &BacktestResult,
+    initial_balance: f64,
+) -> LedgerParityReport {
+    compare_execution_ledgers(
+        &execution_ledger(backtest, initial_balance),
+        &execution_ledger(paper, initial_balance),
+    )
 }
 
 pub fn inspect_one_minute_source(

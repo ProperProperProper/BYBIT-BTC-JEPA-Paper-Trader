@@ -1402,6 +1402,35 @@ impl PaperTradingBot {
                     // candidate: the selected OOS result is already the
                     // continuous execution ledger from start to finish.
                     let continuous = fold_results[0].clone();
+                    // Persist exact source provenance for this completed
+                    // replay.  The manifest is deliberately written even for
+                    // incomplete data so the dashboard can explain why a run
+                    // was rejected instead of presenting a blank result.
+                    let scored_end_ts = eval_bars.last().map(|bar| bar.ts.saturating_add((iv as i64) * 60));
+                    let funding_count = tr_data::BarCache::open(tr_data::runtime_dir().join("bars.sqlite3"))
+                        .ok()
+                        .and_then(|cache| {
+                            cache.load_funding_events(score_start_ts, scored_end_ts.unwrap_or(score_start_ts)).ok()
+                        })
+                        .map_or(0, |events| events.len());
+                    let manifest = crate::parity::build_replay_manifest(
+                        &continuous,
+                        "pending",
+                        bars,
+                        &eval_bars,
+                        bars.first().map(|bar| bar.ts),
+                        Some(score_start_ts),
+                        scored_end_ts,
+                        candidates.len(),
+                        funding_count,
+                        tr_data::BACKTEST_SLIPPAGE_BPS,
+                    );
+                    let manifest_run_id = format!("{}-{}-{}", symbol, iv, chrono::Utc::now().timestamp_millis());
+                    let mut manifest = manifest;
+                    manifest.run_id = manifest_run_id;
+                    if let Err(error) = crate::storage::save_replay_manifest(&self.config_root, &manifest) {
+                        tracing::warn!(%error, "could not persist replay manifest");
+                    }
                     let _ = crate::storage::save_interval_evidence(&self.config_root, symbol, &continuous);
                     let observed_long = long_fold_results
                         .last()
@@ -2557,8 +2586,6 @@ impl PaperTradingBot {
                     pos.peak_price.max(completed_close)
                 };
                 pos.peak_price = risk_tracker.peak_price;
-                pos.trailing_armed = risk_tracker.is_trailing_armed();
-                pos.trailing_stop_price = risk_tracker.trailing_stop_price();
 
                 let mut risk_reason = None;
                 let mut executable_exit_price = None;
@@ -2594,8 +2621,6 @@ impl PaperTradingBot {
                 // loop recreates the tracker on every tick, so both long and
                 // short trailing peaks must be copied back to the position.
                 pos.peak_price = risk_tracker.peak_price;
-                pos.trailing_armed = risk_tracker.is_trailing_armed();
-                pos.trailing_stop_price = risk_tracker.trailing_stop_price();
 
                 let decision_bar_time = if decision_bar_time > 0 { decision_bar_time } else { now_ts };
                 let action = adaptive_exit_decision(AdaptiveExitInput {
@@ -2696,8 +2721,6 @@ impl PaperTradingBot {
                     next_pos.last_exit_bar_time = Some(decision_bar_time);
                     next_pos.realized_gross_pnl += gross;
                     next_pos.realized_costs += costs;
-                    next_pos.trailing_armed = risk_tracker.is_trailing_armed();
-                    next_pos.trailing_stop_price = risk_tracker.trailing_stop_price();
                     let event_ts = chrono::Utc::now().timestamp_millis();
                     if reason == "TAKE_PROFIT" {
                         if position_is_short {
@@ -2709,13 +2732,7 @@ impl PaperTradingBot {
                                 event_ts,
                             );
                         } else {
-                            self.apply_paper_order_transition(
-                                "TP1",
-                                exit_qty,
-                                exit_price,
-                                pos.entry_price,
-                                event_ts,
-                            );
+                            self.apply_paper_order_transition("TP1", exit_qty, exit_price, pos.entry_price, event_ts);
                         }
                     } else if full_exit {
                         if position_is_short {
@@ -2724,20 +2741,10 @@ impl PaperTradingBot {
                                 exit_qty,
                                 exit_price,
                                 pos.entry_price,
-                                risk_tracker.entry_atr,
                                 event_ts,
-                                exit_price,
                             );
                         } else {
-                            self.apply_paper_order_transition(
-                                "STOP",
-                                exit_qty,
-                                exit_price,
-                                pos.entry_price,
-                                risk_tracker.entry_atr,
-                                event_ts,
-                                exit_price,
-                            );
+                            self.apply_paper_order_transition("STOP", exit_qty, exit_price, pos.entry_price, event_ts);
                         }
                     }
                     if full_exit || remaining_qty < tr_data::EXECUTION_QTY_STEP {

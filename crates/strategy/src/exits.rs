@@ -1,5 +1,4 @@
 use crate::model::{PaperOrder, PaperOrderEvent, PaperOrderKind, PaperOrderStatus, StrategyParams, TradeDirection};
-const MIN_QTY: f64 = 0.001;
 const QTY_STEP: f64 = 0.001;
 const TICK_SIZE: f64 = 0.10;
 
@@ -188,9 +187,7 @@ fn round_tick(price: f64) -> f64 {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AdaptiveExitAction {
     Hold,
-    Full {
-        reason: &'static str,
-    },
+    Full { reason: &'static str },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -355,11 +352,6 @@ impl RiskTracker {
         None
     }
 
-    /// Returns whether the trailing stop is currently armed.
-    pub fn is_trailing_armed(&self) -> bool {
-        false
-    }
-
     pub fn update_extreme(&mut self, price: f64) {
         if !price.is_finite() || price <= 0.0 {
             return;
@@ -368,11 +360,6 @@ impl RiskTracker {
             TradeDirection::Long => self.peak_price.max(price),
             TradeDirection::Short => self.peak_price.min(price),
         };
-    }
-
-    /// Returns the current stop level if trailing is armed.
-    pub fn trailing_stop_price(&self) -> Option<f64> {
-        None
     }
 
     /// Returns the executable underlying price for an intrabar risk trigger.
@@ -399,7 +386,7 @@ impl RiskTracker {
 mod tests {
     use super::{
         AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision,
-        exit_fill_accounting, long_stop_fill_price, long_trigger_fill_price, rounded_partial_qty,
+        exit_fill_accounting, long_stop_fill_price, long_trigger_fill_price,
     };
     use crate::model::{PaperOrderStatus, StrategyParams, TradeDirection};
 
@@ -418,7 +405,6 @@ mod tests {
         engine.place_short("BTCUSDT", 100.0, 0.010, 2.0, 1);
         assert_eq!(engine.orders[0].trigger_or_limit_price, 103.0);
         assert_eq!(engine.orders[1].trigger_or_limit_price, 97.0);
-        engine.amend_trailing_short(95.0, 2.0, 2);
         assert_eq!(engine.orders[0].trigger_or_limit_price, 103.0);
     }
 
@@ -435,8 +421,6 @@ mod tests {
         assert!(e.events.iter().any(|x| x.event == "FILLED_TP1"));
         assert!(e.events.iter().any(|x| x.event == "CANCELLED_STOP_OCO"));
         assert!(e.orders.iter().all(|o| matches!(o.status, PaperOrderStatus::Filled | PaperOrderStatus::Cancelled)));
-        e.amend_trailing(105.0, 2.0, 3);
-        assert!(!e.events.iter().any(|x| x.event == "AMENDED_TRAILING_STOP"));
         e.reconcile_orphans(false, 5);
         let mut stop_first = super::PaperOrderEngine::default();
         stop_first.place_long("BTCUSDT", 100.0, 0.010, 2.0, 6);
@@ -463,7 +447,6 @@ mod tests {
             let mut e = super::PaperOrderEngine::default();
             e.place_long("BTCUSDT", 100.0, 0.010, 2.0, 1);
             e.fill_tp1(0.005, 103.0, 100.0, 2);
-            e.amend_trailing(105.0, 2.0, 3);
             e.fill_stop(0.005, 104.0, 4);
             e.events
         }
@@ -487,7 +470,6 @@ mod tests {
         let mut short = RiskTracker::new_short("BTCUSDT".into(), 100.0, 1.0, StrategyParams::default());
         assert_eq!(short.evaluate_intrabar_exit(103.0), Some("STOP_LOSS"));
     }
-
 
     #[test]
     fn long_trigger_fill_applies_adverse_sell_impact() {
