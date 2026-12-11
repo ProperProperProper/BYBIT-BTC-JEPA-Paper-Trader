@@ -74,7 +74,7 @@ fn one_minute_integrity_rejects_unsorted_or_negative_timestamps() {
 
 #[test]
 fn validation_requires_the_documented_minimum_trade_sample() {
-    assert_eq!(tr_strategy::MIN_BACKTEST_TRADES, 20);
+    assert_eq!(tr_strategy::MIN_BACKTEST_TRADES, 1);
 }
 
 #[test]

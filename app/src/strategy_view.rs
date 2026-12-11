@@ -173,7 +173,7 @@ fn run_unified_ui_backtest(symbol: &str, bars_1m: &[tr_core::Bar]) -> BacktestRe
 }
 
 /// Build the exact history shape used by paper/optimizer replay:
-/// real one-minute warmup immediately preceding the latest completed 12-hour
+/// real one-minute warmup immediately preceding the latest completed five-day
 /// scored window, with the still-forming 4m bucket excluded.  The warmup is
 /// passed to the strategy so indicators/TECHNICAL have context, but `score_start`
 /// prevents any older signal from becoming a reported trade.
@@ -223,7 +223,7 @@ fn jepa_research_panel(ui: &mut Ui) {
 
     ui.label(RichText::new("JEPA RESEARCH DESK").font(ui_font(16.0)).strong().color(amber()));
     ui.label(
-        RichText::new("BTCUSDT · 4-minute aggregates · trailing 12-hour causal replay · paper-only")
+        RichText::new("BTCUSDT · 4-minute aggregates · trailing five-day causal replay · paper-only")
             .font(mono(10.5))
             .color(muted()),
     );
@@ -261,7 +261,7 @@ fn jepa_research_panel(ui: &mut Ui) {
                 ui.label(RichText::new("No change request pending. The current promoted paper strategy remains active.").font(mono(9.5)).color(up()));
             }
             ui.add_space(dp(4.0));
-            ui.label(RichText::new("Triggers: no promotion, cumulative return below 5%, or drawdown above 15%.").font(mono(9.5)).color(muted()));
+            ui.label(RichText::new("Promotion: at least 1 profitable completed trade and zero losing trades.").font(mono(9.5)).color(muted()));
         });
         columns[1].group(|ui| {
             ui.label(RichText::new("PIPELINE").font(ui_font(11.0)).strong().color(text()));

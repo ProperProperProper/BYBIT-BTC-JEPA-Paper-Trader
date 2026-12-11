@@ -331,7 +331,7 @@ impl ChartState {
         self.gpu = None;
         self.built.clear();
         // Research may retain real warmup candles for causal indicators and TECHNICAL, but the
-        // backtest chart must show only the scored trailing 12-hour window. Warmup remains
+        // backtest chart must show only the scored trailing five-day window. Warmup remains
         // available to the optimizer and cannot create trades or affect displayed results.
         let history_limit = if self.is_backtest_chart {
             tr_data::TESTING_WINDOW_ONE_MINUTE_BARS.div_ceil(self.tf.minutes() as usize)

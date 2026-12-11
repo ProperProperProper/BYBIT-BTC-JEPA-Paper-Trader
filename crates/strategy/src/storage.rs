@@ -436,8 +436,8 @@ pub fn load_latest_unified_promoted(
             };
             if result.total_trades < crate::model::MIN_BACKTEST_TRADES
                 || result.total_return_pct <= 0.0
-                || !result.max_drawdown.is_finite()
-                || result.max_drawdown >= 15.0
+                || result.trades.is_empty()
+                || result.trades.iter().any(|trade| trade.net_pnl <= 0.0)
             {
                 interval = None;
                 break;

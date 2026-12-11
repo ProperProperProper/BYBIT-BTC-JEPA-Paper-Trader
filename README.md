@@ -65,7 +65,7 @@ The paper engine allows only one BTCUSDT long position at a time. A valid long s
 
 Signals are generated only on completed 4-minute candles. Execution is modeled on the next candle, with isolated 11x margin, taker fees, slippage, partial exits, trailing/protective exits, and one-position accounting. The backtest chart shows the persisted long-only replay trades, while the paper chart shows long-only paper fills.
 
-The engine has one entry contract: causal Donchian/EMA breakout hypotheses proposed by JEPA and validated before promotion. It evaluates completed 4m locally aggregated candles with isolated 11x margin, Bybit taker fees, and the trailing 12-hour scored window plus real indicator warmup candles. The current JEPA evidence is research-only and is not promoted. Paper mode is the only enabled execution mode.
+The engine has one entry contract: causal Donchian/EMA breakout hypotheses proposed by JEPA and validated before promotion. It evaluates completed 4m locally aggregated candles with isolated 11x margin, Bybit taker fees, and the trailing five-day scored window plus real indicator warmup candles. Promotion requires at least one completed profitable trade and zero losing trades. Paper mode is the only enabled execution mode.
 
 Risk exits use the shared `PaperOrderEngine` in backtesting and paper execution. At entry, ATR14 on completed 4m candles sets the configured bracket and all fills include the Bybit fee/slippage model. Live order placement is disabled.
 

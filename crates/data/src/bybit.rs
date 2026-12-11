@@ -48,11 +48,11 @@ pub const MAKER_FEE_RATE: f64 = 0.0002;
 pub const TAKER_FEE_RATE: f64 = 0.00055;
 pub const BYBIT_PUBLIC_WS: &str = "wss://stream.bybit.com/v5/public/linear";
 pub const RECV_WINDOW_MS: u64 = 5_000;
-/// Hard research window: the most recent 12 hours of real Bybit BTCUSDT data.
-pub const TESTING_WINDOW_SECONDS: i64 = 12 * 3_600;
-pub const TESTING_WINDOW_ONE_MINUTE_BARS: usize = 12 * 60;
+/// Hard research window: the most recent five days of real Bybit BTCUSDT data.
+pub const TESTING_WINDOW_SECONDS: i64 = 5 * 24 * 3_600;
+pub const TESTING_WINDOW_ONE_MINUTE_BARS: usize = 5 * 24 * 60;
 /// Real preceding candles retained only to warm indicators/TECHNICAL before the
-/// scored 12-hour window. Warmup candles are never counted as test results.
+/// scored five-day window. Warmup candles are never counted as test results.
 pub const WARMUP_ONE_MINUTE_BARS: usize = 2_000;
 pub const REQUIRED_ONE_MINUTE_BARS: usize = TESTING_WINDOW_ONE_MINUTE_BARS + WARMUP_ONE_MINUTE_BARS;
 

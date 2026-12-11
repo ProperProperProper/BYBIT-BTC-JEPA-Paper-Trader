@@ -90,7 +90,7 @@ pub fn aggregate_bars(bars_1m: &[Bar], interval_minutes: usize) -> Vec<Bar> {
 pub const STRATEGY_INTERVALS: [usize; 1] = [4];
 // Four-minute BTCUSDT research bounds. The lower bound is one candle (the
 // one-candle warmup); the upper bounds cover
-// the full 12-hour decision window without allowing multi-day stale context.
+// the full five-day decision window without allowing stale context.
 
 static OPTIMIZER_COMPLETED: AtomicUsize = AtomicUsize::new(0);
 static OPTIMIZER_TOTAL: AtomicUsize = AtomicUsize::new(0);

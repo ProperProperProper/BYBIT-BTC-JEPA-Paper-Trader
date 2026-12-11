@@ -1180,7 +1180,7 @@ impl PaperTradingBot {
         _legacy_bars_1h: Option<&[Bar]>,
         candidate_count: usize,
     ) -> Result<(StrategyParams, BacktestResult)> {
-        // Hard rule: use the real trailing 12-hour BTCUSDT window plus only
+        // Hard rule: use the real trailing five-day BTCUSDT window plus only
         // preceding real candles needed to warm technical indicators.
         const MAX_OPTIMIZATION_BARS: usize = tr_data::REQUIRED_ONE_MINUTE_BARS;
         let bars = if bars.len() > MAX_OPTIMIZATION_BARS { &bars[bars.len() - MAX_OPTIMIZATION_BARS..] } else { bars };
@@ -2500,7 +2500,7 @@ impl PaperTradingBot {
                     signal_bars.iter().filter(|bar| bar.ts >= rolling_start).cloned().collect()
                 })
                 .unwrap_or_default();
-            // Every paper decision is made from the trailing 12-hour scored
+            // Every paper decision is made from the trailing five-day scored
             // window plus real warmup, and only from completed 4m candles.
             // The forming aggregate bucket is intentionally excluded.
             // The production engine evaluates only the promoted long strategy.
