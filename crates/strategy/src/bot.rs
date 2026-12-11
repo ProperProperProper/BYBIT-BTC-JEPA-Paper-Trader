@@ -838,7 +838,10 @@ impl PaperTradingBot {
             Self::PAPER_ALLOCATION,
             tr_data::PAPER_SLIPPAGE_BPS,
             tr_data::TAKER_FEE_RATE,
-            1,
+            // Keep the paper replay's indicator warm-up identical to the
+            // staged JEPA/backtest contract.  Starting at 1 would score the
+            // warm-up candles and can create a paper-only early position.
+            crate::staged_backtester::STAGED_WARMUP_CANDLE_COUNT,
             candles.len(),
         )?;
         let legacy_cursor = self.alternative_event_cursor.get(symbol).copied().unwrap_or(i64::MIN);
@@ -2994,9 +2997,16 @@ impl PaperTradingBot {
             // template or in-memory defaults for a new entry. Existing
             // positions may still be managed from their persisted snapshot.
             let persisted_winner = load_latest_unified_promoted(&self.config_root, &sym);
-            let paper_entry_authorized = persisted_winner.is_some()
-                && self.last_backtest_completed_ts.is_some()
-                && self.active_alternative_params.is_some();
+            let paper_entry_authorized =
+                persisted_winner.as_ref().is_some_and(|(interval, long_params, _short_params, result)| {
+                    *interval == 4
+                        && result.symbol.eq_ignore_ascii_case(&sym)
+                        && result.interval == *interval
+                        && result.params == *long_params
+                        && result.params == self.active_params
+                }) && self.last_backtest_completed_ts.is_some()
+                    && self.active_alternative_params.is_some()
+                    && self.campaign_replay_origin_ts.is_some();
             let latest_unified = if !self.has_any_open_position() { persisted_winner.clone() } else { None };
             let (raw_interval, strat_params) =
                 if let Some((interval, long_params, _short_params, _result)) = latest_unified.as_ref() {

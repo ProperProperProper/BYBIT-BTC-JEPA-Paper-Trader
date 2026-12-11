@@ -455,6 +455,14 @@ fn run_alternative_grid_replay_range(
     if candles.windows(2).any(|pair| pair[1].ts <= pair[0].ts) {
         return Err("candles must be strictly chronological".into());
     }
+    // The staged campaign and paper consumer must see the same completed
+    // 4-minute timeline.  A missing bar would otherwise silently change EMA,
+    // ATR, cross, hold-bar, and ratchet state while still passing the weaker
+    // chronological check.
+    let interval_seconds = interval as i64 * 60;
+    if candles.windows(2).any(|pair| pair[1].ts - pair[0].ts != interval_seconds) {
+        return Err("candles contain a missing or non-4-minute bar".into());
+    }
     if candles.iter().any(|bar| {
         !bar.open.is_finite()
             || !bar.high.is_finite()
@@ -1350,6 +1358,27 @@ mod tests {
         assert_eq!(restored_qty, 0.0);
         assert!(restored_entry.is_none());
         assert!(replay.events.windows(2).all(|pair| pair[0].timestamp <= pair[1].timestamp));
+    }
+
+    #[test]
+    fn replay_rejects_missing_completed_four_minute_bar() {
+        let params = base();
+        let mut source = bars(&[100.0, 99.0, 98.0, 99.0, 103.0, 104.0, 106.0, 105.0, 104.0, 103.0, 102.0]);
+        source[6].ts += 240;
+        let error = run_alternative_grid_event_stream_range(
+            "BTCUSDT",
+            4,
+            &source,
+            params,
+            10_000.0,
+            0.5,
+            2.0,
+            0.00055,
+            1,
+            source.len(),
+        )
+        .expect_err("gapped campaign history must fail closed");
+        assert!(error.contains("missing") || error.contains("4-minute") || error.contains("chronological"));
     }
 
     #[test]
