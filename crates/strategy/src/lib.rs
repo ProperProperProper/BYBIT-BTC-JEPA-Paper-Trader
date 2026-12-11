@@ -35,7 +35,9 @@ pub use hypotheses::{
     EntryFamily, ExitModel, RegisteredHypothesis, registered_hypotheses, select_validated_hypothesis,
 };
 pub use jepa::{
-    JepaState, observe as jepa_observe, propose as jepa_propose, refine_from_backtest as jepa_refine_from_backtest,
+    JepaFeatures, JepaForecast, JepaHorizonForecast, JepaRegime, JepaState, completed_features, forecast,
+    observe as jepa_observe, observe_completed, propose as jepa_propose,
+    refine_from_backtest as jepa_refine_from_backtest,
 };
 pub use model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, MIN_BACKTEST_TRADES, MarketSessionPhase, PaperPosition, PromotionGate,

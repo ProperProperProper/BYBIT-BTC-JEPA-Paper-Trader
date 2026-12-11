@@ -4,9 +4,9 @@ use crate::exits::{
     long_stop_fill_price, long_trigger_fill_price, rounded_partial_qty,
 };
 use crate::model::{
-    BacktestResult, DEFAULT_TESTING_BALANCE, GridRegime, MarketSessionPhase, PaperOrder, PaperOrderEvent,
-    PaperPosition, PendingPaperEntry, SignalAlert, SignalAlertType, StrategyParams, SymbolPaperConfig, Trade,
-    TradeDirection, TradeStrategySnapshot,
+    BacktestResult, DEFAULT_TESTING_BALANCE, MarketSessionPhase, PaperOrder, PaperOrderEvent, PaperPosition,
+    PendingPaperEntry, SignalAlert, SignalAlertType, StrategyParams, SymbolPaperConfig, Trade, TradeDirection,
+    TradeStrategySnapshot,
 };
 use crate::optimizer::{
     STRATEGY_INTERVALS, aggregate_bars, format_interval_label, generate_technical_informed_candidates,
@@ -83,17 +83,15 @@ impl PaperDirectionMode {
     }
 
     fn allows_long_entry(self, signal: &crate::model::StrategySignal) -> bool {
-        matches!(self, Self::Long)
-            && signal.long_signal
-            && signal.grid_long_cross
-            && signal.grid_regime == GridRegime::Long
+        // Paper must consume the canonical directional signal produced by
+        // `evaluate_signals`, exactly as the backtester does.  Grid regime and
+        // cross fields are telemetry/legacy compatibility fields only; they
+        // must never gate an entry (nor synthesize one).
+        matches!(self, Self::Long) && signal.long_signal
     }
 
     fn allows_short_entry(self, signal: &crate::model::StrategySignal) -> bool {
-        matches!(self, Self::Short)
-            && signal.short_signal
-            && signal.grid_short_cross
-            && signal.grid_regime == GridRegime::Short
+        matches!(self, Self::Short) && signal.short_signal
     }
 }
 
@@ -1200,8 +1198,12 @@ impl PaperTradingBot {
         let jepa_train_end =
             initial_cutoff_ts.map(|cutoff| baseline_eval_bars.partition_point(|bar| bar.ts < cutoff)).unwrap_or(0);
         let jepa_train_bars = &baseline_eval_bars[..jepa_train_end.min(baseline_eval_bars.len())];
-        for window in jepa_train_bars.windows(2) {
-            crate::jepa::observe(&mut jepa_state, &window[0], &window[1]);
+        // Feed JEPA the complete causal prefix at each completed candle.  The
+        // prefix API prevents a later candle from entering a prior forecast,
+        // while retaining the legacy transition API only for old persisted
+        // callers.
+        for index in 1..jepa_train_bars.len() {
+            crate::jepa::observe_completed(&mut jepa_state, &jepa_train_bars[..=index]);
         }
         best_params = crate::jepa::propose(&jepa_state, &best_params);
         let baseline_mask = vec![true; baseline_eval_bars.len()];
@@ -1297,9 +1299,10 @@ impl PaperTradingBot {
                 // it multiple times in the 200,000-combination progress total.
                 for pair in iv_wf_bounds.windows(2).rev().take(1) {
                     let Some(start_ts) = pair[0] else { continue };
-                    let end_ts = pair[1];
+                    let validation_end_ts = pair[1];
                     let train_count = eval_bars.partition_point(|b| b.ts < start_ts);
-                    let end_count = end_ts.map_or(eval_bars.len(), |et| eval_bars.partition_point(|b| b.ts < et));
+                    let end_count =
+                        validation_end_ts.map_or(eval_bars.len(), |et| eval_bars.partition_point(|b| b.ts < et));
                     if train_count < 12 || end_count <= train_count {
                         continue;
                     }
@@ -1353,7 +1356,13 @@ impl PaperTradingBot {
                             tr_data::EXECUTION_COMMISSION,
                             &eval_long_technical_mask,
                             Some(start_ts),
-                            end_ts,
+                            // The selected candidate is now replayed once over
+                            // the complete trailing scored window.  This is a
+                            // single continuous account, not a stitched fold;
+                            // the validation boundary is used only to prevent
+                            // training candles from contributing to reported
+                            // PnL.
+                            None,
                         ),
                         (Some((long_params, _, _, _long_train)), Some((_short_params, _, _, _short_train))) => {
                             // Long-only production optimization uses the long
@@ -1370,7 +1379,7 @@ impl PaperTradingBot {
                                 tr_data::EXECUTION_COMMISSION,
                                 &eval_long_technical_mask,
                                 Some(start_ts),
-                                end_ts,
+                                None,
                             )
                         }
                         _ => continue,
@@ -1401,7 +1410,7 @@ impl PaperTradingBot {
                                     &disabled
                                 },
                                 Some(start_ts),
-                                end_ts,
+                                None,
                             );
                             *direction_cap = oos.ending_equity.max(0.01);
                             direction_results.push(oos);
@@ -3293,7 +3302,7 @@ mod tests {
             close_signal: false,
             long_signal: true,
             short_signal: false,
-            grid_regime: GridRegime::Long,
+            grid_regime: crate::model::GridRegime::Long,
             grid_long_cross: true,
             grid_short_cross: false,
             reverse_signal: false,
@@ -3838,7 +3847,7 @@ mod tests {
             close_signal: false,
             long_signal: true,
             short_signal: false,
-            grid_regime: GridRegime::Long,
+            grid_regime: crate::model::GridRegime::Long,
             grid_long_cross: true,
             grid_short_cross: false,
             reverse_signal: false,
@@ -3851,16 +3860,48 @@ mod tests {
         assert!(PaperDirectionMode::Long.allows_long_entry(&signal));
         let mut non_cross = signal.clone();
         non_cross.grid_long_cross = false;
-        assert!(!PaperDirectionMode::Long.allows_long_entry(&non_cross));
+        non_cross.grid_regime = crate::model::GridRegime::Neutral;
+        assert!(PaperDirectionMode::Long.allows_long_entry(&non_cross));
         let mut short_signal = signal.clone();
         short_signal.long_signal = false;
         short_signal.buy_signal = false;
         short_signal.short_signal = true;
-        short_signal.grid_regime = GridRegime::Short;
+        short_signal.grid_regime = crate::model::GridRegime::Neutral;
         short_signal.grid_long_cross = false;
-        short_signal.grid_short_cross = true;
+        short_signal.grid_short_cross = false;
         assert!(PaperDirectionMode::Short.allows_short_entry(&short_signal));
         assert!(!PaperDirectionMode::Long.allows_short_entry(&short_signal));
+    }
+
+    #[test]
+    fn canonical_directional_signal_is_not_gated_by_grid_metadata() {
+        let mut long = crate::model::StrategySignal {
+            bar_time: 1_000,
+            open: 100.0,
+            high: 101.0,
+            low: 99.0,
+            close: 100.5,
+            buy_signal: true,
+            close_signal: false,
+            long_signal: true,
+            short_signal: false,
+            grid_regime: crate::model::GridRegime::Neutral,
+            grid_long_cross: false,
+            grid_short_cross: false,
+            reverse_signal: false,
+            exit_signal: false,
+            entry_strategy: "DonchianEma".to_string(),
+            exit_mode: "ATR14_STATE_MACHINE".to_string(),
+        };
+
+        // A canonical breakout remains actionable even when every legacy grid
+        // field says neutral/no-cross.  This is the paper/backtest parity rule.
+        assert!(PaperDirectionMode::Long.allows_long_entry(&long));
+
+        long.long_signal = false;
+        long.short_signal = true;
+        assert!(!PaperDirectionMode::Long.allows_long_entry(&long));
+        assert!(PaperDirectionMode::Short.allows_short_entry(&long));
     }
 
     #[test]
