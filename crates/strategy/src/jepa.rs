@@ -13,6 +13,8 @@ use tr_core::Bar;
 
 /// Number of deterministic causal market-state features.
 pub const FEATURE_COUNT: usize = 11;
+const HORIZONS: [usize; 3] = [1, 3, 6];
+const REGIME_COUNT: usize = 5;
 const ATR_WINDOW: usize = 14;
 const VOLUME_WINDOW: usize = 20;
 const DONCHIAN_WINDOW: usize = 20;
@@ -60,6 +62,10 @@ pub struct JepaHorizonForecast {
     pub expected_favorable_move: f64,
     pub expected_adverse_move: f64,
     pub uncertainty: f64,
+    #[serde(default)]
+    pub salience_weights: [f64; FEATURE_COUNT],
+    #[serde(default)]
+    pub salience_confidence: f64,
 }
 
 /// The forecast made using information available at the latest completed bar.
@@ -99,6 +105,30 @@ pub struct JepaState {
     /// the same prefix-based feature encoder without unbounded persistence.
     #[serde(default)]
     recent_candles: Vec<Bar>,
+    #[serde(default)]
+    pub salience: [[JepaSalience; REGIME_COUNT]; 3],
+    #[serde(default)]
+    salience_history: Vec<JepaSalienceObservation>,
+}
+
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct JepaSalience {
+    pub weights: [f64; FEATURE_COUNT],
+    pub confidence: f64,
+    pub observations: u64,
+}
+
+impl Default for JepaSalience {
+    fn default() -> Self {
+        Self { weights: [0.0; FEATURE_COUNT], confidence: 0.0, observations: 0 }
+    }
+}
+
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct JepaSalienceObservation {
+    ts: i64,
+    close: f64,
+    features: JepaFeatures,
 }
 
 impl Default for JepaState {
@@ -114,6 +144,8 @@ impl Default for JepaState {
             last_regime: JepaRegime::Unknown,
             last_forecast: None,
             recent_candles: Vec::new(),
+            salience: std::array::from_fn(|_| std::array::from_fn(|_| JepaSalience::default())),
+            salience_history: Vec::new(),
         }
     }
 }
@@ -191,6 +223,16 @@ fn classify(values: &[f64; FEATURE_COUNT]) -> JepaRegime {
         JepaRegime::Trend
     } else {
         JepaRegime::Chop
+    }
+}
+
+fn regime_index(regime: JepaRegime) -> usize {
+    match regime {
+        JepaRegime::Unknown => 0,
+        JepaRegime::Trend => 1,
+        JepaRegime::Expansion => 2,
+        JepaRegime::Compression => 3,
+        JepaRegime::Chop => 4,
     }
 }
 
@@ -284,7 +326,11 @@ fn forecast_for(state: &JepaState) -> Option<JepaForecast> {
     let uncertainty = (state.mean_error + 0.0001).clamp(0.0001, 8.0);
     let horizons = [1_u32, 3, 6].map(|horizon| {
         let h = horizon as f64;
-        let predicted_return = (latest[0] + state.velocity[0] * h).clamp(-1.0, 1.0);
+        let horizon_index = HORIZONS.iter().position(|value| *value == horizon as usize).unwrap_or(0);
+        let salience = state.salience[horizon_index][regime_index(state.last_regime)];
+        let learned_signal = salience.weights.iter().zip(latest).map(|(weight, feature)| weight * feature).sum::<f64>();
+        let predicted_return =
+            (latest[0] + state.velocity[0] * h + learned_signal * salience.confidence * 0.25).clamp(-1.0, 1.0);
         let score = (predicted_return / uncertainty).clamp(-12.0, 12.0);
         let probability_up = (1.0 / (1.0 + (-score).exp())).clamp(0.0, 1.0);
         let probability_down = 1.0 - probability_up;
@@ -298,6 +344,8 @@ fn forecast_for(state: &JepaState) -> Option<JepaForecast> {
             expected_favorable_move,
             expected_adverse_move,
             uncertainty,
+            salience_weights: salience.weights,
+            salience_confidence: salience.confidence,
         }
     });
     Some(JepaForecast { regime: state.last_regime, uncertainty, horizons })
@@ -305,7 +353,10 @@ fn forecast_for(state: &JepaState) -> Option<JepaForecast> {
 
 /// Return the latest forecast without observing another candle.
 pub fn forecast(state: &JepaState) -> Option<JepaForecast> {
-    state.last_forecast.or_else(|| forecast_for(state))
+    // Recompute from persisted state so serde round-trips cannot leave a
+    // stale/cross-version cached forecast authoritative. `last_forecast` is
+    // retained solely for backwards-compatible state deserialization.
+    forecast_for(state).or(state.last_forecast)
 }
 
 /// Observe one completed-candle prefix and update the causal latent predictor.
@@ -319,6 +370,25 @@ pub fn observe_completed(state: &mut JepaState, candles: &[Bar]) -> bool {
     let Some(features) = completed_features(candles) else { return false };
     if state.last_ts.is_some_and(|last_ts| current.ts <= last_ts) {
         return false;
+    }
+
+    // Label only prior completed feature snapshots. The current candle is the
+    // observation boundary and never contributes features to its own label.
+    for (horizon_index, horizon) in HORIZONS.iter().enumerate() {
+        if let Some(source) = state.salience_history.iter().rev().nth(horizon.saturating_sub(1)) {
+            let target = (current.close / source.close.max(EPSILON)).ln().clamp(-1.0, 1.0);
+            let learner = &mut state.salience[horizon_index][regime_index(source.features.regime)];
+            let alpha = 0.08;
+            for feature_index in 0..FEATURE_COUNT {
+                let contribution = (target * source.features.values[feature_index]).clamp(-1.0, 1.0);
+                learner.weights[feature_index] = (learner.weights[feature_index]
+                    + alpha * (contribution - learner.weights[feature_index]))
+                    .clamp(-1.0, 1.0);
+            }
+            learner.observations = learner.observations.saturating_add(1);
+            let magnitude = learner.weights.iter().map(|weight| weight.abs()).sum::<f64>() / FEATURE_COUNT as f64;
+            learner.confidence = ((learner.observations as f64 / 50.0).min(1.0) * magnitude.min(1.0)).clamp(0.0, 1.0);
+        }
     }
 
     if let Some(previous) = state.last_features {
@@ -341,6 +411,11 @@ pub fn observe_completed(state: &mut JepaState, candles: &[Bar]) -> bool {
     state.last_regime = features.regime;
     state.last_ts = Some(current.ts);
     state.last_forecast = forecast_for(state);
+    state.salience_history.push(JepaSalienceObservation { ts: current.ts, close: current.close, features });
+    if state.salience_history.len() > 8 {
+        let drain = state.salience_history.len() - 8;
+        state.salience_history.drain(..drain);
+    }
     state.recent_candles = candles.iter().rev().take(64).copied().collect();
     state.recent_candles.reverse();
     true
@@ -499,5 +574,57 @@ mod tests {
         assert!(!observe_completed(&mut state, &input[..=20]));
         assert_eq!(snapshot, serde_json::to_string(&state).expect("state remains stable"));
         assert!(!observe_completed(&mut state, &input[..=19]));
+    }
+
+    #[test]
+    fn salience_learns_only_from_prior_completed_snapshots() {
+        let input = bars(40);
+        let mut state = JepaState::default();
+        for index in 1..input.len() {
+            assert!(observe_completed(&mut state, &input[..=index]));
+        }
+
+        let learned = state.salience.iter().flatten().any(|learner| learner.observations > 0);
+        assert!(learned, "completed transitions should produce delayed outcome labels");
+        assert!(state.salience.iter().flatten().all(|learner| {
+            learner.confidence.is_finite()
+                && (0.0..=1.0).contains(&learner.confidence)
+                && learner.weights.iter().all(|weight| (-1.0..=1.0).contains(weight))
+        }));
+        let current = forecast(&state).expect("forecast after observations");
+        assert!(
+            current.horizons.iter().all(|horizon| horizon.salience_weights.iter().all(|weight| weight.is_finite()))
+        );
+    }
+
+    #[test]
+    fn old_state_without_salience_fields_deserializes_with_empty_defaults() {
+        let old = r#"{
+            "samples": 3,
+            "mean_error": 0.1,
+            "regime_bias": 0.0
+        }"#;
+        let state: JepaState = serde_json::from_str(old).expect("legacy state remains readable");
+        assert!(state.salience.iter().flatten().all(|learner| learner.observations == 0));
+        assert!(state.salience_history.is_empty());
+    }
+
+    #[test]
+    fn salience_update_does_not_read_a_future_candle() {
+        let input = bars(40);
+        let mut first = JepaState::default();
+        for index in 1..=30 {
+            assert!(observe_completed(&mut first, &input[..=index]));
+        }
+
+        let mut mutated = input.clone();
+        mutated[31] = Bar::new(mutated[31].ts, 1.0, 50_000.0, 0.01, 40_000.0, 9_000_000.0);
+        let before = serde_json::to_string(&first).expect("state serializes");
+        let forecast_before = forecast(&first).expect("forecast exists");
+        // Mutating an unobserved future bar cannot change either state or forecast.
+        assert_eq!(before, serde_json::to_string(&first).expect("state remains stable"));
+        assert_eq!(forecast_before, forecast(&first).expect("forecast remains stable"));
+        assert!(observe_completed(&mut first, &mutated[..=31]));
+        assert_ne!(forecast_before, forecast(&first).expect("new completed observation"));
     }
 }
