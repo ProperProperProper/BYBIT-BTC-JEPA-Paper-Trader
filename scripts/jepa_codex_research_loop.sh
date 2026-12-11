@@ -13,11 +13,13 @@ fi
 RESEARCH_DIR="$DATA_ROOT/jepa-research"
 REPORT_ARCHIVE_DIR="$RESEARCH_DIR/archive"
 REPORT_DB="$RESEARCH_DIR/jepa_reports.sqlite3"
+QUEUE_DB="$RESEARCH_DIR/research_tasks.sqlite3"
 MODEL="${CODEX_MODEL:-}"
 ROUNDS="${JEPA_CODEX_ROUNDS:-1}"
 PAUSE_SECONDS="${JEPA_CODEX_PAUSE_SECONDS:-900}"
 REPO_SYNC_SECONDS=3600
 last_repo_sync=0
+current_task_id=""
 
 cd "$ROOT"
 mkdir -p "$RESEARCH_DIR"
@@ -36,6 +38,18 @@ fi
 printf '%s\n' "$$" > "$LOCK_DIR/pid"
 BUILD_LOCK="$RESEARCH_DIR/release-build.lock"
 
+finish_current_task_on_exit() {
+  if [[ -n "$current_task_id" ]]; then
+    "$ROOT/scripts/research_queue.py" --db "$QUEUE_DB" finish "$current_task_id" failed "worker exited before completion" >/dev/null 2>&1 || true
+    current_task_id=""
+  fi
+}
+fail_current_task() {
+  if [[ -n "$current_task_id" ]]; then
+    "$ROOT/scripts/research_queue.py" --db "$QUEUE_DB" finish "$current_task_id" failed "$1" >/dev/null 2>&1 || true
+    current_task_id=""
+  fi
+}
 cleanup_locks() {
   if [[ -f "$LOCK_DIR/pid" ]] && [[ "$(cat "$LOCK_DIR/pid" 2>/dev/null || true)" == "$$" ]]; then
     rm -rf "$LOCK_DIR"
@@ -44,7 +58,8 @@ cleanup_locks() {
     rm -rf "$BUILD_LOCK"
   fi
 }
-trap cleanup_locks EXIT INT TERM
+trap 'finish_current_task_on_exit; cleanup_locks' EXIT
+trap 'exit 75' INT TERM
 
 acquire_build_lock() {
   if [[ -d "$BUILD_LOCK" ]]; then
@@ -140,6 +155,28 @@ sync_repository_if_due() {
 }
 
 for ((round=1; round<=ROUNDS; round++)); do
+  # Queue every bounded research cycle before invoking any model.  The queue
+  # is authoritative for recovery and prevents a second active backtest even
+  # if this shell process is accidentally started twice.
+  task_json="$(python3 - "$round" <<'PY'
+import json, sys, time
+round_no = int(sys.argv[1])
+print(json.dumps({
+    "task_id": f"jepa-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{round_no}",
+    "symbol": "BTCUSDT", "interval": 4, "window_days": 5,
+    "kind": "bounded_jepa_hypothesis", "max_candidates": 200000,
+    "causal": True, "paper_only": True,
+}))
+PY
+)"
+  "$ROOT/scripts/research_queue.py" --db "$QUEUE_DB" enqueue "$task_json" >/dev/null
+  claim_json="$($ROOT/scripts/research_queue.py --db "$QUEUE_DB" claim "$$" || true)"
+  if [[ -z "$claim_json" ]]; then
+    echo "JEPA research queue is busy; leaving the queued task for the next cycle" >&2
+    exit 0
+  fi
+  current_task_id="$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["task_id"])' <<<"$claim_json")"
+  "$ROOT/scripts/research_queue.py" --db "$QUEUE_DB" progress "$current_task_id" 0.05
   sync_repository_if_due
   archive_previous_reports
   change_request="$(cat "$HOME/Library/Application Support/Bybit BTC Unified Grid Trader/jepa_change_request.json" 2>/dev/null || true)"
@@ -201,22 +238,27 @@ EOF
   if [[ -n "$MODEL" ]]; then
     if ! codex -C "$ROOT" -m "$MODEL" -c model_reasoning_effort=low -s read-only exec --skip-git-repo-check "$researcher_prompt" > "$RESEARCH_DIR/jepa-research.md"; then
       echo "JEPA paused: Codex unavailable or usage-limited; retrying in ${PAUSE_SECONDS}s" | tee "$RESEARCH_DIR/codex-paused.txt" >&2
+      fail_current_task "JEPA observer unavailable"
       sleep "$PAUSE_SECONDS"; continue
     fi
     if ! codex -C "$ROOT" -m "$MODEL" -c model_reasoning_effort=low -s read-only exec --skip-git-repo-check "$auditor_prompt" > "$RESEARCH_DIR/jepa-audit.md"; then
       echo "JEPA paused: Codex audit unavailable or usage-limited; retrying in ${PAUSE_SECONDS}s" | tee "$RESEARCH_DIR/codex-paused.txt" >&2
+      fail_current_task "audit unavailable"
       sleep "$PAUSE_SECONDS"; continue
     fi
   else
     if ! codex -C "$ROOT" -c model_reasoning_effort=low -s read-only exec --skip-git-repo-check "$researcher_prompt" > "$RESEARCH_DIR/jepa-research.md"; then
       echo "JEPA paused: Codex unavailable or usage-limited; retrying in ${PAUSE_SECONDS}s" | tee "$RESEARCH_DIR/codex-paused.txt" >&2
+      fail_current_task "JEPA observer unavailable"
       sleep "$PAUSE_SECONDS"; continue
     fi
     if ! codex -C "$ROOT" -c model_reasoning_effort=low -s read-only exec --skip-git-repo-check "$auditor_prompt" > "$RESEARCH_DIR/jepa-audit.md"; then
       echo "JEPA paused: Codex audit unavailable or usage-limited; retrying in ${PAUSE_SECONDS}s" | tee "$RESEARCH_DIR/codex-paused.txt" >&2
+      fail_current_task "audit unavailable"
       sleep "$PAUSE_SECONDS"; continue
     fi
   fi
+  "$ROOT/scripts/research_queue.py" --db "$QUEUE_DB" progress "$current_task_id" 0.30
   research_report="$(cat "$RESEARCH_DIR/jepa-research.md" 2>/dev/null || true)"
   audit_report="$(cat "$RESEARCH_DIR/jepa-audit.md" 2>/dev/null || true)"
   observer_status=0
@@ -224,8 +266,12 @@ EOF
     printf '%s\n\nJEPA proposal:\n%s\n\nAudit:\n%s' "$evidence" "$research_report" "$audit_report" \
       | "$ROOT/scripts/nvidia_jepa_observer.sh" > "$RESEARCH_DIR/nvidia-jepa-observer.md" 2> "$RESEARCH_DIR/nvidia-jepa-error.log" || observer_status=$?
     if (( observer_status != 0 )); then
-      echo "JEPA paused: NVIDIA observer failed with status $observer_status; retrying in ${PAUSE_SECONDS}s" >&2
-      exit 75
+      # NVIDIA is an optional second opinion.  Preserve the exact failure in
+      # the durable report archive, but do not block JEPA/Codex or mark the
+      # research cycle successful because of an unavailable free endpoint.
+      printf 'NVIDIA_STATUS: unavailable\nNVIDIA_ERROR_STATUS: %s\n\nThe NVIDIA advisory model was unavailable; no NVIDIA opinion was used.\n' \
+        "$observer_status" > "$RESEARCH_DIR/nvidia-jepa-observer.md"
+      echo "NVIDIA observer unavailable (status $observer_status); continuing without its advisory" >&2
     fi
   fi
   nvidia_report="$(cat "$RESEARCH_DIR/nvidia-jepa-observer.md" 2>/dev/null || true)"
@@ -238,11 +284,15 @@ EOF
     codex -C "$ROOT" -c model_reasoning_effort=low --ask-for-approval never -s workspace-write \
       exec --skip-git-repo-check "$prompt"
   fi
+  "$ROOT/scripts/research_queue.py" --db "$QUEUE_DB" progress "$current_task_id" 0.80
 
   if ! release_build; then
     echo "JEPA cycle did not complete: release verification was skipped or failed" >&2
+    "$ROOT/scripts/research_queue.py" --db "$QUEUE_DB" finish "$current_task_id" failed "release verification failed" || true
     exit 75
   fi
+  "$ROOT/scripts/research_queue.py" --db "$QUEUE_DB" finish "$current_task_id" completed "research cycle completed and release verified"
+  current_task_id=""
   sync_repository_if_due
   # launchd/app_supervisor.sh is the sole owner of the GUI process. Do not
   # terminate or launch a second copy here; concurrent AppKit registration
