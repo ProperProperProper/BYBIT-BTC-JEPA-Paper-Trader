@@ -11,8 +11,8 @@ use serde_json::Value;
 use sha2::Sha256;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::RwLock;
 use tokio::sync::mpsc;
+use tokio::sync::{Mutex, RwLock};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tr_core::Bar;
 
@@ -139,6 +139,7 @@ pub struct BybitClient {
     latest_bbo: Arc<RwLock<Option<(i64, f64, f64)>>>,
     latest_rest_quote: Arc<RwLock<Option<(i64, f64)>>>,
     last_rest_quote_attempt: Arc<RwLock<Option<i64>>>,
+    rest_gate: Arc<Mutex<tokio::time::Instant>>,
 }
 
 #[derive(Debug, Clone)]
@@ -168,7 +169,21 @@ impl BybitClient {
             latest_bbo: Arc::new(RwLock::new(None)),
             latest_rest_quote: Arc::new(RwLock::new(None)),
             last_rest_quote_attempt: Arc::new(RwLock::new(None)),
+            rest_gate: Arc::new(Mutex::new(tokio::time::Instant::now() - Duration::from_secs(1))),
         }
+    }
+
+    /// One shared gate covers every REST request made by this client, including
+    /// authenticated reads and order paths. WebSocket market data remains the
+    /// primary path; REST is deliberately serialized and paced below 5 req/s.
+    async fn rest_slot(&self) {
+        let mut last = self.rest_gate.lock().await;
+        let now = tokio::time::Instant::now();
+        let next = *last + Duration::from_millis(250);
+        if next > now {
+            tokio::time::sleep_until(next).await;
+        }
+        *last = tokio::time::Instant::now();
     }
 
     pub fn has_read_credentials(&self) -> bool {
@@ -190,6 +205,7 @@ impl BybitClient {
             .ok_or_else(|| anyhow::anyhow!("Bybit API credentials are not available in Keychain/environment"))?;
         let query = "category=linear&symbol=BTCUSDT";
         let timestamp = chrono::Utc::now().timestamp_millis() as u64;
+        self.rest_slot().await;
         let response = self
             .http
             .get(format!("{}/v5/position/list?{}", self.base, query))
@@ -261,6 +277,7 @@ impl BybitClient {
             .ok_or_else(|| anyhow::anyhow!("Bybit API credentials are not available in Keychain/environment"))?;
         let payload = serde_json::to_string(&body)?;
         let timestamp = chrono::Utc::now().timestamp_millis() as u64;
+        self.rest_slot().await;
         let response = self
             .http
             .post(format!("{}{}", self.base, path))
@@ -293,6 +310,7 @@ impl BybitClient {
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Bybit API credentials are not available in Keychain/environment"))?;
         let timestamp = chrono::Utc::now().timestamp_millis() as u64;
+        self.rest_slot().await;
         let response = self
             .http
             .get(format!("{}{endpoint}?{query}", self.base))
@@ -653,6 +671,7 @@ impl BybitClient {
     pub async fn fetch_1m_candles(&self, symbol: &str, start_ms: i64, end_ms: i64, limit: usize) -> Result<Vec<Bar>> {
         validate_symbol(symbol)?;
         let limit = limit.min(1000);
+        self.rest_slot().await;
         let v: Value = self
             .http
             .get(format!("{}/v5/market/kline", self.base))
@@ -730,6 +749,7 @@ impl BybitClient {
     /// harmless.
     pub async fn fetch_funding_history(&self, start_ms: i64, end_ms: i64) -> Result<Vec<FundingEvent>> {
         validate_symbol(BYBIT_SYMBOL)?;
+        self.rest_slot().await;
         let response = self
             .http
             .get(format!(
@@ -787,6 +807,7 @@ impl BybitClient {
             }
         }
         *self.last_rest_quote_attempt.write().await = Some(now_ms);
+        self.rest_slot().await;
         let v: Value = self
             .http
             .get(format!("{}/v5/market/tickers", self.base))
@@ -811,6 +832,7 @@ impl BybitClient {
 
     /// Returns the latest BTCUSDT price and Bybit's rolling 24-hour reference price.
     pub async fn fetch_24h_quote(&self) -> Result<(f64, f64)> {
+        self.rest_slot().await;
         let v: Value = self
             .http
             .get(format!("{}/v5/market/tickers", self.base))
@@ -1071,6 +1093,7 @@ mod tests {
             latest_bbo: Arc::new(RwLock::new(None)),
             latest_rest_quote: Arc::new(RwLock::new(None)),
             last_rest_quote_attempt: Arc::new(RwLock::new(None)),
+            rest_gate: Arc::new(Mutex::new(tokio::time::Instant::now() - Duration::from_secs(1))),
         };
 
         let res = client
@@ -1127,6 +1150,7 @@ mod tests {
             latest_bbo: Arc::new(RwLock::new(None)),
             latest_rest_quote: Arc::new(RwLock::new(None)),
             last_rest_quote_attempt: Arc::new(RwLock::new(None)),
+            rest_gate: Arc::new(Mutex::new(tokio::time::Instant::now() - Duration::from_secs(1))),
         };
 
         let res = client

@@ -236,6 +236,8 @@ fn bundle_macos(root: &Path, bin_opt: Option<PathBuf>) -> Result<()> {
     let provenance = build_provenance(root, &app.join("Contents/MacOS/bybit-btc-trader"), &version)?;
     fs::write(&provenance_path, provenance)
         .with_context(|| format!("Failed to write {}", provenance_path.display()))?;
+    fs::write(resources_dir.join("BUILD_INFO.txt"), fs::read_to_string(&provenance_path)?)
+        .context("Failed to write bundle BUILD_INFO.txt")?;
 
     // All bundle resources, including build provenance, must exist before the
     // signature is applied. Writing a resource after signing invalidates the
@@ -253,7 +255,7 @@ fn verify_macos(root: &Path, app_opt: PathBuf, bin_opt: Option<PathBuf>) -> Resu
     let app = if app_opt.is_absolute() { app_opt } else { root.join(app_opt) };
     let provenance_path = app.join("Contents/Resources/build-id.txt");
     let bundled_bin = app.join("Contents/MacOS/bybit-btc-trader");
-    if !provenance_path.exists() || !bundled_bin.exists() {
+    if !provenance_path.exists() || !app.join("Contents/Resources/BUILD_INFO.txt").exists() || !bundled_bin.exists() {
         bail!("App is missing build provenance or executable: {}", app.display());
     }
     let provenance = fs::read_to_string(&provenance_path)?;

@@ -34,6 +34,36 @@ if ! mkdir "$LOCK_DIR" 2>/dev/null; then
 fi
 printf '%s\n' "$$" > "$LOCK_DIR/pid"
 trap 'rm -rf "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM
+BUILD_LOCK="$RESEARCH_DIR/release-build.lock"
+
+acquire_build_lock() {
+  if [[ -d "$BUILD_LOCK" ]]; then
+    local owner
+    owner="$(cat "$BUILD_LOCK/pid" 2>/dev/null || true)"
+    if [[ "$owner" =~ ^[0-9]+$ ]] && kill -0 "$owner" 2>/dev/null; then
+      echo "release build already owned by pid $owner; skipping this cycle" >&2
+      return 1
+    fi
+    rm -rf "$BUILD_LOCK"
+  fi
+  mkdir "$BUILD_LOCK"
+  printf '%s\n' "$$" > "$BUILD_LOCK/pid"
+  return 0
+}
+
+release_build() {
+  acquire_build_lock || return 0
+  trap 'rm -rf "$BUILD_LOCK" 2>/dev/null || true' RETURN
+  cargo fmt --all
+  cargo test --workspace
+  cargo build --release --bin bybit-btc-trader
+  cargo xtask bundle-macos --bin target/release/bybit-btc-trader
+  ./scripts/verify-macos.sh 'target/release/Bybit BTC JEPA Paper Trader.app' target/release/bybit-btc-trader
+  git diff --check
+  ditto 'target/release/Bybit BTC JEPA Paper Trader.app' '/Applications/Bybit BTC JEPA Paper Trader.app'
+  ./scripts/verify-macos.sh '/Applications/Bybit BTC JEPA Paper Trader.app' target/release/bybit-btc-trader
+  launchctl kickstart -k "gui/$(id -u)/com.properproper.bybit-btc-app" 2>/dev/null || true
+}
 
 archive_previous_reports() {
   local stamp
@@ -170,26 +200,18 @@ EOF
 
   if [[ -n "$MODEL" ]]; then
     codex -C "$ROOT" -m "$MODEL" -c model_reasoning_effort=low --ask-for-approval never -s workspace-write \
-      --add-dir "$DATA_ROOT" --add-dir "/Applications/Bybit BTC JEPA Paper Trader.app" \
+      --add-dir "$DATA_ROOT" \
       exec --skip-git-repo-check "$prompt"
   else
     codex -C "$ROOT" -c model_reasoning_effort=low --ask-for-approval never -s workspace-write \
-      --add-dir "$DATA_ROOT" --add-dir "/Applications/Bybit BTC JEPA Paper Trader.app" \
+      --add-dir "$DATA_ROOT" \
       exec --skip-git-repo-check "$prompt"
   fi
 
-  cargo fmt --all
-  cargo test --workspace
-  cargo build --release --bin bybit-btc-trader
-  # Use the workspace xtask alias so Cargo cannot resolve the command against
-  # the workspace default member (the app) and report a missing xtask binary.
-  cargo xtask bundle-macos --bin target/release/bybit-btc-trader
-  git diff --check
+  release_build
   sync_repository_if_due
-  ditto 'target/release/Bybit BTC JEPA Paper Trader.app' '/Applications/Bybit BTC JEPA Paper Trader.app'
   # launchd/app_supervisor.sh is the sole owner of the GUI process. Do not
   # pkill or launch a second copy here; concurrent AppKit registration causes
   # macOS SIGABRT crashes. Restart the supervisor once after deployment.
-  launchctl kickstart -k "gui/$(id -u)/com.properproper.bybit-btc-app" 2>/dev/null || true
   git status --short
 done
