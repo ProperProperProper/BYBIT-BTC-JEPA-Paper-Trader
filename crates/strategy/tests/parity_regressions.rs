@@ -348,3 +348,23 @@ fn source_integrity_accepts_continuous_one_minute_data() {
     assert!(report.valid);
     assert_eq!(report.interval_seconds, 60);
 }
+
+#[test]
+fn source_integrity_rejects_invalid_ohlcv_rows_before_aggregation() {
+    let bars = vec![
+        Bar::new(0, 100.0, 101.0, 99.0, 100.5, 1_000.0),
+        Bar::new(60, 100.0, 99.0, 101.0, 100.5, 1_000.0),
+        Bar::new(120, f64::NAN, 101.0, 99.0, 100.5, 1_000.0),
+    ];
+    let report = tr_strategy::inspect_one_minute_bars(&bars, Some(0), Some(60), Some(180));
+    assert!(!report.valid);
+    assert_eq!(report.invalid_rows, vec![60, 120]);
+}
+
+#[test]
+fn source_integrity_rejects_nonpositive_ohlcv_prices() {
+    let bars = vec![Bar::new(0, 100.0, 101.0, 99.0, 100.5, 1_000.0), Bar::new(60, 100.0, 101.0, 99.0, -1.0, 1_000.0)];
+    let report = tr_strategy::inspect_one_minute_bars(&bars, Some(0), Some(60), Some(120));
+    assert!(!report.valid);
+    assert_eq!(report.invalid_rows, vec![60]);
+}

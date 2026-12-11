@@ -3,6 +3,7 @@
 use crate::model::{BacktestResult, Trade};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use tr_core::Bar;
 
 /// One immutable execution record.  A partial exit is a row of its own while
 /// `campaign_id` keeps all fills belonging to one position together.
@@ -44,6 +45,8 @@ pub struct DataIntegrityReport {
     pub forming_bucket_excluded: bool,
     pub timestamps_monotonic: bool,
     pub finite_timestamps: bool,
+    /// One-minute rows with non-finite or impossible OHLCV values.
+    pub invalid_rows: Vec<i64>,
 }
 
 pub fn inspect_one_minute_source(
@@ -94,7 +97,48 @@ pub fn inspect_one_minute_source(
         forming_bucket_excluded: true,
         timestamps_monotonic,
         finite_timestamps,
+        invalid_rows: Vec::new(),
     }
+}
+
+/// Audits the actual persisted one-minute candles, not only their timestamps.
+/// A timestamp-clean series with NaN, inverted, or negative-volume rows is not
+/// valid research input and must fail closed before aggregation.
+pub fn inspect_one_minute_bars(
+    bars: &[Bar],
+    warmup_start: Option<i64>,
+    scored_start: Option<i64>,
+    scored_end: Option<i64>,
+) -> DataIntegrityReport {
+    let mut report = inspect_one_minute_source(
+        &bars.iter().map(|bar| bar.ts).collect::<Vec<_>>(),
+        warmup_start,
+        scored_start,
+        scored_end,
+    );
+    report.invalid_rows = bars
+        .iter()
+        .filter(|bar| {
+            !bar.open.is_finite()
+                || !bar.high.is_finite()
+                || !bar.low.is_finite()
+                || !bar.close.is_finite()
+                || !bar.volume.is_finite()
+                || bar.open <= 0.0
+                || bar.high <= 0.0
+                || bar.low <= 0.0
+                || bar.close <= 0.0
+                || bar.high < bar.low
+                || bar.high < bar.open
+                || bar.high < bar.close
+                || bar.low > bar.open
+                || bar.low > bar.close
+                || bar.volume < 0.0
+        })
+        .map(|bar| bar.ts)
+        .collect();
+    report.valid &= report.invalid_rows.is_empty();
+    report
 }
 
 fn ts(value: &str) -> i64 {

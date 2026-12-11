@@ -51,7 +51,9 @@ pub use optimizer::{
     normalize_strategy_interval, resolve_interval_bars, run_interval_sweep, run_interval_sweep_with_hourly,
     strategy_timeframe,
 };
-pub use parity::{DataIntegrityReport, ExecutionLedgerRow, execution_ledger, inspect_one_minute_source};
+pub use parity::{
+    DataIntegrityReport, ExecutionLedgerRow, execution_ledger, inspect_one_minute_bars, inspect_one_minute_source,
+};
 pub use runner::{BotCommand, BotSnapshot, PaperTradingRunner};
 pub use signals::{evaluate_signals, get_market_session_phase, strategy_signal_latest, utc_to_us_eastern};
 pub use storage::{
