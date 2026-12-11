@@ -12,8 +12,9 @@ profitability claim or a live-trading approval.
   promotion decisions are part of the active product path.
 - Interval: one local 4-minute aggregate built from persisted real 1-minute
   Bybit candles.
-- Window: trailing 12 scored hours plus real indicator warmup; the forming
-  aggregate is excluded.
+- Window: the complete trailing five scored days plus real indicator warmup;
+  the forming aggregate is excluded. Any older 12-hour report is stale and
+  cannot qualify evidence.
 - Entry: a completed-candle long signal is persisted and can fill only in the
   next 4-minute bucket using the first valid Bybit ask.
 - Management: one position maximum. ATR14 stop/target, one guarded 50% scale-out,
@@ -74,7 +75,9 @@ The application is paper-only and the live order adapter remains hard-disabled.
 
 JEPA audit safeguard: its online learner is updated only with completed
 transitions `(previous, current)`; it receives no next-candle target at signal
-time. Promotion also requires at least 20 completed trades, so positive
-low-sample replays remain research-only.
+time. Promotion requires at least one completed profitable trade and zero
+losing trades. This minimum rule is not a robustness claim; five-day replay,
+chronological validation, a never-reused final holdout, nearby-parameter checks,
+and cost sensitivity remain mandatory.
 Backtest results are research evidence until the ledger/restart/data-integrity
 checks above are complete. No result is a live-trading authorization.
