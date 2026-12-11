@@ -153,17 +153,22 @@ fn ts(value: &str) -> i64 {
 pub fn execution_ledger(result: &BacktestResult, initial_balance: f64) -> Vec<ExecutionLedgerRow> {
     let mut balance = initial_balance;
     let mut positions = std::collections::HashMap::<String, f64>::new();
+    let mut campaign_totals = std::collections::HashMap::<String, f64>::new();
+    for trade in &result.trades {
+        let id = format!("{}@{}", trade.entry_time, trade.entry_price.to_bits());
+        *campaign_totals.entry(id).or_default() += trade.qty;
+    }
     result
         .trades
         .iter()
-        .enumerate()
-        .map(|(index, trade): (usize, &Trade)| {
+        .map(|trade: &Trade| {
             let id = format!("{}@{}", trade.entry_time, trade.entry_price.to_bits());
-            let prior = positions.get(&id).copied().unwrap_or(0.0);
-            let after = prior + trade.qty;
-            let is_first = prior == 0.0;
+            let prior = positions.get(&id).copied().unwrap_or_else(|| campaign_totals[&id]);
+            let after = (prior - trade.qty).max(0.0);
+            let is_first = !positions.contains_key(&id);
             let signal_time = trade.strategy_snapshot.as_ref().and_then(|s| s.signal_time).unwrap_or(0);
-            balance += trade.net_pnl;
+            let funding = if is_first { result.funding_pnl } else { 0.0 };
+            balance += trade.net_pnl + funding;
             positions.insert(id.clone(), after);
             ExecutionLedgerRow {
                 campaign_id: id,
@@ -175,8 +180,10 @@ pub fn execution_ledger(result: &BacktestResult, initial_balance: f64) -> Vec<Ex
                 quantity: trade.qty,
                 entry_fee: if is_first { trade.costs.max(0.0) } else { 0.0 },
                 exit_fee: if trade.reason != "ENTRY" { trade.costs.max(0.0) } else { 0.0 },
-                funding: if index == 0 { result.funding_pnl } else { 0.0 },
-                funding_attributed: false,
+                funding,
+                // Funding is allocated exactly once to the first completed
+                // fill of its campaign and included in the running balance.
+                funding_attributed: is_first,
                 quote_attributed: false,
                 exit_reason: trade.reason.clone(),
                 balance,

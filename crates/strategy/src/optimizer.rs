@@ -326,10 +326,16 @@ pub fn generate_candidates(count: usize, base: &StrategyParams) -> Vec<StrategyP
 
 /// Shared winner gate used by optimization, promotion, ranking, and storage.
 pub fn is_promotion_eligible(res: &BacktestResult) -> bool {
-    res.total_trades >= crate::model::MIN_BACKTEST_TRADES
+    // Promotion is a campaign-level decision.  A position may have several
+    // fills (for example TP1 followed by a trailing exit); checking individual
+    // fills can incorrectly promote a campaign whose aggregate result loses.
+    // Do not trust a summary-only trade count: an eligible result must carry a
+    // real completed ledger with at least one profitable campaign.
+    let (campaigns, win_rate, _) = res.campaign_metrics();
+    campaigns >= crate::model::MIN_BACKTEST_TRADES
         && res.total_return_pct > 0.0
         && !res.trades.is_empty()
-        && res.trades.iter().all(|trade| trade.net_pnl > 0.0)
+        && (win_rate - 100.0).abs() < f64::EPSILON
 }
 
 /// Selects the long-only result that is allowed to qualify active promotion.
@@ -759,5 +765,73 @@ mod tests {
         assert_eq!(completed.len(), 1);
         assert_eq!(completed[0].ts, 0);
         assert_eq!(completed[0].close, 103.5);
+    }
+
+    #[test]
+    fn promotion_scores_completed_campaigns_not_individual_partial_fills() {
+        let mut result = BacktestResult {
+            symbol: "BTCUSDT".into(),
+            interval: 4,
+            params: StrategyParams::default(),
+            trades: vec![
+                Trade {
+                    entry_time: "100".into(),
+                    exit_time: "200".into(),
+                    entry_price: 100.0,
+                    exit_price: 101.0,
+                    qty: 0.5,
+                    gross_pnl: 1.0,
+                    costs: 0.0,
+                    net_pnl: 1.0,
+                    return_pct: 1.0,
+                    reason: "TP1".into(),
+                    strategy_snapshot: None,
+                },
+                Trade {
+                    entry_time: "100".into(),
+                    exit_time: "300".into(),
+                    entry_price: 100.0,
+                    exit_price: 98.0,
+                    qty: 0.5,
+                    gross_pnl: -2.0,
+                    costs: 0.0,
+                    net_pnl: -2.0,
+                    return_pct: -2.0,
+                    reason: "STOP".into(),
+                    strategy_snapshot: None,
+                },
+            ],
+            total_return_pct: 0.1,
+            win_rate: 50.0,
+            profit_factor: 0.5,
+            max_drawdown: 2.0,
+            total_trades: 2,
+            sharpe: 0.0,
+            ending_equity: 100.1,
+            funding_pnl: 0.0,
+        };
+        assert!(!is_promotion_eligible(&result));
+
+        result.trades[1].net_pnl = 0.5;
+        assert!(is_promotion_eligible(&result));
+    }
+
+    #[test]
+    fn summary_only_result_cannot_be_promoted() {
+        let result = BacktestResult {
+            symbol: "BTCUSDT".into(),
+            interval: 4,
+            params: StrategyParams::default(),
+            trades: Vec::new(),
+            total_return_pct: 1.0,
+            win_rate: 100.0,
+            profit_factor: 99.9,
+            max_drawdown: 0.0,
+            total_trades: 1,
+            sharpe: 0.0,
+            ending_equity: 101.0,
+            funding_pnl: 0.0,
+        };
+        assert!(!is_promotion_eligible(&result));
     }
 }

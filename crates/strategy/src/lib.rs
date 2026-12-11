@@ -255,6 +255,7 @@ mod tests {
         // Zero completed trades cannot promote.
         let mut low_trades = candidate.clone();
         low_trades.total_trades = 0;
+        low_trades.trades.clear();
         let gate_low_trades = evaluate_promotion_gate(&low_trades, &base, 5);
         assert!(!gate_low_trades.allowed);
 

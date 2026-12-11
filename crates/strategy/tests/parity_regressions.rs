@@ -45,7 +45,8 @@ fn execution_ledger_does_not_fabricate_quotes_or_drop_funding() {
     assert_eq!(rows[0].bid, None);
     assert_eq!(rows[0].ask, None);
     assert_eq!(rows[0].funding, -0.25);
-    assert!(!rows[0].funding_attributed);
+    assert!(rows[0].funding_attributed);
+    assert!((rows[0].balance - 100.65).abs() < 1e-9);
     assert!(!rows[0].quote_attributed);
 }
 
