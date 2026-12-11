@@ -735,7 +735,7 @@ pub fn load_promoted_stats(root: &Path, _symbol: &str) -> Option<BacktestStatsRe
 
 /// Persist the latest completed result for every tested interval. The global winner is
 /// stored separately by `save_backtest_stats`; this table preserves the complete sweep.
-pub fn save_interval_evidence(root: &Path, _symbol: &str, res: &BacktestResult) -> Result<()> {
+pub fn save_interval_evidence(root: &Path, symbol: &str, res: &BacktestResult) -> Result<()> {
     if res.interval != 4 {
         anyhow::bail!("refusing non-production interval evidence: {} minutes", res.interval);
     }
@@ -747,7 +747,7 @@ pub fn save_interval_evidence(root: &Path, _symbol: &str, res: &BacktestResult) 
          win_rate=excluded.win_rate, profit_factor=excluded.profit_factor,
          total_trades=excluded.total_trades, updated_at=excluded.updated_at",
         params![
-            tr_data::BYBIT_SYMBOL,
+            symbol,
             res.interval as i64,
             res.total_return_pct,
             res.win_rate,

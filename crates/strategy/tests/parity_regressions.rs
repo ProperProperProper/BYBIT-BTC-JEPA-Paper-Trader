@@ -133,6 +133,32 @@ fn legacy_interval_evidence_is_rejected_at_the_storage_boundary() {
 }
 
 #[test]
+fn interval_evidence_preserves_symbol_identity() {
+    let result = BacktestResult {
+        symbol: "ETHUSDT".into(),
+        interval: 4,
+        params: StrategyParams::default(),
+        trades: vec![],
+        total_return_pct: 1.0,
+        win_rate: 100.0,
+        profit_factor: 1.0,
+        max_drawdown: 0.0,
+        total_trades: 20,
+        sharpe: 1.0,
+        ending_equity: 101.0,
+        funding_pnl: 0.0,
+    };
+    let root = std::env::temp_dir().join(format!("tr-strategy-symbol-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    tr_strategy::storage::save_interval_evidence(&root, "ETHUSDT", &result).unwrap();
+    let conn = rusqlite::Connection::open(root.join("bars.sqlite3")).unwrap();
+    let stored: String =
+        conn.query_row("SELECT symbol FROM interval_evidence WHERE interval = 4", [], |row| row.get(0)).unwrap();
+    assert_eq!(stored, "ETHUSDT");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn registered_hypotheses_require_out_of_sample_trade_count_and_improvement() {
     let hs = registered_hypotheses();
     assert!(hs.len() >= 6);

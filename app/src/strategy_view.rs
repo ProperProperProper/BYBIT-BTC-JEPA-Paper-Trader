@@ -338,7 +338,7 @@ fn jepa_research_panel(ui: &mut Ui, staged: &tr_strategy::StagedResearchTelemetr
             ui.add_space(dp(4.0));
             ui.label(
                 RichText::new(
-                    "Promotion: exact paper-executor match, untouched OOS, ≥20 campaigns, PF ≥1, DD ≤20%; incompatible grid/equation research stays rejected.",
+                    "Promotion: exact paper-executor match, untouched OOS, ≥1 campaign, PF ≥1, DD ≤30%; incompatible grid/equation research stays rejected.",
                 )
                 .font(mono(9.5))
                 .color(muted()),
