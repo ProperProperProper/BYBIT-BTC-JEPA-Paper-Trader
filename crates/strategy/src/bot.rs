@@ -1,3 +1,4 @@
+use crate::alternative_grid::{AlternativeGridParams, CrossDownOverride, GridExitFamily, RatchetMode};
 use crate::backtest::run_backtest_range;
 use crate::exits::{
     AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
@@ -5,8 +6,8 @@ use crate::exits::{
 };
 use crate::model::{
     BacktestResult, DEFAULT_TESTING_BALANCE, MarketSessionPhase, PaperOrder, PaperOrderEvent, PaperPosition,
-    PendingPaperEntry, SignalAlert, SignalAlertType, StrategyParams, SymbolPaperConfig, Trade, TradeDirection,
-    TradeStrategySnapshot,
+    PendingPaperEntry, PromotionGate, SignalAlert, SignalAlertType, StrategyParams, SymbolPaperConfig, Trade,
+    TradeDirection, TradeStrategySnapshot,
 };
 use crate::optimizer::{
     STRATEGY_INTERVALS, aggregate_bars, format_interval_label, generate_technical_informed_candidates,
@@ -15,7 +16,8 @@ use crate::optimizer::{
 };
 use crate::signals::{evaluate_signals, get_market_session_phase, utc_to_us_eastern};
 use crate::storage::{
-    load_latest_unified_promoted, load_symbol_strategy, load_trading_system, save_symbol_strategy, save_trading_system,
+    load_latest_unified_promoted, load_latest_unified_promoted_with_created_at, load_symbol_strategy,
+    load_trading_system, save_symbol_strategy, save_trading_system,
 };
 use anyhow::{Result, bail};
 use chrono::Timelike;
@@ -45,6 +47,8 @@ struct OptimizationRuntime {
     attempted_at_ts: AtomicU64,
     /// Human-readable state from the detached research worker, surfaced by the UI bot.
     status: Mutex<String>,
+    /// Staged JEPA telemetry produced by the detached research worker.
+    staged_research: Mutex<crate::staged_telemetry::StagedResearchTelemetry>,
 }
 
 /// One paper decision is allowed per completed candle, including after a full
@@ -394,6 +398,10 @@ pub struct PaperTradingBot {
     pub backtest_cycle_status: String,
     pub top_six_candidates: Vec<BacktestResult>,
     pub status_message: String,
+    /// Read-only staged JEPA research telemetry. This never selects or
+    /// promotes a strategy; the existing guarded promotion path remains the
+    /// sole paper-activation authority.
+    pub staged_research: crate::staged_telemetry::StagedResearchTelemetry,
     /// Fail-closed network backoff after live quote/candle outages.
     pub network_retry_after_ts: Option<i64>,
     /// Last authenticated unified-wallet balance read, rate-limited to once
@@ -460,6 +468,7 @@ impl PaperTradingBot {
             backtest_cycle_status: "Pending".to_string(),
             top_six_candidates: Vec::new(),
             status_message: "Initialized".to_string(),
+            staged_research: crate::staged_telemetry::StagedResearchTelemetry::default(),
             network_retry_after_ts: None,
             last_live_balance_sync_ts: None,
             last_funding_sync_ts: None,
@@ -928,7 +937,7 @@ impl PaperTradingBot {
         emergency: bool,
         link_prefix: &str,
     ) -> Result<()> {
-        if cfg!(test) || !tr_data::LIVE_MIRROR_ENABLED {
+        if tr_data::PAPER_ONLY || !tr_data::LIVE_MIRROR_ENABLED {
             return Ok(());
         }
         if !self.bybit.has_read_credentials() {
@@ -992,14 +1001,21 @@ impl PaperTradingBot {
         // active strategy underneath it during a restart.  Once flat, the
         // newest complete unified winner is authoritative; the compatibility
         // paper config is only a fallback for a fresh/unpromoted install.
+        let strat = load_symbol_strategy(&self.config_root, &self.active_symbol)?;
+        let sqlite_winner = load_latest_unified_promoted_with_created_at(&self.config_root, &self.active_symbol);
+        let paper_updated_at = chrono::DateTime::parse_from_rfc3339(&strat.updated_at)
+            .map(|timestamp| timestamp.timestamp())
+            .unwrap_or_default();
+        // SQLite is authoritative only when its promotion is newer than the
+        // operator-visible paper config. A stale winner must not shadow a
+        // newer paper promotion on restart.
         if !self.has_any_open_position()
-            && let Some((interval, long_params, _short_params, _result)) =
-                load_latest_unified_promoted(&self.config_root, &self.active_symbol)
+            && let Some((interval, long_params, _short_params, _result, created_at)) = sqlite_winner
+            && created_at > paper_updated_at
         {
             self.active_interval = normalize_strategy_interval(interval);
             self.active_params = long_params;
         } else {
-            let strat = load_symbol_strategy(&self.config_root, &self.active_symbol)?;
             self.active_interval = normalize_strategy_interval(strat.interval);
             self.active_params = strat.params;
         }
@@ -1042,8 +1058,15 @@ impl PaperTradingBot {
             run_id: format!("{}-INIT", normalized.replace('.', "-")),
             updated_at: chrono::Utc::now().to_rfc3339(),
         });
-        self.active_interval = normalize_strategy_interval(strat.interval);
-        self.active_params = strat.params;
+        if let Some((interval, long_params, _short_params, _result)) =
+            load_latest_unified_promoted(&self.config_root, &normalized)
+        {
+            self.active_interval = normalize_strategy_interval(interval);
+            self.active_params = long_params;
+        } else {
+            self.active_interval = normalize_strategy_interval(strat.interval);
+            self.active_params = strat.params;
+        }
 
         self.sync_active_projections();
         let pos_str = if self.position_qty > 0.0 {
@@ -1057,8 +1080,17 @@ impl PaperTradingBot {
         Ok(())
     }
 
-    /// Promotes an optimized winner to active paper strategy; enforces flat check on target symbol.
-    pub fn promote_winner(&mut self, symbol: &str, interval: usize, params: StrategyParams) -> Result<()> {
+    /// Promotes a qualified backtest winner to active paper strategy. Raw
+    /// parameters are intentionally insufficient: callers must provide the
+    /// exact result and an allowed evidence gate produced by the optimizer.
+    pub fn promote_winner(
+        &mut self,
+        symbol: &str,
+        interval: usize,
+        params: StrategyParams,
+        result: &BacktestResult,
+        gate: &PromotionGate,
+    ) -> Result<()> {
         if self.strategy_is_locked() {
             bail!("HARD RULE: active strategy is locked until {}", self.strategy_lock_until_ts.unwrap_or_default());
         }
@@ -1068,6 +1100,18 @@ impl PaperTradingBot {
         }
 
         let norm_iv = normalize_strategy_interval(interval);
+        let result_symbol = tr_data::normalize_bybit_symbol(&result.symbol);
+        let result_symbol_matches = result_symbol == bybit_sym;
+        let result_params_match = result.params == params;
+        if !gate.allowed {
+            bail!("HARD RULE: promotion evidence gate rejected candidate: {}", gate.reason);
+        }
+        if !result_symbol_matches || result.interval != norm_iv || !result_params_match {
+            bail!("HARD RULE: promotion evidence does not match symbol, interval, or parameters");
+        }
+        if !is_promotion_eligible(result) {
+            bail!("HARD RULE: backtest result is not promotion-qualified");
+        }
         let config = SymbolPaperConfig {
             symbol: bybit_sym.clone(),
             interval: norm_iv,
@@ -1089,6 +1133,188 @@ impl PaperTradingBot {
             self.persist_state()?;
         }
         Ok(())
+    }
+
+    /// Future adapter hook for an exact staged-paper executor. At present the
+    /// staged grid report is intentionally rejected because the paper loop
+    /// accepts `StrategyParams`, not `AlternativeGridParams`.
+    pub fn promote_staged_winner(
+        &mut self,
+        report: &crate::staged_backtester::StagedBacktestReport,
+        baseline: &BacktestResult,
+    ) -> Result<()> {
+        if !report.paper_execution_compatible {
+            bail!("staged winner uses AlternativeGridParams, but the paper executor accepts StrategyParams only");
+        }
+        let gate = crate::staged_backtester::evaluate_staged_oos_promotion_gate(report, baseline);
+        let result = &report.final_oos.result;
+        self.promote_winner(&report.symbol, result.interval, result.params.clone(), result, &gate)
+    }
+
+    /// Runs the staged JEPA research contract for BTCUSDT.  The staged
+    /// research report supplies the entry/exit/ratchet finalists; the staged
+    /// backtester then replays those finalists and their combinations with the
+    /// exact untouched OOS boundary used by the guarded promotion adapter.
+    ///
+    /// This is intentionally the only BTC scheduler path that can produce a
+    /// staged promotion decision. The current alternative-grid replay remains
+    /// research-only until the production paper loop has an exact
+    /// `AlternativeGridParams` adapter; the generic optimizer cannot promote
+    /// around this boundary.
+    fn run_staged_optimization_for_symbol(&mut self, symbol: &str, bars_1m: &[Bar]) -> Result<BacktestResult> {
+        if !matches!(self.staged_research.phase, crate::staged_telemetry::StagedResearchPhase::Running) {
+            let pending_path = runtime_dir(&self.config_root).join("research/staged-jepa-running.json");
+            self.staged_research.begin(pending_path.display().to_string());
+        }
+        self.staged_research.enter_stage(crate::staged_research::ResearchStageKind::EntryFinalists);
+        let candles = crate::ema_grid_optimizer::exact_trailing_five_day_4m_from_1m(bars_1m).map_err(|error| {
+            self.staged_research.fail(error.clone());
+            anyhow::anyhow!(error)
+        })?;
+        let candidates_per_stage = if cfg!(test) { 8 } else { 128 };
+        let finalists_per_stage = if cfg!(test) { 2 } else { 8 };
+        let staged_config = crate::staged_research::StagedResearchConfig {
+            seed: chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default() as u64,
+            candidates_per_stage,
+            finalists_per_stage,
+            capital: self.total_super_balance.max(DEFAULT_TESTING_BALANCE),
+            allocation: tr_data::EXECUTION_ALLOCATION,
+            slippage_bps: tr_data::BACKTEST_SLIPPAGE_BPS,
+            commission: tr_data::EXECUTION_COMMISSION,
+            ..Default::default()
+        };
+        let research = crate::staged_research::run_staged_research(
+            symbol,
+            &candles,
+            staged_config,
+            crate::randomized_research::RandomizedResearchBounds::default(),
+        )
+        .map_err(|error| {
+            self.staged_research.fail(error.clone());
+            anyhow::anyhow!(error)
+        })?;
+
+        let research_dir = runtime_dir(&self.config_root).join("research");
+        std::fs::create_dir_all(&research_dir)?;
+        let stamp = chrono::Utc::now().timestamp_millis();
+        let research_path = research_dir.join(format!("staged-jepa-{symbol}-{stamp}.json"));
+        crate::staged_research::persist_staged_research_report(&research_path, &research).map_err(|error| {
+            self.staged_research.fail(error.clone());
+            anyhow::anyhow!(error)
+        })?;
+        self.staged_research.complete(&research);
+        self.staged_research.report_path = Some(research_path.display().to_string());
+        self.staged_research.enter_stage(crate::staged_research::ResearchStageKind::UntouchedOosConfirmation);
+
+        let stage1 = research.stages.first().ok_or_else(|| anyhow::anyhow!("staged research missing stage 1"))?;
+        let stage2 = research.stages.get(1).ok_or_else(|| anyhow::anyhow!("staged research missing stage 2"))?;
+        let stage3 = research.stages.get(2).ok_or_else(|| anyhow::anyhow!("staged research missing stage 3"))?;
+        let mut entry_candidates = Vec::new();
+        let mut exit_candidates = Vec::new();
+        let mut combination_candidates = Vec::new();
+        for candidate in stage1.candidates.iter().filter(|candidate| candidate.selected_as_finalist) {
+            if !entry_candidates.contains(&candidate.params.entry) {
+                entry_candidates.push(candidate.params.entry);
+            }
+        }
+        for candidate in stage2.candidates.iter().filter(|candidate| candidate.selected_as_finalist) {
+            if !exit_candidates.contains(&candidate.params.exits) {
+                exit_candidates.push(candidate.params.exits);
+            }
+        }
+        for candidate in stage3.candidates.iter().filter(|candidate| candidate.selected_as_finalist) {
+            if !combination_candidates.contains(&candidate.params) {
+                combination_candidates.push(candidate.params);
+            }
+        }
+
+        // The randomized stage normally supplies these ratchet families. Keep
+        // a deterministic fallback so a narrow random draw cannot silently
+        // remove the explicit with/without-ratchet comparison.
+        for exit in [
+            GridExitFamily::Ladder,
+            GridExitFamily::CrossDownFull { min_profit_pct: 0.0 },
+            GridExitFamily::Ratchet {
+                activation_pct: 0.004,
+                step: 0.002,
+                offset: 0.006,
+                atr_period: 14,
+                mode: RatchetMode::Percentage,
+                cross_down_override: CrossDownOverride::FullTakeProfit,
+            },
+        ] {
+            if !exit_candidates.contains(&exit) {
+                exit_candidates.push(exit);
+            }
+        }
+        if entry_candidates.is_empty() || exit_candidates.is_empty() || combination_candidates.is_empty() {
+            return Err(anyhow::anyhow!("staged research produced no finalists for the guarded backtester"));
+        }
+
+        let baseline_alt = AlternativeGridParams::default();
+        let backtest_config = crate::staged_backtester::StagedBacktestConfig {
+            baseline: baseline_alt,
+            entry_candidates,
+            exit_candidates,
+            combination_candidates,
+            capital: staged_config.capital,
+            allocation: staged_config.allocation,
+            slippage_bps: staged_config.slippage_bps,
+            commission: staged_config.commission,
+        };
+        let staged =
+            crate::staged_backtester::run_staged_backtest(symbol, &candles, &backtest_config).map_err(|error| {
+                self.staged_research.fail(error.clone());
+                anyhow::anyhow!(error)
+            })?;
+        let staged_path = research_dir.join(format!("staged-backtest-{symbol}-{stamp}.json"));
+        let staged_bytes = serde_json::to_vec_pretty(&staged)?;
+        if let Err(error) = std::fs::write(&staged_path, staged_bytes) {
+            self.staged_research.fail(error.to_string());
+            return Err(error.into());
+        }
+        self.staged_research.backtest_report_path = Some(staged_path.display().to_string());
+
+        let baseline_params = self.active_params.clone();
+        let baseline = run_backtest_range(
+            symbol,
+            4,
+            &candles,
+            &baseline_params,
+            staged_config.capital,
+            staged_config.allocation,
+            staged_config.slippage_bps,
+            staged_config.commission,
+            &vec![true; candles.len()],
+            None,
+            None,
+        );
+        let gate = crate::staged_backtester::evaluate_staged_oos_promotion_gate(&staged, &baseline);
+        self.staged_research.update_oos(&staged.final_oos.result);
+        if gate.allowed {
+            match self.promote_staged_winner(&staged, &baseline) {
+                Ok(()) => {
+                    self.staged_research.set_promotion(
+                        crate::staged_telemetry::StagedPromotionStatus::Promoted,
+                        "Qualified untouched-OOS winner promoted to PAPER",
+                    );
+                    self.status_message = format!("Promoted guarded staged OOS winner for {symbol} to PAPER");
+                }
+                Err(error) => {
+                    self.staged_research.set_promotion(
+                        crate::staged_telemetry::StagedPromotionStatus::Rejected,
+                        format!("Guarded promotion failed: {error}"),
+                    );
+                    return Err(error);
+                }
+            }
+        } else {
+            self.staged_research
+                .set_promotion(crate::staged_telemetry::StagedPromotionStatus::Rejected, gate.reason.clone());
+            tracing::info!(symbol, reason = %gate.reason, "staged OOS winner rejected; paper configuration unchanged");
+        }
+        self.staged_research.finish();
+        Ok(staged.final_oos.result)
     }
 
     /// Executes a causal completed-candle backtest using Bybit isolated 11x sizing & taker fees.
@@ -1184,6 +1410,26 @@ impl PaperTradingBot {
             crate::jepa::observe_completed(&mut jepa_state, &jepa_train_bars[..=index]);
         }
         best_params = crate::jepa::propose(&jepa_state, &best_params);
+        // Evolve the registered strategy family as well as tuning parameters.
+        // The closed hypothesis vocabulary and the causal replay below remain
+        // the only path to promotion.
+        let research_cycle = chrono::Utc::now().timestamp().unsigned_abs();
+        let (hypothesis, hypothesis_params) = crate::agents::propose_strategy_hypothesis(research_cycle, &best_params);
+        best_params = hypothesis_params;
+        tracing::info!(hypothesis = hypothesis.id, "agent proposed structural strategy hypothesis");
+        // Every research cycle now carries an auditable equation rewrite. The
+        // bounded AST is validated before any candidate is replayed; malformed
+        // agent output cannot enter the optimizer or paper path.
+        let equation_rewrite = crate::agents::EquationRewrite::baseline(
+            format!("{}::{}", hypothesis.id, research_cycle),
+            option_env!("GIT_COMMIT").unwrap_or("workspace"),
+            format!("BTCUSDT-4m-five-day-{research_cycle}"),
+        );
+        equation_rewrite.validate().map_err(|error| anyhow::anyhow!("equation rewrite rejected: {error}"))?;
+        tracing::info!(
+            strategy_id = equation_rewrite.strategy_id,
+            "validated agent equation rewrite for causal replay"
+        );
         let baseline_mask = vec![true; baseline_eval_bars.len()];
         let disabled_baseline_mask = vec![false; baseline_eval_bars.len()];
         let baseline_result = run_backtest_range(
@@ -1203,6 +1449,79 @@ impl PaperTradingBot {
             initial_cutoff_ts,
             None,
         );
+        // JEPA equation lifecycle: generate bounded structural rewrites,
+        // replay every concrete parameter candidate on the same scored window,
+        // then select only a candidate that passes the independent OOS gate.
+        if let (Some(oos_start), Some(oos_end)) = (initial_cutoff_ts, baseline_eval_bars.last().map(|bar| bar.ts)) {
+            let oos_bars = &baseline_eval_bars[baseline_eval_bars.partition_point(|bar| bar.ts < oos_start)..];
+            if oos_bars.len() >= 2 {
+                match crate::equation::generate_and_replay_equations(
+                    &jepa_state,
+                    &best_params,
+                    format!("{}::{}", hypothesis.id, research_cycle),
+                    option_env!("GIT_COMMIT").unwrap_or("workspace"),
+                    format!("BTCUSDT-4m-five-day-{research_cycle}"),
+                    symbol,
+                    best_interval,
+                    oos_bars,
+                    capital,
+                    tr_data::EXECUTION_ALLOCATION,
+                    tr_data::BACKTEST_SLIPPAGE_BPS,
+                    tr_data::EXECUTION_COMMISSION,
+                    candidate_count.clamp(16, 256),
+                ) {
+                    Ok((generated, evaluations)) => {
+                        let evidence = crate::equation_optimizer::EquationSearchEvidence::from_search(
+                            &generated.search_space,
+                            evaluations.len(),
+                            Some(oos_start),
+                            Some(oos_end),
+                        );
+                        if let Ok(evidence) = evidence {
+                            let optimized = crate::equation_optimizer::rank_equation_rewrites(
+                                &evaluations,
+                                &baseline_result,
+                                &evidence,
+                            );
+                            if let Some(selected) = optimized.iter().find(|candidate| candidate.gate.allowed) {
+                                tracing::info!(
+                                    strategy_id = selected.rewrite.strategy_id,
+                                    candidates = generated.search_space.candidates.len(),
+                                    "JEPA equation rewrite selected for promotion"
+                                );
+                                if let Err(error) = crate::equation_optimizer::promote_equation_rewrite(
+                                    &self.config_root,
+                                    symbol,
+                                    selected,
+                                    &evidence,
+                                    0,
+                                    "jepa-equation-oos",
+                                ) {
+                                    tracing::warn!(error = %error, "selected equation rewrite was not persisted");
+                                } else {
+                                    // The equation replay is a research
+                                    // executor. The production paper loop
+                                    // still evaluates StrategyParams, so
+                                    // activating those params here would
+                                    // silently discard the rewrite that was
+                                    // actually tested.
+                                    tracing::info!(
+                                        strategy_id = selected.rewrite.strategy_id,
+                                        "equation rewrite persisted as research evidence; paper activation skipped until an equation paper adapter exists"
+                                    );
+                                }
+                            } else {
+                                tracing::info!(
+                                    candidates = generated.search_space.candidates.len(),
+                                    "no JEPA equation rewrite passed OOS promotion gate"
+                                );
+                            }
+                        }
+                    }
+                    Err(error) => tracing::warn!(error = %error, "JEPA equation search failed closed"),
+                }
+            }
+        }
         let mut best_result = baseline_result.clone();
         best_result.total_trades = 0;
         best_result.total_return_pct = 0.0;
@@ -1652,6 +1971,15 @@ impl PaperTradingBot {
     /// If it fails to meet the qualification requirements, it is flagged as culled in the result while keeping
     /// the symbol in `trading_system.json` so all watchlist symbols continue to be monitored 24x7.
     pub fn auto_optimize_and_promote(&mut self, symbol: &str, bars: &[Bar]) -> Result<BacktestResult> {
+        if tr_data::normalize_bybit_symbol(symbol) == tr_data::BYBIT_SYMBOL {
+            // Manual/command-triggered BTC optimization must use the same
+            // staged pipeline as the hourly scheduler. This prevents a direct
+            // call from bypassing entry/exit/ratchet isolation and untouched
+            // OOS promotion evidence.
+            let result = self.run_staged_optimization_for_symbol(symbol, bars)?;
+            let _ = crate::storage::save_backtest_stats(&self.config_root, symbol, &result);
+            return Ok(result);
+        }
         let prev_interval = self.active_interval;
         let candidate_budget = if cfg!(test) { 64 } else { 200_000 };
         let (winning_params, result) = self.run_optimization(symbol, bars, candidate_budget)?;
@@ -1678,7 +2006,12 @@ impl PaperTradingBot {
             self.status_message = "JEPA REVIEW REQUIRED: no positive winner; awaiting strategy change".to_string();
             bail!("no positive backtest winner; JEPA strategy review requested");
         }
-        if let Err(e) = self.promote_winner(symbol, result.interval, winning_params.clone()) {
+        let promotion_gate = PromotionGate {
+            allowed: is_promotion_eligible(&result),
+            reason: "qualified causal backtest result".to_string(),
+            beats_baseline: true,
+        };
+        if let Err(e) = self.promote_winner(symbol, result.interval, winning_params.clone(), &result, &promotion_gate) {
             let request = serde_json::json!({
                 "symbol": symbol,
                 "interval": result.interval,
@@ -1741,7 +2074,12 @@ impl PaperTradingBot {
                         if result.total_trades > 0 {
                             let _ = crate::storage::save_backtest_stats(&self.config_root, sym, &result);
                         }
-                        let _ = self.promote_winner(sym, result.interval, winning_params);
+                        let promotion_gate = PromotionGate {
+                            allowed: is_promotion_eligible(&result),
+                            reason: "qualified causal backtest result".to_string(),
+                            beats_baseline: true,
+                        };
+                        let _ = self.promote_winner(sym, result.interval, winning_params, &result, &promotion_gate);
                         report.qualified.push(result);
                     }
                     Err(e) => {
@@ -2062,6 +2400,26 @@ impl PaperTradingBot {
             if bars_1m.is_empty() {
                 continue;
             }
+            // BTCUSDT is governed exclusively by the staged JEPA pipeline.
+            // Do not fall through to the legacy optimizer: that would allow a
+            // positive in-sample result to reach the generic promotion loop
+            // without the staged untouched-OOS gate.
+            if tr_data::normalize_bybit_symbol(sym) == tr_data::BYBIT_SYMBOL {
+                match self.run_staged_optimization_for_symbol(sym, &bars_1m) {
+                    Ok(staged_result) => {
+                        let _ = crate::storage::save_backtest_stats(&self.config_root, sym, &staged_result);
+                        // The staged helper performs guarded promotion itself.
+                        // Keep the result out of the generic watchlist promotion
+                        // ranking so failed OOS results cannot be promoted here.
+                    }
+                    Err(error) => {
+                        self.staged_research.fail(error.to_string());
+                        self.backtest_cycle_status = format!("Pending staged BTC research: {error}");
+                        bail!("BTC staged research cycle pending: {error}");
+                    }
+                }
+                continue;
+            }
             let prev_interval = self.active_interval;
             let prev_params = self.active_params.clone();
             match self.run_optimization(sym, &bars_1m, if cfg!(test) { 32 } else { 200_000 }) {
@@ -2179,20 +2537,19 @@ impl PaperTradingBot {
                 } else {
                     continue;
                 }
-                if let Some((params, _)) = best_by_sym.get(&norm) {
-                    let cfg = SymbolPaperConfig {
-                        symbol: norm.clone(),
-                        interval: res.interval,
-                        mode: "PAPER".to_string(),
-                        params: params.clone(),
-                        run_id: format!(
-                            "{}-PROMOTE-{}",
-                            norm.replace('.', "-"),
-                            chrono::Utc::now().format("%Y%m%d-%H%M%S")
-                        ),
-                        updated_at: chrono::Utc::now().to_rfc3339(),
+                if let Some((params, candidate_result)) = best_by_sym.get(&norm) {
+                    let promotion_gate = PromotionGate {
+                        allowed: is_promotion_eligible(candidate_result),
+                        reason: "qualified causal backtest result".to_string(),
+                        beats_baseline: true,
                     };
-                    let _ = save_symbol_strategy(&self.config_root, &cfg);
+                    let _ = self.promote_winner(
+                        &norm,
+                        candidate_result.interval,
+                        params.clone(),
+                        candidate_result,
+                        &promotion_gate,
+                    );
                 }
             }
 
@@ -2283,6 +2640,12 @@ impl PaperTradingBot {
         if let Ok(mut status) = runtime.status.lock() {
             *status = "Running backtest cycle...".to_string();
         }
+        let staged_placeholder = self.config_root.join("research").join("staged-jepa-running.json");
+        self.staged_research.begin(staged_placeholder.display().to_string());
+        research_bot.staged_research = self.staged_research.clone();
+        if let Ok(mut staged) = runtime.staged_research.lock() {
+            *staged = self.staged_research.clone();
+        }
         self.pending_full_universe_test = false;
         let _ = std::thread::Builder::new().name("bybit-btc-research".into()).spawn(move || {
             crate::governor::apply_cooling_qos();
@@ -2301,6 +2664,9 @@ impl PaperTradingBot {
                     false
                 }
             };
+            if let Ok(mut staged) = runtime.staged_research.lock() {
+                *staged = research_bot.staged_research.clone();
+            }
             if cycle_succeeded {
                 runtime.completed_at_ts.store(chrono::Utc::now().timestamp() as u64, Ordering::Release);
                 runtime.completed.fetch_add(1, Ordering::AcqRel);
@@ -2323,6 +2689,9 @@ impl PaperTradingBot {
             && !status.is_empty()
         {
             self.backtest_cycle_status = status.clone();
+        }
+        if let Ok(staged) = self.optimization_runtime.staged_research.lock() {
+            self.staged_research = staged.clone();
         }
         let completed = self.optimization_runtime.completed.load(Ordering::Acquire);
         if completed != self.last_seen_optimization {
@@ -2421,7 +2790,7 @@ impl PaperTradingBot {
             // template or in-memory defaults for a new entry. Existing
             // positions may still be managed from their persisted snapshot.
             let persisted_winner = load_latest_unified_promoted(&self.config_root, &sym);
-            let paper_entry_authorized = persisted_winner.is_some();
+            let paper_entry_authorized = persisted_winner.is_some() && self.last_backtest_completed_ts.is_some();
             let latest_unified = if !self.has_any_open_position() { persisted_winner.clone() } else { None };
             let (raw_interval, strat_params) =
                 if let Some((interval, long_params, _short_params, _result)) = latest_unified.as_ref() {
@@ -2806,7 +3175,11 @@ impl PaperTradingBot {
             if !self.positions.contains_key(&sym) {
                 if !paper_entry_authorized {
                     self.pending_entries.remove(&sym);
-                    self.status_message = "PAPER PAUSED: no promoted long parameters".to_string();
+                    self.status_message = if persisted_winner.is_none() {
+                        "PAPER PAUSED: waiting for first qualified backtest and paper strategy".to_string()
+                    } else {
+                        "PAPER PAUSED: waiting for first backtest completion".to_string()
+                    };
                     continue;
                 }
                 // HARD RULES:
@@ -3133,6 +3506,111 @@ pub fn publish_remote_alert(alert: &SignalAlert) {
 mod tests {
     use super::*;
 
+    fn flat_one_minute_history() -> Vec<Bar> {
+        (0..7_204)
+            .map(|index| Bar {
+                ts: 1_800_000_000 + index * 60,
+                open: 100.0,
+                high: 100.1,
+                low: 99.9,
+                close: 100.0,
+                volume: 1_000.0,
+            })
+            .collect()
+    }
+
+    fn seed_staged_scheduler_bot() -> (PaperTradingBot, std::path::PathBuf) {
+        let root = std::env::temp_dir()
+            .join(format!("tr_bot_staged_scheduler_{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut bot = PaperTradingBot::new(root.clone());
+        bot.candle_history.insert(tr_data::BYBIT_SYMBOL.to_string(), flat_one_minute_history());
+        save_trading_system(&root, &crate::model::TradingSystemConfig::default()).unwrap();
+        (bot, root)
+    }
+
+    #[test]
+    #[allow(clippy::assertions_on_constants)]
+    fn scheduler_invokes_staged_flow_and_persists_four_stage_reports() {
+        let (mut bot, root) = seed_staged_scheduler_bot();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(bot.run_backtest_scheduler(true))
+            .unwrap();
+
+        let report_dir = root.join("research");
+        let mut report_names = std::fs::read_dir(&report_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        report_names.sort();
+        assert!(report_names.iter().any(|name| name.starts_with("staged-jepa-BTCUSDT-")));
+        assert!(report_names.iter().any(|name| name.starts_with("staged-backtest-BTCUSDT-")));
+
+        let jepa_name = report_names.iter().find(|name| name.starts_with("staged-jepa-BTCUSDT-")).unwrap();
+        let jepa_raw = std::fs::read_to_string(report_dir.join(jepa_name)).unwrap();
+        let jepa_report: crate::staged_research::StagedResearchReport = serde_json::from_str(&jepa_raw).unwrap();
+        assert_eq!(jepa_report.stages.len(), 4);
+        assert_eq!(
+            jepa_report.stages.iter().map(|stage| stage.stage).collect::<Vec<_>>(),
+            vec![
+                crate::staged_research::ResearchStageKind::EntryFinalists,
+                crate::staged_research::ResearchStageKind::ExitRatchetFinalists,
+                crate::staged_research::ResearchStageKind::EntryExitGridCombinations,
+                crate::staged_research::ResearchStageKind::UntouchedOosConfirmation,
+            ]
+        );
+
+        let staged_name = report_names.iter().find(|name| name.starts_with("staged-backtest-BTCUSDT-")).unwrap();
+        let raw = std::fs::read_to_string(report_dir.join(staged_name)).unwrap();
+        let report: crate::staged_backtester::StagedBacktestReport = serde_json::from_str(&raw).unwrap();
+        assert_eq!(report.entry_search.iter().filter(|candidate| candidate.selected).count(), 1);
+        assert_eq!(report.exit_search.iter().filter(|candidate| candidate.selected).count(), 1);
+        assert_eq!(report.combination_search.iter().filter(|candidate| candidate.selected).count(), 1);
+        assert!(report.final_oos.untouched);
+        assert_eq!(report.final_oos.oos_candle_start, 1_200);
+        assert_eq!(report.final_oos.oos_candle_end_exclusive, 1_800);
+        assert_eq!(bot.staged_research.phase, crate::staged_telemetry::StagedResearchPhase::Completed);
+        assert_eq!(bot.staged_research.stages.len(), 4);
+        assert_eq!(bot.staged_research.stages[0].stage_name, "entry_finalists");
+        assert_eq!(bot.staged_research.stages[3].stage_name, "untouched_oos_confirmation");
+        assert!(bot.staged_research.stages.iter().all(|stage| stage.candidates_evaluated > 0));
+        assert!(bot.staged_research.oos.is_some());
+        assert!(bot.staged_research.report_path.as_ref().is_some_and(|path| path.contains("staged-jepa-BTCUSDT-")));
+        assert!(
+            bot.staged_research
+                .backtest_report_path
+                .as_ref()
+                .is_some_and(|path| path.contains("staged-backtest-BTCUSDT-"))
+        );
+        assert_eq!(bot.staged_research.promotion_status, crate::staged_telemetry::StagedPromotionStatus::Rejected);
+        assert!(tr_data::PAPER_ONLY);
+        assert!(!tr_data::LIVE_MIRROR_ENABLED);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn scheduler_does_not_promote_failed_staged_oos() {
+        let (mut bot, root) = seed_staged_scheduler_bot();
+        let original_params = bot.active_params.clone();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(bot.run_backtest_scheduler(true))
+            .unwrap();
+
+        assert_eq!(bot.active_params, original_params);
+        assert!(bot.last_strategy_promotion_ts.is_none());
+        assert!(!crate::storage::strategy_path(&root, tr_data::BYBIT_SYMBOL).exists());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn long_mark_uses_bid_and_never_midpoint() {
         assert_eq!(PaperTradingBot::long_mark_price(Some((99.0, 101.0)), 50.0), 99.0);
@@ -3144,6 +3622,103 @@ mod tests {
         assert!(!can_act_on_completed_bar(Some(200), 200));
         assert!(can_act_on_completed_bar(Some(200), 204));
         assert!(!can_act_on_completed_bar(None, 0));
+    }
+
+    #[test]
+    fn raw_or_unqualified_promotion_cannot_write_paper_config() {
+        let root = std::env::temp_dir()
+            .join(format!("tr_bot_promotion_gate_{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut bot = PaperTradingBot::new(root.clone());
+        let params = StrategyParams::default();
+        let result = BacktestResult {
+            symbol: tr_data::BYBIT_SYMBOL.to_string(),
+            interval: 4,
+            params: params.clone(),
+            trades: Vec::new(),
+            total_return_pct: 10.0,
+            win_rate: 0.0,
+            profit_factor: 0.0,
+            max_drawdown: 0.0,
+            total_trades: 0,
+            sharpe: 0.0,
+            ending_equity: 110.0,
+            funding_pnl: 0.0,
+        };
+        let forged_allowed_gate =
+            PromotionGate { allowed: true, reason: "forged test gate".into(), beats_baseline: true };
+        let error = bot.promote_winner(tr_data::BYBIT_SYMBOL, 4, params, &result, &forged_allowed_gate).unwrap_err();
+        assert!(error.to_string().contains("not promotion-qualified"));
+        assert!(!crate::storage::strategy_path(&root, tr_data::BYBIT_SYMBOL).exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn newer_paper_promotion_wins_over_older_sqlite_winner_on_reload() {
+        let root = std::env::temp_dir().join(format!(
+            "tr_bot_promotion_precedence_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let sqlite_params = StrategyParams::default();
+        let sqlite_result = BacktestResult {
+            symbol: tr_data::BYBIT_SYMBOL.to_string(),
+            interval: 4,
+            params: sqlite_params.clone(),
+            trades: vec![Trade {
+                entry_time: "100".into(),
+                exit_time: "200".into(),
+                entry_price: 100.0,
+                exit_price: 101.0,
+                qty: 1.0,
+                gross_pnl: 1.0,
+                costs: 0.0,
+                net_pnl: 1.0,
+                return_pct: 1.0,
+                reason: "TP".into(),
+                strategy_snapshot: None,
+            }],
+            total_return_pct: 1.0,
+            win_rate: 100.0,
+            profit_factor: 99.9,
+            max_drawdown: 0.0,
+            total_trades: 1,
+            sharpe: 1.0,
+            ending_equity: 101.0,
+            funding_pnl: 0.0,
+        };
+        crate::storage::save_unified_strategy_pair(
+            &root,
+            tr_data::BYBIT_SYMBOL,
+            4,
+            &sqlite_params,
+            &sqlite_params,
+            &sqlite_result,
+            &sqlite_result,
+            &sqlite_result,
+            0,
+            "unified_long_short_winner",
+        )
+        .unwrap();
+        let mut paper_params = StrategyParams::default();
+        paper_params.entry_ema_fast += 1;
+        save_symbol_strategy(
+            &root,
+            &SymbolPaperConfig {
+                symbol: tr_data::BYBIT_SYMBOL.to_string(),
+                interval: 4,
+                mode: "PAPER".into(),
+                params: paper_params.clone(),
+                run_id: "NEWER-PAPER-PROMOTION".into(),
+                updated_at: "2099-01-01T00:00:00Z".into(),
+            },
+        )
+        .unwrap();
+
+        let mut bot = PaperTradingBot::new(root.clone());
+        bot.reload_config().unwrap();
+        assert_eq!(bot.active_params, paper_params);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -3188,7 +3763,24 @@ mod tests {
         assert_eq!(bot.entry_price, 253.50);
 
         // Cannot promote MRNA-USD while holding open position
-        let promote_err = bot.promote_winner(tr_data::BYBIT_SYMBOL, 5, StrategyParams::default());
+        let blocked_result = BacktestResult {
+            symbol: tr_data::BYBIT_SYMBOL.to_string(),
+            interval: 5,
+            params: StrategyParams::default(),
+            trades: Vec::new(),
+            total_return_pct: 0.0,
+            win_rate: 0.0,
+            profit_factor: 0.0,
+            max_drawdown: 0.0,
+            total_trades: 0,
+            sharpe: 0.0,
+            ending_equity: DEFAULT_TESTING_BALANCE,
+            funding_pnl: 0.0,
+        };
+        let blocked_gate =
+            PromotionGate { allowed: false, reason: "test rejection".to_string(), beats_baseline: false };
+        let promote_err =
+            bot.promote_winner(tr_data::BYBIT_SYMBOL, 5, StrategyParams::default(), &blocked_result, &blocked_gate);
         assert!(promote_err.is_err());
         assert!(promote_err.unwrap_err().to_string().contains("holding an open position"));
 

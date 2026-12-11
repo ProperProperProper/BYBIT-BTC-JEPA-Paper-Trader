@@ -202,13 +202,13 @@ fn do_switch_symbol(state: &mut StrategyPaneState, sym: &str, actions: &mut Vec<
         state.active_params = strat.params;
         state.active_interval = ACTIVE_INTERVAL;
     }
-    let bars_1m = load_real_history(bybit_sym, 1000);
+    let bars_1m = load_real_history(bybit_sym, tr_data::REQUIRED_ONE_MINUTE_BARS);
     state.loaded_bars_count = bars_1m.len();
     state.sweep_results = vec![run_unified_ui_backtest(bybit_sym, &bars_1m)];
     actions.push(Action::OpenChart(bybit_sym.to_string()));
 }
 
-fn jepa_research_panel(ui: &mut Ui) {
+fn jepa_research_panel(ui: &mut Ui, staged: &tr_strategy::StagedResearchTelemetry) {
     let data_root = std::env::var_os("BYBIT_BTC_GRID_DATA_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| {
         std::env::var_os("HOME")
             .map(std::path::PathBuf::from)
@@ -251,6 +251,75 @@ fn jepa_research_panel(ui: &mut Ui) {
         metric_card(ui, "LIVE ORDERS", "DISABLED", amber());
     });
     ui.add_space(dp(8.0));
+    ui.group(|ui| {
+        ui.label(RichText::new("STAGED JEPA RESEARCH TELEMETRY").font(ui_font(11.0)).strong().color(amber()));
+        ui.label(
+            RichText::new(format!(
+                "Phase: {} · Current stage: {} · Data: {} completed {}m candles",
+                staged.phase.label(),
+                staged.current_stage_name,
+                staged.candle_count,
+                staged.interval_minutes
+            ))
+            .font(mono(9.5))
+            .color(if matches!(staged.phase, tr_strategy::StagedResearchPhase::Failed) {
+                down()
+            } else {
+                text()
+            }),
+        );
+        ui.label(
+            RichText::new(format!("Promotion: {} · {}", staged.promotion_status.label(), staged.promotion_detail))
+                .font(mono(9.5))
+                .color(if matches!(staged.promotion_status, tr_strategy::StagedPromotionStatus::Promoted) {
+                    up()
+                } else {
+                    amber()
+                }),
+        );
+        for stage in &staged.stages {
+            ui.label(
+                RichText::new(format!(
+                    "{} · candidates {}/{} · finalists {}{}",
+                    stage.stage_name,
+                    stage.candidates_evaluated,
+                    stage.candidates_requested,
+                    stage.finalist_count,
+                    if stage.uses_untouched_oos { " · untouched OOS" } else { "" }
+                ))
+                .font(mono(9.5))
+                .color(text()),
+            );
+        }
+        if let Some(oos) = &staged.oos {
+            ui.label(
+                RichText::new(format!(
+                    "OOS: {:+.2}% · PF {:.3} · DD {:.2}% · campaigns {} · fills {}{}",
+                    oos.total_return_pct,
+                    oos.profit_factor,
+                    oos.max_drawdown_pct,
+                    oos.campaign_count,
+                    oos.fill_count,
+                    if oos.weak_evidence { " · WEAK SAMPLE" } else { "" }
+                ))
+                .font(mono(9.5))
+                .color(if oos.weak_evidence { amber() } else { text() }),
+            );
+        }
+        if let Some(hash) = &staged.candle_data_hash {
+            ui.label(RichText::new(format!("Data hash: {hash}")).font(mono(9.5)).color(muted()));
+        }
+        if let Some(path) = &staged.report_path {
+            ui.label(RichText::new(format!("Research report: {path}")).font(mono(9.5)).color(muted()));
+        }
+        if let Some(path) = &staged.backtest_report_path {
+            ui.label(RichText::new(format!("OOS backtest report: {path}")).font(mono(9.5)).color(muted()));
+        }
+        if let Some(error) = &staged.error {
+            ui.label(RichText::new(format!("Error: {error}")).font(mono(9.5)).color(down()));
+        }
+    });
+    ui.add_space(dp(8.0));
     ui.columns(2, |columns| {
         columns[0].group(|ui| {
             ui.label(RichText::new("CURRENT DECISION").font(ui_font(11.0)).strong().color(text()));
@@ -261,7 +330,13 @@ fn jepa_research_panel(ui: &mut Ui) {
                 ui.label(RichText::new("No change request pending. The current promoted paper strategy remains active.").font(mono(9.5)).color(up()));
             }
             ui.add_space(dp(4.0));
-            ui.label(RichText::new("Promotion: at least 1 profitable completed trade and zero losing trades.").font(mono(9.5)).color(muted()));
+            ui.label(
+                RichText::new(
+                    "Promotion: exact paper-executor match, untouched OOS, ≥20 campaigns, PF ≥1, DD ≤20%; incompatible grid/equation research stays rejected.",
+                )
+                .font(mono(9.5))
+                .color(muted()),
+            );
         });
         columns[1].group(|ui| {
             ui.label(RichText::new("PIPELINE").font(ui_font(11.0)).strong().color(text()));
@@ -347,6 +422,8 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
 
     // Synchronize state with background unattended paper runner
     let snap = state.runner.get_snapshot();
+    let telemetry_trade_count = snap.trade_history.len();
+    let telemetry_alert_count = snap.recent_alerts.len();
     state.bot.running = snap.running;
     state.bot.paper_balance = snap.paper_balance;
     state.bot.live_bybit_balance = snap.live_bybit_balance;
@@ -371,7 +448,25 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
     }
 
     ui.label("Bybit BTCUSDT · linear perpetual · isolated 11x · PAPER ONLY");
-    ui.label("Live order placement disabled until 12h of solid paper data");
+    ui.label("Live order placement disabled until the five-day paper validation window is complete");
+
+    // Dense operational telemetry: this is deliberately sourced from the
+    // runner snapshot so the dashboard reflects the autonomous engine rather
+    // than a pane-local approximation.
+    ui.add_space(dp(6.0));
+    ui.group(|ui| {
+        ui.label(RichText::new("AUTONOMOUS TELEMETRY").font(ui_font(11.0)).strong().color(amber()));
+        ui.columns(4, |columns| {
+            columns[0].label(RichText::new(format!("Runner\n{}\nTick {} · {}", if snap.running { "RUNNING" } else { "STOPPED" }, snap.tick_count, snap.last_tick_ts)).font(mono(9.5)).color(if snap.running { up() } else { muted() }));
+            columns[1].label(RichText::new(format!("Paper account\nBalance {:.2}\nPosition {:.6} · Entry {:.2}", snap.paper_balance, snap.position_qty, snap.entry_price)).font(mono(9.5)).color(text()));
+            columns[2].label(RichText::new(format!("Risk\nPeak {:.2} · Trail {}\nTrades {} · Alerts {}", snap.peak_price, if snap.trailing_armed { "ARMED" } else { "OFF" }, telemetry_trade_count, telemetry_alert_count)).font(mono(9.5)).color(text()));
+            columns[3].label(RichText::new(format!("Agent focus\n{:?}\nCycle {} · Owner {:?}", snap.agent_state.current_focus, snap.agent_state.cycle, snap.agent_state.last_owner)).font(mono(9.5)).color(up()));
+        });
+        ui.separator();
+        ui.label(RichText::new(format!("Data: {} · Universe {} · Ingestion {} · Backtest {}", snap.fetch_status, snap.active_universe_count, snap.candle_ingestion_progress, snap.backtest_cycle_status)).font(mono(9.5)).color(text()));
+        ui.label(RichText::new(format!("Hypothesis: {:?}/{:?} · Direction {:?} · Interval {}m · Research history {} events", snap.active_params.entry_family, snap.active_params.exit_model, snap.active_params.direction, snap.active_interval, snap.agent_state.history.len())).font(mono(9.5)).color(muted()));
+        ui.label(RichText::new(format!("Parameters: SL {:.3}% · TP {:.3}% · Trail arm {:.3}% · Trail stop {:.3}% · Volume floor {:.2} · Donchian {} · EMA {}/{} · ATR {}", snap.active_params.stop_loss_pct * 100.0, snap.active_params.take_profit_pct * 100.0, snap.active_params.trailing_activation_pct * 100.0, snap.active_params.trailing_stop_pct * 100.0, snap.active_params.min_rel_volume, snap.active_params.donchian_lookback, snap.active_params.entry_ema_fast, snap.active_params.entry_ema_slow, snap.active_params.atr_period)).font(mono(9.5)).color(muted()));
+    });
 
     state.bot.last_alert = snap.last_alert;
     state.bot.recent_alerts = snap.recent_alerts;
@@ -397,7 +492,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
         }
     });
     if state.jepa_tab {
-        jepa_research_panel(ui);
+        jepa_research_panel(ui, &snap.staged_research);
         ui.add_space(dp(8.0));
         ui.label(RichText::new("JEPA is observation-only here. Research cycles, implementation, rebuilds and paper restart run unattended.").font(mono(10.0)).color(muted()));
         return actions;
@@ -689,7 +784,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             if ui.button(RichText::new("🧹 EVALUATE BTCUSDT INTERVALS").color(amber()).strong()).on_hover_text(format!("Evaluate BTCUSDT across {INTERVALS_LABEL} against the strategy requirements")).clicked() {
                 let mut history_map = std::collections::HashMap::new();
                 for sym in &filtered_symbols {
-                    history_map.insert(sym.clone(), load_real_history(sym, 1000));
+                    history_map.insert(sym.clone(), load_real_history(sym, tr_data::REQUIRED_ONE_MINUTE_BARS));
                 }
                 let report = state.bot.sweep_and_cull_portfolio(&filtered_symbols, &history_map);
                 let q_count = report.qualified.len();
@@ -701,14 +796,14 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
             }
 
             if ui.button(RichText::new("⚡ RUN WALK-FORWARD EVALUATION").color(amber())).on_hover_text(INTERVALS_LABEL).clicked() {
-                let bars_1m = load_real_history(&state.symbol, 1000);
+                let bars_1m = load_real_history(&state.symbol, tr_data::REQUIRED_ONE_MINUTE_BARS);
                 state.loaded_bars_count = bars_1m.len();
                 state.sweep_results = vec![run_unified_ui_backtest(&state.symbol, &bars_1m)];
                 state.status_message = format!("{INTERVALS_LABEL} evaluation complete on {} canonical 1m bars for {}", state.loaded_bars_count, state.symbol);
             }
 
             if ui.button(RichText::new("PARAMETER PROPOSALS").color(up())).clicked() {
-                let bars_1m = load_real_history(&state.symbol, 1000);
+                let bars_1m = load_real_history(&state.symbol, tr_data::REQUIRED_ONE_MINUTE_BARS);
                 let dir = crate::worker::data_dir();
                 let candidates = generate_ranked_proposals_with_history(
                     &state.symbol,

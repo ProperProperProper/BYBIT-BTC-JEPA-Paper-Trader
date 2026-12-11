@@ -5,8 +5,15 @@
 //! execution. Live order adapters remain compiled but disabled by policy.
 
 pub mod agents;
+pub mod alternative_grid;
 pub mod backtest;
 pub mod bot;
+pub mod ema_cross_grid;
+pub mod ema_grid_entries;
+pub mod ema_grid_optimizer;
+pub mod equation;
+pub mod equation_backtest;
+pub mod equation_optimizer;
 pub mod exits;
 pub mod governor;
 pub mod hypotheses;
@@ -14,17 +21,56 @@ pub mod jepa;
 pub mod model;
 pub mod optimizer;
 pub mod parity;
+pub mod randomized_research;
 pub mod runner;
 pub mod signals;
+pub mod staged_backtester;
+pub mod staged_research;
+pub mod staged_telemetry;
 pub mod storage;
 
-pub use agents::{AgentKind, AgentOrchestrator, AgentTask, SharedAgentState};
+pub use agents::{
+    AgentKind, AgentOrchestrator, AgentTask, EquationExpr, EquationRewrite, SharedAgentState,
+    propose_strategy_hypothesis,
+};
+pub use alternative_grid::{
+    ALT_GRID_ATR_MULTIPLIER_BOUNDS, ALT_GRID_ATR_PERIOD_BOUNDS, ALT_GRID_CONFIRMATION_BOUNDS,
+    ALT_GRID_ENTRY_LOOKBACK_BOUNDS, ALT_GRID_HOLD_BARS_BOUNDS, ALT_GRID_LEVEL_BOUNDS, ALT_GRID_PERCENT_SPACING_BOUNDS,
+    ALT_GRID_VOL_FACTOR_BOUNDS, ALT_GRID_VOL_LOOKBACK_BOUNDS, AlternativeEntry, AlternativeGridCandidateEvaluation,
+    AlternativeGridParams, CrossDownOverride, GridActivation, GridConstruction, GridExitFamily, RatchetMode,
+    TrancheSizing, bounded_alternative_grid_candidates, evaluate_alternative_grid_candidates,
+    run_alternative_grid_backtest, run_alternative_grid_backtest_range,
+};
 pub use backtest::{
     parse_causal_bbo_snapshots, run_backtest, run_backtest_range, stitch_walk_forward_results, trades_to_markers,
 };
 pub use bot::{
     PaperAccountSnapshot, PaperChartState, PaperTradingBot, PortfolioCullReport, load_paper_account_snapshot,
     load_paper_chart_state, publish_remote_alert,
+};
+pub use ema_cross_grid::{
+    EMA_GRID_CROSS_DOWN_TP_BOUNDS, EMA_GRID_FAST_BOUNDS, EMA_GRID_LEVEL_BOUNDS, EMA_GRID_SLOW_BOUNDS,
+    EMA_GRID_STEP_BOUNDS, EmaCrossGridParams, run_ema_cross_grid_backtest,
+};
+pub use ema_grid_entries::{
+    AlternativeEmaGridCandidate, AlternativeEntryFamily, AlternativeEntryFamilyKind, AlternativeEntrySearchSpace,
+    run_alternative_ema_grid_backtest,
+};
+pub use ema_grid_optimizer::{
+    DEFAULT_RESEARCH_CAPITAL, EmaGridCandidateEvaluation, EmaGridOptimizationResult, EmaGridParameterGrid,
+    EmaGridParams, FINAL_OOS_CANDLE_COUNT, FIVE_DAY_4M_CANDLE_COUNT, FOUR_MINUTES_SECONDS, FiveDayWalkForwardPlan,
+    WalkForwardFold, exact_trailing_five_day_4m, exact_trailing_five_day_4m_from_1m, optimize_ema_grid,
+    optimize_ema_grid_on_exact_window, run_ema_grid_backtest,
+};
+pub use equation::{EquationContext, EquationParameterBounds, EquationRewriteSpec};
+pub use equation_backtest::{
+    EquationParameterBound, EquationSearchSpace, equation_parameter_paths, evaluate_equation_rewrites,
+    run_equation_backtest,
+};
+pub use equation_optimizer::{
+    EquationCandidateEvaluation, EquationOptimizationResult, EquationSearchEvidence, MAX_EQUATION_OOS_DRAWDOWN_PCT,
+    MIN_EQUATION_OOS_TRADES, evaluate_equation_promotion_gate, optimize_select_equation_rewrite,
+    promote_equation_rewrite, rank_equation_rewrites, select_equation_rewrite,
 };
 pub use exits::{
     AdaptiveExitAction, AdaptiveExitInput, PaperOrderEngine, RiskTracker, adaptive_exit_decision, exit_fill_accounting,
@@ -60,15 +106,33 @@ pub use parity::{
     compare_backtest_paper_results, compare_execution_ledgers, execution_ledger, inspect_one_minute_bars,
     inspect_one_minute_source,
 };
+pub use randomized_research::{
+    ExitFamilyRanking, RANDOMIZED_RESEARCH_CANDLES, RandomizedCandidateEvaluation, RandomizedResearchBounds,
+    RandomizedResearchConfig, RandomizedResearchReport, RandomizedResearchWindow, persist_randomized_research_report,
+    rank_exit_families, run_randomized_exit_research, run_randomized_research, sample_randomized_candidates,
+    sample_randomized_exit_candidates,
+};
 pub use runner::{BotCommand, BotSnapshot, PaperTradingRunner};
 pub use signals::{evaluate_signals, get_market_session_phase, strategy_signal_latest, utc_to_us_eastern};
+pub use staged_backtester::{
+    OosConfirmation, STAGED_INTERVAL_MINUTES, STAGED_SELECTION_CANDLE_COUNT, StagedBacktestConfig,
+    StagedBacktestReport, StagedCandidateResult, StagedMetrics, StagedSearchStage, evaluate_staged_oos_promotion_gate,
+    run_staged_backtest,
+};
+pub use staged_research::{
+    ResearchStageKind, ResearchStageReport, StagedCandidateReport, StagedResearchConfig, StagedResearchReport,
+    StagedResearchWindow, persist_staged_research_report, run_staged_research,
+};
+pub use staged_telemetry::{
+    StagedOosTelemetry, StagedPromotionStatus, StagedResearchPhase, StagedResearchTelemetry, StagedStageTelemetry,
+};
 pub use storage::{
     LiveExecutionFill, LivePositionRisk, NewResearchTask, ResearchTask, ResearchTaskStatus, claim_research_task,
     enqueue_research_task, finish_research_task, load_latest_unified_directional_results, load_latest_unified_promoted,
-    load_live_execution_fills, load_live_position_risk, load_profitable_params, load_promoted_params,
-    load_promoted_params_for_direction, load_symbol_strategy, load_trading_system, load_unified_promoted_params,
-    save_live_execution_fills, save_live_position_risk, save_replay_manifest, save_symbol_strategy,
-    save_trading_system, symbol_slug,
+    load_latest_unified_promoted_with_created_at, load_live_execution_fills, load_live_position_risk,
+    load_profitable_params, load_promoted_params, load_promoted_params_for_direction, load_symbol_strategy,
+    load_trading_system, load_unified_promoted_params, save_equation_winning_strategy, save_live_execution_fills,
+    save_live_position_risk, save_replay_manifest, save_symbol_strategy, save_trading_system, symbol_slug,
 };
 
 #[cfg(test)]

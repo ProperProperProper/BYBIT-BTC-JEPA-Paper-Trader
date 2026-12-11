@@ -11,8 +11,9 @@
 - Paper-only is mandatory: `PAPER_ONLY=true` and `LIVE_MIRROR_ENABLED=false`.
 - Live order placement is disabled until explicitly authorized by the user.
 - At most one BTCUSDT position or pending entry exists at a time.
-- Paper and backtest share signal, order-state, sizing, fee, slippage, and
-  restart-reconciliation logic.
+- Canonical paper and backtest share signal, order-state, sizing, fee,
+  slippage, and restart-reconciliation logic. Research-only grid/equation
+  replays cannot activate through the canonical paper configuration.
 - Real Bybit data only. WebSocket is preferred; REST is for backfill/recovery.
 - Events are persisted before they can drive a decision. Missing or stale data
   fails closed.
@@ -34,9 +35,11 @@ ATR expansion, efficiency, EMA direction, VWAP displacement, volume
 confirmation, fee/slippage hurdle, and quantity floor. Long and short conditions
 are symmetric where enabled by the current configuration.
 
-Grid entries, grid crossings, grid regimes, SMA crosses, pivots, reversals,
-mean-reversion overrides, and after-the-fact signals are forbidden. Grid
-geometry is not an entry mechanism.
+The production paper entry is the shared causal breakout contract. Grid entries,
+grid crossings, grid regimes, SMA crosses, pivots, reversals, mean-reversion
+overrides, and after-the-fact signals are not production entry mechanisms. They
+may be evaluated by the isolated staged research runner, but that result must
+not be projected into an ordinary `StrategyParams` paper config.
 
 ## Exit and state contract
 
@@ -54,9 +57,11 @@ regime and uncertainty for research. It cannot place orders, call internet
 research, create an independent execution path, or use future data at signal
 time. Proposals must pass the shared causal replay before paper use.
 
-Promotion requires at least one completed profitable trade and zero losing trades
-after costs. Drawdown, trade count, holdout, and cost-sensitivity are retained
-as telemetry and must be reported rather than hidden.
+Canonical paper promotion requires a matching qualified result and evidence
+gate. BTC staged OOS additionally requires at least 20 campaigns, positive
+return, profit factor at least 1, drawdown at most 20%, baseline improvement,
+and exact paper-executor compatibility. A structurally different research
+winner is retained as evidence and rejected at the paper boundary.
 
 ## Build and hygiene
 

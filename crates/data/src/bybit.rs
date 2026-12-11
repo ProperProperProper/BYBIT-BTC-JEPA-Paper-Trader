@@ -121,6 +121,19 @@ pub fn validate_symbol(symbol: &str) -> Result<()> {
     if symbol.eq_ignore_ascii_case(BYBIT_SYMBOL) { Ok(()) } else { bail!("only BTCUSDT linear perpetual is supported") }
 }
 
+/// The final guard for every live order-creation attempt. This deliberately
+/// takes the policy values as arguments so the safety invariant can be tested
+/// even though the production policy is compile-time fixed.
+fn validate_live_order_policy(paper_only: bool, live_mirror_enabled: bool) -> Result<()> {
+    if paper_only {
+        bail!("live order creation blocked: PAPER_ONLY is enabled")
+    }
+    if !live_mirror_enabled {
+        bail!("live paper-signal mirror is disabled")
+    }
+    Ok(())
+}
+
 /// Bybit v5 HMAC authentication, matching the official pybit reference:
 /// `timestamp + api_key + recv_window + query_or_body`, hex encoded.
 pub fn sign_read_request(credentials: &BybitCredentials, timestamp_ms: u64, payload: &str) -> String {
@@ -566,9 +579,21 @@ impl BybitClient {
         emergency: bool,
         order_link_id: &str,
     ) -> Result<Value> {
-        if !LIVE_MIRROR_ENABLED && !cfg!(test) {
-            bail!("live paper-signal mirror is disabled");
-        }
+        // This is intentionally the lowest production boundary before any
+        // authenticated POST or exchange-side preparation can occur.
+        validate_live_order_policy(PAPER_ONLY, LIVE_MIRROR_ENABLED)?;
+        self.place_live_mirror_order_unchecked(is_buy, qty, price, reduce_only, emergency, order_link_id).await
+    }
+
+    async fn place_live_mirror_order_unchecked(
+        &self,
+        is_buy: bool,
+        qty: f64,
+        price: f64,
+        reduce_only: bool,
+        emergency: bool,
+        order_link_id: &str,
+    ) -> Result<Value> {
         validate_symbol(BYBIT_SYMBOL)?;
         if !qty.is_finite() || qty < 0.001 {
             bail!("invalid BTCUSDT mirror quantity");
@@ -630,6 +655,29 @@ impl BybitClient {
         bail!("Bybit Post-Only mirror order was not filled after bounded BBO repricing")
     }
 
+    /// Explicit test-only adapter for the local mock server. It cannot call a
+    /// real Bybit endpoint: the base URL must be an explicitly loopback HTTP
+    /// URL with a port. Production code cannot access this method.
+    #[cfg(test)]
+    async fn place_test_mirror_order(
+        &self,
+        is_buy: bool,
+        qty: f64,
+        price: f64,
+        reduce_only: bool,
+        emergency: bool,
+        order_link_id: &str,
+    ) -> Result<Value> {
+        let url = reqwest::Url::parse(&self.base).context("invalid test Bybit adapter URL")?;
+        let is_loopback = url.scheme() == "http"
+            && url.port().is_some()
+            && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "::1"));
+        if !is_loopback {
+            bail!("test Bybit adapter accepts loopback HTTP endpoints only")
+        }
+        self.place_live_mirror_order_unchecked(is_buy, qty, price, reduce_only, emergency, order_link_id).await
+    }
+
     /// Installs exchange-side full-position protection immediately after a
     /// mirrored entry. These levels are a last line of defence if the app or
     /// machine stops; the local paper engine still performs the richer
@@ -641,9 +689,9 @@ impl BybitClient {
         take_profit_pct: f64,
         is_long: bool,
     ) -> Result<Value> {
-        if !LIVE_MIRROR_ENABLED {
-            bail!("live mirror is disabled");
-        }
+        // Protective stops are exchange-side writes too; PAPER_ONLY must
+        // remain authoritative even if someone accidentally enables mirroring.
+        validate_live_order_policy(PAPER_ONLY, LIVE_MIRROR_ENABLED)?;
         if !entry_price.is_finite() || entry_price <= 0.0 {
             bail!("invalid entry price for protective stops");
         }
@@ -1015,6 +1063,18 @@ fn parse_public_event(text: &str) -> Option<BybitWsEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn loopback_client(base: impl Into<String>) -> BybitClient {
+        BybitClient {
+            http: reqwest::Client::new(),
+            base: base.into(),
+            creds: Some(BybitCredentials { api_key: "test-key".into(), api_secret: "test-secret".into() }),
+            latest_bbo: Arc::new(RwLock::new(None)),
+            latest_rest_quote: Arc::new(RwLock::new(None)),
+            last_rest_quote_attempt: Arc::new(RwLock::new(None)),
+            rest_gate: Arc::new(Mutex::new(tokio::time::Instant::now() - Duration::from_secs(1))),
+        }
+    }
     #[test]
     #[allow(clippy::assertions_on_constants)]
     fn hard_rules_are_fixed() {
@@ -1043,6 +1103,32 @@ mod tests {
     fn signs_using_bybit_v5_payload_order() {
         let c = BybitCredentials { api_key: "key".into(), api_secret: "secret".into() };
         assert_eq!(sign_read_request(&c, 1_000, "category=linear&symbol=BTCUSDT").len(), 64);
+    }
+
+    #[test]
+    fn paper_only_wins_even_if_live_mirroring_were_enabled() {
+        let error = validate_live_order_policy(true, true).expect_err("PAPER_ONLY must block live orders");
+        assert!(error.to_string().contains("PAPER_ONLY"));
+    }
+
+    #[tokio::test]
+    async fn production_order_boundary_blocks_before_any_network_request() {
+        let client = loopback_client("http://127.0.0.1:1");
+        let error = client
+            .place_live_mirror_order(true, 0.001, 43_500.0, false, true, "BLOCKED")
+            .await
+            .expect_err("PAPER_ONLY must block before contacting the endpoint");
+        assert!(error.to_string().contains("PAPER_ONLY"));
+    }
+
+    #[tokio::test]
+    async fn test_adapter_rejects_non_loopback_endpoint() {
+        let client = loopback_client("https://api.bybit.com");
+        let error = client
+            .place_test_mirror_order(true, 0.001, 43_500.0, false, true, "TEST")
+            .await
+            .expect_err("test adapter must reject real Bybit endpoints");
+        assert!(error.to_string().contains("loopback"));
     }
 
     #[tokio::test]
@@ -1097,7 +1183,7 @@ mod tests {
         };
 
         let res = client
-            .place_live_mirror_order(true, 0.001, 43500.0, false, true, "TEST")
+            .place_test_mirror_order(true, 0.001, 43500.0, false, true, "TEST")
             .await
             .expect("place_live_mirror_order should succeed even with 110025/110026/110043");
         assert_eq!(res["result"]["orderId"].as_str(), Some("test-order-123"));
@@ -1154,7 +1240,7 @@ mod tests {
         };
 
         let res = client
-            .place_live_mirror_order(false, 0.001, 43550.0, true, true, "EXIT")
+            .place_test_mirror_order(false, 0.001, 43550.0, true, true, "EXIT")
             .await
             .expect("reduce_only exit should succeed even with 110026/110043");
         assert_eq!(res["result"]["orderId"].as_str(), Some("test-exit-456"));

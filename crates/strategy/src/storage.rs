@@ -1,3 +1,4 @@
+use crate::agents::EquationRewrite;
 use crate::model::{BacktestResult, DEFAULT_TESTING_BALANCE, StrategyParams, SymbolPaperConfig, TradingSystemConfig};
 use crate::optimizer::STRATEGY_INTERVALS;
 use crate::parity::ReplayManifest;
@@ -166,6 +167,12 @@ fn open_param_db(root: &Path) -> Result<rusqlite::Connection> {
             direction TEXT NOT NULL, rank INTEGER NOT NULL, source TEXT NOT NULL,
             params_json TEXT NOT NULL, result_json TEXT NOT NULL, created_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS equation_winning_strategies (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, interval INTEGER NOT NULL,
+            strategy_id TEXT NOT NULL, rank INTEGER NOT NULL, source TEXT NOT NULL,
+            rewrite_json TEXT NOT NULL, result_json TEXT NOT NULL, evidence_json TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS optimizer_direction_runs (
             id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, interval INTEGER NOT NULL,
             direction TEXT NOT NULL, candidate_count INTEGER NOT NULL, completed_at INTEGER NOT NULL
@@ -191,6 +198,7 @@ fn open_param_db(root: &Path) -> Result<rusqlite::Connection> {
     conn.execute("DELETE FROM best_interval_evidence WHERE interval != 4", [])?;
     conn.execute("DELETE FROM profitable_strategy_params WHERE interval != 4", [])?;
     conn.execute("DELETE FROM winning_strategies WHERE interval != 4", [])?;
+    conn.execute("DELETE FROM equation_winning_strategies WHERE interval != 4", [])?;
     conn.execute("DELETE FROM optimizer_direction_runs WHERE interval != 4", [])?;
     Ok(conn)
 }
@@ -334,6 +342,37 @@ pub fn save_winning_strategy(root: &Path, symbol: &str, res: &BacktestResult, ra
             source,
             serde_json::to_string(&res.params)?,
             serde_json::to_string(res)?
+        ],
+    )?;
+    Ok(())
+}
+
+/// Durable append-only record for an equation rewrite that passed the
+/// equation-specific OOS promotion gate.  The rewrite and its search evidence
+/// are stored separately from the legacy parameter winner schema so old
+/// loaders cannot accidentally activate an equation as ordinary parameters.
+pub fn save_equation_winning_strategy(
+    root: &Path,
+    symbol: &str,
+    rewrite: &EquationRewrite,
+    result: &BacktestResult,
+    evidence_json: &str,
+    rank: usize,
+    source: &str,
+) -> Result<()> {
+    let conn = open_param_db(root)?;
+    conn.execute(
+        "INSERT INTO equation_winning_strategies(symbol,interval,strategy_id,rank,source,rewrite_json,result_json,evidence_json,created_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,unixepoch())",
+        params![
+            symbol,
+            result.interval as i64,
+            rewrite.strategy_id,
+            rank as i64,
+            source,
+            serde_json::to_string(rewrite)?,
+            serde_json::to_string(result)?,
+            evidence_json,
         ],
     )?;
     Ok(())
@@ -506,10 +545,10 @@ pub fn load_unified_promoted_params(
 /// is the source of truth for paper trading.  Incomplete or invalid batches
 /// are skipped so a transient/legacy row can never activate a one-sided
 /// strategy.
-pub fn load_latest_unified_promoted(
+pub fn load_latest_unified_promoted_with_created_at(
     root: &Path,
     symbol: &str,
-) -> Option<(usize, StrategyParams, StrategyParams, BacktestResult)> {
+) -> Option<(usize, StrategyParams, StrategyParams, BacktestResult, i64)> {
     type WinnerRow = (usize, String, String, String);
     type WinnerBatch = (i64, Vec<WinnerRow>);
 
@@ -547,7 +586,7 @@ pub fn load_latest_unified_promoted(
         }
     }
 
-    for (_, entries) in batches {
+    for (created_at, entries) in batches {
         let mut interval = None;
         let mut long = None;
         let mut combined = None;
@@ -589,10 +628,20 @@ pub fn load_latest_unified_promoted(
         if let (Some(interval), Some(long), Some(result)) = (interval, long, combined)
             && (4..=14).contains(&interval)
         {
-            return Some((interval, long.clone(), long, result));
+            return Some((interval, long.clone(), long, result, created_at));
         }
     }
     None
+}
+
+/// Loads the newest promotion-qualified unified winner without exposing the
+/// storage timestamp to legacy callers.
+pub fn load_latest_unified_promoted(
+    root: &Path,
+    symbol: &str,
+) -> Option<(usize, StrategyParams, StrategyParams, BacktestResult)> {
+    load_latest_unified_promoted_with_created_at(root, symbol)
+        .map(|(interval, long, short, result, _created_at)| (interval, long, short, result))
 }
 
 /// Loads the newest long-only result. The compatibility tuple repeats it.
@@ -1030,6 +1079,57 @@ mod profitable_seed_tests {
         assert!(!raw.contains("short_params"));
         assert_eq!(loaded.interval, STRATEGY_INTERVALS[0]);
         assert_eq!(loaded.params.direction, crate::model::TradeDirection::Long);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn created_at_is_available_to_prevent_stale_sqlite_shadowing() {
+        let root = std::env::temp_dir().join(format!("paper_promotion_precedence_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let params = StrategyParams::default();
+        let result = BacktestResult {
+            symbol: tr_data::BYBIT_SYMBOL.to_string(),
+            interval: 4,
+            params: params.clone(),
+            trades: vec![crate::model::Trade {
+                entry_time: "100".into(),
+                exit_time: "200".into(),
+                entry_price: 100.0,
+                exit_price: 101.0,
+                qty: 1.0,
+                gross_pnl: 1.0,
+                costs: 0.0,
+                net_pnl: 1.0,
+                return_pct: 1.0,
+                reason: "TP".into(),
+                strategy_snapshot: None,
+            }],
+            total_return_pct: 1.0,
+            win_rate: 100.0,
+            profit_factor: 99.9,
+            max_drawdown: 0.0,
+            total_trades: 1,
+            sharpe: 1.0,
+            ending_equity: 101.0,
+            funding_pnl: 0.0,
+        };
+        save_unified_strategy_pair(
+            &root,
+            tr_data::BYBIT_SYMBOL,
+            4,
+            &params,
+            &params,
+            &result,
+            &result,
+            &result,
+            0,
+            "unified_long_short_winner",
+        )
+        .unwrap();
+        let (_, _, _, _, sqlite_created_at) =
+            load_latest_unified_promoted_with_created_at(&root, tr_data::BYBIT_SYMBOL).unwrap();
+        let paper_timestamp = chrono::DateTime::parse_from_rfc3339("2099-01-01T00:00:00Z").unwrap().timestamp();
+        assert!(paper_timestamp > sqlite_created_at);
         let _ = std::fs::remove_dir_all(root);
     }
 }

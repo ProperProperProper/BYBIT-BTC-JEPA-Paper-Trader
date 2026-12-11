@@ -2,7 +2,11 @@
 
 Rust/macOS desktop terminal and research engine for BTCUSDT USDT-margined linear perpetuals on Bybit.
 
-The local paper engine is the sole strategy authority. The application is currently paper-only: live order placement and paper-to-live mirroring remain disabled until explicitly authorized after the five-day paper validation window.
+The local paper engine is the sole execution authority. The application is
+paper-only: live order placement and paper-to-live mirroring remain disabled.
+The staged JEPA/grid runner is research-only until its `AlternativeGridParams`
+execution model is implemented in the production paper loop; a research result
+cannot be activated as a different `StrategyParams` strategy.
 
 ## Operating rules
 
@@ -13,7 +17,7 @@ The local paper engine is the sole strategy authority. The application is curren
 - SQLite is authoritative for market data, paper state, strategy evidence, learning memory, and restart recovery; model artifacts are persisted alongside it.
 - 24x7 crypto operation; there is no equity-market session gate.
 - Long and short candidates use the same causal replay contract; the active direction is determined by the current promoted BTCUSDT configuration.
-- The latest completed research cycle is the authoritative direction/interval selection; a newly promoted strategy is applied automatically when the paper account is flat.
+- Only a matching, qualified canonical `StrategyParams` result is eligible for paper activation, and it is applied automatically while the paper account is flat. Staged grid and equation reports remain durable research evidence until their exact paper adapters exist.
 - Signals use completed candles only; unfinished candles cannot create or repaint signals.
 - A completed-candle signal is executed on the next available 4m candle, matching the paper execution model; no live order is placed during validation.
 - Optimizer candidates and paper strategies include trailing-stop parameters.
@@ -77,7 +81,12 @@ Important stores:
 
 ### How the backtest and paper results work
 
-The optimizer searches the configured BTCUSDT direction on completed 4-minute candles and promotes only a result with at least one completed profitable trade and no losing trades.
+The BTCUSDT scheduler runs the four-stage JEPA protocol: entry finalists,
+exit/ratchet finalists, complete combinations, and untouched OOS confirmation.
+The staged grid replay is deliberately kept research-only until its exact
+execution model is available to paper. Canonical `StrategyParams` promotion
+uses a matching causal result and evidence gate; it cannot be substituted for
+an untested grid or equation rewrite.
 
 The backtest banner identifies the result as the causal BTCUSDT replay. The sidebar reports the same audit result used by paper trading.
 
@@ -85,9 +94,20 @@ The paper engine allows only one BTCUSDT position at a time. A valid signal is e
 
 Signals are generated only on completed 4-minute candles. Execution is modeled on the next candle, with isolated 11x margin, taker fees, slippage, protective bracket exits, and one-position accounting. The backtest chart shows persisted replay trades, while the paper chart shows paper fills.
 
-The engine has one entry contract: causal breakout hypotheses using prior Donchian structure, ATR expansion, efficiency, EMA direction, VWAP displacement, volume, and a fee/slippage hurdle. JEPA may report bounded research proposals, but the shared replay validates them. It evaluates completed 4m locally aggregated candles with isolated 11x margin, Bybit taker fees, and the trailing five-day scored window plus real indicator warmup candles. Promotion requires at least one completed profitable trade and zero losing trades. Paper mode is the only enabled execution mode.
+The production engine has a closed vocabulary of causal entry/exit hypotheses
+using prior Donchian structure, ATR expansion, efficiency, EMA direction, VWAP
+displacement, volume, and a fee/slippage hurdle. The research agent can propose
+registered hypotheses, complete grid strategies, or bounded equations, but it
+cannot generate unchecked trading code. Every proposal is replayed on
+completed 4m candles with real warmup, costs, and next-candle execution. Only
+an exact executor/configuration match can be promoted; research-only grid and
+equation winners are persisted but fail closed at the paper boundary.
 
-Risk exits use the shared `PaperOrderEngine` in backtesting and paper execution. At entry, ATR14 on completed 4m candles sets the directionally symmetric bracket and all fills include the Bybit fee/slippage model. Live order placement is disabled.
+Canonical risk exits use the shared `PaperOrderEngine` in backtesting and paper
+execution. Staged alternative-grid replays also use the shared order
+primitives, but are not described as paper-compatible until the paper loop
+executes their full grid state. At entry, ATR14 on completed 4m candles sets
+the canonical bracket and all fills include the Bybit fee/slippage model.
 
 The optimizer evaluates up to 200,000 randomized, deduplicated parameter combinations per production sweep. Each candidate receives one causal replay and the selected result is replayed continuously across the full five-day scored window through the shared order engine.
 

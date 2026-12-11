@@ -12,7 +12,9 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::agents::AgentOrchestrator;
 use crate::bot::PaperTradingBot;
-use crate::model::{MarketSessionPhase, PaperPosition, SignalAlert, StrategyParams, Trade};
+use crate::model::{
+    BacktestResult, MarketSessionPhase, PaperPosition, PromotionGate, SignalAlert, StrategyParams, Trade,
+};
 
 /// Snapshot of the autonomous bot state for UI rendering and status inspection.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -41,6 +43,7 @@ pub struct BotSnapshot {
     pub backtest_cycle_status: String,
     pub top_six_candidates: Vec<crate::model::BacktestResult>,
     pub status_message: String,
+    pub staged_research: crate::staged_telemetry::StagedResearchTelemetry,
     pub last_tick_ts: i64,
     pub tick_count: u64,
     pub agent_state: crate::agents::SharedAgentState,
@@ -73,6 +76,7 @@ impl BotSnapshot {
             backtest_cycle_status: bot.backtest_cycle_status.clone(),
             top_six_candidates: bot.top_six_candidates.clone(),
             status_message: bot.status_message.clone(),
+            staged_research: bot.staged_research.clone(),
             last_tick_ts: chrono::Utc::now().timestamp(),
             tick_count,
             agent_state,
@@ -82,11 +86,18 @@ impl BotSnapshot {
 
 /// Commands sent to the background unattended bot runner.
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum BotCommand {
     Start,
     Stop,
     SwitchSymbol(String),
-    PromoteWinner { symbol: String, interval: usize, params: StrategyParams },
+    PromoteWinner {
+        symbol: String,
+        interval: usize,
+        params: StrategyParams,
+        result: BacktestResult,
+        gate: PromotionGate,
+    },
     SetParams(StrategyParams),
     TriggerBacktest,
     DiscoverUniverse,
@@ -196,8 +207,8 @@ impl PaperTradingRunner {
                                             tracing::info!("Unattended Runner: Switched symbol to {}", sym);
                                         }
                                     }
-                                    BotCommand::PromoteWinner { symbol, interval, params } => {
-                                        if let Err(e) = bot.promote_winner(&symbol, interval, params) {
+                                    BotCommand::PromoteWinner { symbol, interval, params, result, gate } => {
+                                        if let Err(e) = bot.promote_winner(&symbol, interval, params, &result, &gate) {
                                             tracing::warn!("Failed to promote winner for {}: {}", symbol, e);
                                         } else {
                                             tracing::info!("Unattended Runner: Promoted winner for {} ({}m)", symbol, interval);
@@ -266,9 +277,18 @@ impl PaperTradingRunner {
         let _ = self.cmd_tx.send(BotCommand::SwitchSymbol(symbol.to_string()));
     }
 
-    /// Promotes an optimized winner into live paper trading.
-    pub fn promote_winner(&self, symbol: &str, interval: usize, params: StrategyParams) {
-        let _ = self.cmd_tx.send(BotCommand::PromoteWinner { symbol: symbol.to_string(), interval, params });
+    /// Requests promotion of a qualified backtest winner into paper trading.
+    /// Raw parameters alone cannot be submitted through the runner.
+    pub fn promote_winner(
+        &self,
+        symbol: &str,
+        interval: usize,
+        params: StrategyParams,
+        result: BacktestResult,
+        gate: PromotionGate,
+    ) {
+        let _ =
+            self.cmd_tx.send(BotCommand::PromoteWinner { symbol: symbol.to_string(), interval, params, result, gate });
     }
 
     /// Triggers a manual BTCUSDT data/strategy refresh.

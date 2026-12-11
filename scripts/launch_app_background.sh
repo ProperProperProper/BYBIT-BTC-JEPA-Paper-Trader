@@ -22,20 +22,21 @@ fi
 trap 'rmdir "$LAUNCH_LOCK" 2>/dev/null || true' EXIT
 
 if ps -axo command= | awk -v executable="$EXEC" 'index($0, executable) > 0 { found=1 } END { exit(found ? 0 : 1) }'; then
+    pgrep -f "$EXEC" | head -n 1 > "$PID_FILE"
     exit 0
 fi
 
-# Start the verified executable directly in the background. This avoids a
-# LaunchServices/AppKit registration race and does not activate the window or
-# require System Events automation permission.
+# Start through LaunchServices so AppKit owns the application lifecycle. A
+# detached direct executable can initialize successfully and then disappear
+# without leaving a reliable GUI process for the supervisor to monitor.
 if [ ! -x "$EXEC" ]; then
     echo "paper app executable is missing: $EXEC" >&2
     exit 1
 fi
-nohup "$EXEC" >> "$DATA_ROOT/trader.log" 2>&1 &
-printf '%s\n' "$!" > "$PID_FILE"
+/usr/bin/open -a "$APP"
 for _ in {1..80}; do
     if ps -axo command= | awk -v executable="$EXEC" 'index($0, executable) > 0 { found=1 } END { exit(found ? 0 : 1) }'; then
+        pgrep -f "$EXEC" | head -n 1 > "$PID_FILE"
         exit 0
     fi
     sleep 0.25

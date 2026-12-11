@@ -20,6 +20,66 @@ impl PaperOrderEngine {
         self.place_signed(TradeDirection::Short, symbol, entry, qty, atr, ts);
     }
 
+    /// Places a long bracket whose first protective levels are supplied by a
+    /// grid strategy. The order state is still represented by the same shared
+    /// stop/TP objects used by paper execution; subsequent grid fills reduce
+    /// both remaining quantities together.
+    pub fn place_long_grid(&mut self, symbol: &str, qty: f64, stop_price: f64, target_price: f64, ts: i64) {
+        let tick = |p: f64| (p / TICK_SIZE).round() * TICK_SIZE;
+        let id = |kind: &str| format!("PAPER-{kind}-{symbol}-{ts}");
+        let stop_id = id("STOP");
+        let tp_id = id("TP1");
+        let target_qty = (qty / QTY_STEP).floor() * QTY_STEP;
+        self.orders = vec![
+            PaperOrder {
+                order_id: stop_id.clone(),
+                symbol: symbol.to_string(),
+                kind: PaperOrderKind::StopMarket,
+                qty,
+                remaining_qty: qty,
+                trigger_or_limit_price: tick(stop_price),
+                post_only: false,
+                reduce_only: true,
+                status: PaperOrderStatus::Open,
+                created_at: ts,
+                updated_at: ts,
+            },
+            PaperOrder {
+                order_id: tp_id.clone(),
+                symbol: symbol.to_string(),
+                kind: PaperOrderKind::Tp1Limit,
+                qty: target_qty,
+                remaining_qty: target_qty,
+                trigger_or_limit_price: tick(target_price),
+                post_only: false,
+                reduce_only: true,
+                status: PaperOrderStatus::Open,
+                created_at: ts,
+                updated_at: ts,
+            },
+        ];
+        self.event(&stop_id, "PLACED_STOP_MARKET", qty, tick(stop_price), ts);
+        self.event(&tp_id, "PLACED_TP1_LIMIT", target_qty, tick(target_price), ts);
+    }
+
+    /// Records one equal-size grid reduction and lowers both shared
+    /// reduce-only orders by the same filled quantity. The caller owns the
+    /// position ledger and should call `fill_stop` or `fill_tp1_signed` for
+    /// the final full close.
+    pub fn fill_grid_partial(&mut self, qty: f64, price: f64, ts: i64) {
+        if qty <= 0.0 || !qty.is_finite() {
+            return;
+        }
+        for order in &mut self.orders {
+            if matches!(order.status, PaperOrderStatus::Open | PaperOrderStatus::Amended) {
+                let reduction = qty.min(order.remaining_qty.max(0.0));
+                order.remaining_qty -= reduction;
+                order.updated_at = ts;
+            }
+        }
+        self.event(&format!("PAPER-GRID-{ts}"), "FILLED_GRID_PARTIAL", qty, price, ts);
+    }
+
     pub(crate) fn place_signed(
         &mut self,
         direction: TradeDirection,
