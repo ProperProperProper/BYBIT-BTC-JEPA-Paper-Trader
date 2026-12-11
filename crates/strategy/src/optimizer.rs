@@ -163,6 +163,7 @@ pub fn resolve_interval_bars(bars_1m: &[Bar], _legacy_bars_1h: Option<&[Bar]>, i
                 || !pair[0].low.is_finite()
                 || !pair[0].close.is_finite()
                 || !pair[0].volume.is_finite()
+                || !valid_ohlcv_bar(&pair[0])
         })
         || bars_1m.last().is_some_and(|bar| {
             !bar.open.is_finite()
@@ -171,6 +172,7 @@ pub fn resolve_interval_bars(bars_1m: &[Bar], _legacy_bars_1h: Option<&[Bar]>, i
                 || !bar.close.is_finite()
                 || !bar.volume.is_finite()
                 || bar.ts.rem_euclid(60) != 0
+                || !valid_ohlcv_bar(bar)
         })
     {
         return Vec::new();
@@ -183,6 +185,19 @@ pub fn resolve_interval_bars(bars_1m: &[Bar], _legacy_bars_1h: Option<&[Bar]>, i
     // from scoring information paper trading could not yet have observed.
     bars.pop();
     bars
+}
+
+fn valid_ohlcv_bar(bar: &Bar) -> bool {
+    bar.open > 0.0
+        && bar.high > 0.0
+        && bar.low > 0.0
+        && bar.close > 0.0
+        && bar.volume >= 0.0
+        && bar.high >= bar.low
+        && bar.high >= bar.open
+        && bar.high >= bar.close
+        && bar.low <= bar.open
+        && bar.low <= bar.close
 }
 
 /// Runs a research interval sweep across [`STRATEGY_INTERVALS`].

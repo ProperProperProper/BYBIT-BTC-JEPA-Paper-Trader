@@ -220,21 +220,42 @@ pub fn exact_trailing_five_day_4m(candles: &[Bar]) -> Result<Vec<Bar>, String> {
     if candles.len() < FIVE_DAY_4M_CANDLE_COUNT {
         return Err(format!("need at least {FIVE_DAY_4M_CANDLE_COUNT} completed 4m candles, got {}", candles.len()));
     }
-    if candles.windows(2).any(|pair| {
-        pair[1].ts - pair[0].ts != FOUR_MINUTES_SECONDS
-            || [pair[0].open, pair[0].high, pair[0].low, pair[0].close, pair[0].volume].iter().any(|v| !v.is_finite())
-    }) || candles
-        .last()
-        .is_some_and(|bar| [bar.open, bar.high, bar.low, bar.close, bar.volume].iter().any(|v| !v.is_finite()))
+    if candles.windows(2).any(|pair| pair[1].ts - pair[0].ts != FOUR_MINUTES_SECONDS || !valid_completed_bar(&pair[0]))
+        || candles.last().is_some_and(|bar| !valid_completed_bar(bar))
     {
         return Err("completed 4m candles must be finite, sorted, and gap-free".into());
     }
     Ok(candles[candles.len() - FIVE_DAY_4M_CANDLE_COUNT..].to_vec())
 }
 
+fn valid_completed_bar(bar: &Bar) -> bool {
+    bar.open.is_finite()
+        && bar.high.is_finite()
+        && bar.low.is_finite()
+        && bar.close.is_finite()
+        && bar.volume.is_finite()
+        && bar.open > 0.0
+        && bar.high > 0.0
+        && bar.low > 0.0
+        && bar.close > 0.0
+        && bar.volume >= 0.0
+        && bar.high >= bar.low
+        && bar.high >= bar.open
+        && bar.high >= bar.close
+        && bar.low <= bar.open
+        && bar.low <= bar.close
+}
+
 /// Uses the existing canonical 1m resolver, which removes the newest forming
 /// bucket, then selects only the exact five-day 4m scoring window.
 pub fn exact_trailing_five_day_4m_from_1m(bars_1m: &[Bar]) -> Result<Vec<Bar>, String> {
+    if bars_1m.len() < tr_data::REQUIRED_ONE_MINUTE_BARS {
+        return Err(format!(
+            "staged research requires exactly the available 9,200-bar 1m contract (at least {} complete bars), got {}",
+            tr_data::REQUIRED_ONE_MINUTE_BARS,
+            bars_1m.len()
+        ));
+    }
     let completed_4m = crate::optimizer::resolve_interval_bars(bars_1m, None, 4);
     exact_trailing_five_day_4m(&completed_4m)
 }

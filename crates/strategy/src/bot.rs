@@ -920,7 +920,12 @@ impl PaperTradingBot {
                         reason: event.reason.clone().unwrap_or_else(|| "ALTERNATIVE_EXIT".into()),
                         strategy_snapshot: pos.strategy_snapshot.clone(),
                     });
-                    if pos.qty >= tr_data::EXECUTION_QTY_STEP && event.kind == AlternativeGridEventKind::PartialExit {
+                    // Preserve every residual quantity emitted by the canonical
+                    // replay, including a final sub-lot remainder. Dropping a
+                    // partial remainder here makes the paper ledger diverge
+                    // from the replay: a later full exit would be ignored and
+                    // restart reconstruction would lose the open position.
+                    if pos.qty > 0.0 && event.kind == AlternativeGridEventKind::PartialExit {
                         self.positions.insert(symbol.to_string(), pos);
                     }
                 }
@@ -3822,9 +3827,9 @@ mod tests {
     use super::*;
 
     fn flat_one_minute_history() -> Vec<Bar> {
-        (0..7_204)
+        (0..tr_data::REQUIRED_ONE_MINUTE_BARS)
             .map(|index| Bar {
-                ts: 1_800_000_000 + index * 60,
+                ts: 1_800_000_000 + index as i64 * 60,
                 open: 100.0,
                 high: 100.1,
                 low: 99.9,
