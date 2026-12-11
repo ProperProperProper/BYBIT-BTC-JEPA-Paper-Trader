@@ -134,6 +134,10 @@ impl From<&BacktestResult> for StagedMetrics {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StagedCandidateResult {
     pub candidate_id: String,
+    #[serde(default)]
+    pub generation_seed: u64,
+    #[serde(default)]
+    pub strategy_spec_hash: String,
     pub stage: StagedSearchStage,
     pub params: AlternativeGridParams,
     pub metrics: StagedMetrics,
@@ -165,6 +169,12 @@ pub struct StagedBacktestReport {
     pub start_ts: i64,
     pub end_ts: i64,
     pub candle_data_hash: String,
+    #[serde(default)]
+    pub generator_version: String,
+    #[serde(default)]
+    pub strategy_spec_hash: String,
+    #[serde(default)]
+    pub generation_seed: u64,
     pub fees_included: bool,
     pub slippage_bps: f64,
     pub commission: f64,
@@ -255,6 +265,9 @@ pub fn run_staged_backtest(
         start_ts: candles[0].ts,
         end_ts: candles[candles.len() - 1].ts,
         candle_data_hash: candle_data_hash(candles),
+        generator_version: crate::staged_research::DETERMINISTIC_JEPA_VERSION.into(),
+        strategy_spec_hash: staged_spec_hash(symbol, candles, config),
+        generation_seed: staged_seed(symbol, candles, config),
         fees_included: true,
         slippage_bps: config.slippage_bps,
         commission: config.commission,
@@ -291,6 +304,12 @@ pub fn evaluate_staged_oos_promotion_gate(report: &StagedBacktestReport, baselin
     {
         failures.push("staged replay is not compatible with the production paper executor".to_string());
     }
+    if report.generator_version != crate::staged_research::DETERMINISTIC_JEPA_VERSION
+        || report.strategy_spec_hash.is_empty()
+        || report.final_oos.candidate_id != report.selected_combination_id
+    {
+        failures.push("staged evidence has incomplete or inconsistent deterministic identity".to_string());
+    }
     let (campaigns, _, profit_factor) = candidate.campaign_metrics();
     if campaigns < 1 {
         failures.push("staged OOS campaign count is below 1".to_string());
@@ -324,18 +343,17 @@ fn replay(
     params: AlternativeGridParams,
     config: &StagedBacktestConfig,
 ) -> Result<BacktestResult, String> {
-    crate::alternative_grid::run_alternative_grid_backtest_range(
+    crate::canonical::replay(
         symbol,
-        STAGED_INTERVAL_MINUTES,
         candles,
-        params,
+        crate::canonical::StrategySpec::AlternativeGrid(params),
         config.capital,
         config.allocation,
         config.slippage_bps,
         config.commission,
-        score_start,
-        score_end,
+        crate::canonical::ReplayRange { score_start, score_end, activation_ts: None },
     )
+    .map(|result| result.result)
 }
 
 fn candidate_result(
@@ -346,11 +364,27 @@ fn candidate_result(
 ) -> StagedCandidateResult {
     StagedCandidateResult {
         candidate_id: candidate_key(stage, index, &params),
+        generation_seed: fnv1a64(params_key(&params).as_bytes()),
+        strategy_spec_hash: format!("fnv1a64:{:016x}", fnv1a64(params_key(&params).as_bytes())),
         stage,
         params,
         metrics: StagedMetrics::from(result),
         selected: false,
     }
+}
+
+fn staged_spec_hash(symbol: &str, candles: &[Bar], config: &StagedBacktestConfig) -> String {
+    let payload = serde_json::json!({
+        "version": crate::staged_research::DETERMINISTIC_JEPA_VERSION,
+        "symbol": symbol,
+        "candles": candle_data_hash(candles),
+        "config": config,
+    });
+    format!("fnv1a64:{:016x}", fnv1a64(&serde_json::to_vec(&payload).expect("JSON is serializable")))
+}
+
+fn staged_seed(symbol: &str, candles: &[Bar], config: &StagedBacktestConfig) -> u64 {
+    fnv1a64(staged_spec_hash(symbol, candles, config).as_bytes())
 }
 
 fn select_best(results: &mut [StagedCandidateResult]) -> Result<StagedCandidateResult, String> {

@@ -93,6 +93,9 @@ pub struct StagedResearchTelemetry {
     pub interval_minutes: usize,
     pub candle_count: usize,
     pub candle_data_hash: Option<String>,
+    pub generator_version: Option<String>,
+    pub generation_seed: Option<u64>,
+    pub strategy_spec_hash: Option<String>,
     pub stages: Vec<StagedStageTelemetry>,
     pub oos: Option<StagedOosTelemetry>,
     pub promotion_status: StagedPromotionStatus,
@@ -112,6 +115,9 @@ impl Default for StagedResearchTelemetry {
             interval_minutes: 4,
             candle_count: 0,
             candle_data_hash: None,
+            generator_version: None,
+            generation_seed: None,
+            strategy_spec_hash: None,
             stages: Vec::new(),
             oos: None,
             promotion_status: StagedPromotionStatus::NotAttempted,
@@ -146,6 +152,9 @@ impl StagedResearchTelemetry {
         self.interval_minutes = report.window.interval_minutes;
         self.candle_count = report.window.candle_count;
         self.candle_data_hash = Some(report.window.candle_data_hash.clone());
+        self.generator_version = Some(report.generator_version.clone());
+        self.generation_seed = Some(report.seed);
+        self.strategy_spec_hash = Some(report.strategy_spec_hash.clone());
         self.stages = report.stages.iter().map(StagedStageTelemetry::from).collect();
         // OOS metrics come only from `update_oos`, after the authoritative
         // staged backtester has frozen development-stage selection. The

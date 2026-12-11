@@ -57,6 +57,7 @@ impl StrategyPaneState {
             alternative_params: None,
             campaign_replay_origin_ts: None,
             campaign_replay_activation_ts: None,
+            staged_evidence_hash: None,
             run_id: "DEFAULT".into(),
             updated_at: String::new(),
         });
@@ -146,6 +147,7 @@ fn seed_strategy_config(root: &std::path::Path) {
             alternative_params: None,
             campaign_replay_origin_ts: None,
             campaign_replay_activation_ts: None,
+            staged_evidence_hash: None,
             run_id: "DEFAULT".to_string(),
             updated_at: String::new(),
         });
@@ -283,6 +285,18 @@ fn jepa_research_panel(ui: &mut Ui, staged: &tr_strategy::StagedResearchTelemetr
                     amber()
                 }),
         );
+        if let Some(seed) = staged.generation_seed {
+            ui.label(
+                RichText::new(format!(
+                    "Deterministic JEPA: {} · seed {:016x} · spec {}",
+                    staged.generator_version.as_deref().unwrap_or("unknown"),
+                    seed,
+                    staged.strategy_spec_hash.as_deref().unwrap_or("unknown")
+                ))
+                .font(mono(9.5))
+                .color(text()),
+            );
+        }
         for stage in &staged.stages {
             ui.label(
                 RichText::new(format!(
@@ -762,6 +776,7 @@ pub fn strategy_panel(ui: &mut Ui, state: &mut StrategyPaneState) -> Vec<Action>
                         alternative_params: None,
                         campaign_replay_origin_ts: None,
                         campaign_replay_activation_ts: None,
+                        staged_evidence_hash: None,
                         run_id: format!("{}-MANUAL", state.symbol.replace('.', "-")),
                         updated_at: chrono::Utc::now().to_rfc3339(),
                     };

@@ -9,6 +9,7 @@ pub mod alternative_grid;
 pub mod alternative_paper;
 pub mod backtest;
 pub mod bot;
+pub mod canonical;
 pub mod ema_grid_entries;
 pub mod ema_grid_optimizer;
 pub mod equation;
@@ -48,6 +49,11 @@ pub use backtest::{
 pub use bot::{
     PaperAccountSnapshot, PaperChartState, PaperTradingBot, PortfolioCullReport, load_paper_account_snapshot,
     load_paper_chart_state, publish_remote_alert,
+};
+pub use canonical::{
+    CAMPAIGN_FOUR_MINUTE_BARS, DEVELOPMENT_FOUR_MINUTE_BARS, FinalState, OOS_FOUR_MINUTE_BARS, ReplayRange,
+    ReplayResult, SOURCE_ONE_MINUTE_BARS, StrategySpec, WARMUP_FOUR_MINUTE_BARS, event_hash, final_state_hash,
+    replay as canonical_replay,
 };
 pub use ema_grid_entries::{
     AlternativeEmaGridCandidate, AlternativeEntryFamily, AlternativeEntryFamilyKind, AlternativeEntrySearchSpace,

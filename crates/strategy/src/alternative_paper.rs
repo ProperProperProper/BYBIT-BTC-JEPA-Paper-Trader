@@ -7,10 +7,8 @@
 //! next candle (`n + 1`).  The returned fills are paper fills and must be
 //! submitted through the existing paper-only order boundary.
 
-use crate::alternative_grid::{
-    AlternativeGridEvent, AlternativeGridOpenPosition, AlternativeGridParams, run_alternative_grid_backtest_range,
-    run_alternative_grid_event_stream_range,
-};
+use crate::alternative_grid::{AlternativeGridEvent, AlternativeGridOpenPosition, AlternativeGridParams};
+use crate::canonical::{ReplayRange, StrategySpec, replay};
 use crate::model::Trade;
 use tr_core::Bar;
 
@@ -76,24 +74,31 @@ impl AlternativePaperAdapter {
         if candles.len() < 2 || candles.windows(2).any(|w| w[1].ts <= w[0].ts) {
             return Err("alternative paper adapter requires chronological completed 4m candles".into());
         }
-        let replay = run_alternative_grid_event_stream_range(
+        let replay = replay(
             symbol,
-            4,
             candles,
-            self.params,
+            StrategySpec::AlternativeGrid(self.params),
             self.capital,
             self.allocation,
             self.slippage_bps,
             self.commission,
-            1,
-            candles.len(),
+            ReplayRange { score_start: 1, score_end: candles.len(), activation_ts: None },
         )?;
         let events: Vec<_> = replay.events.into_iter().filter(|event| event.timestamp > self.last_event_ts).collect();
         if let Some(ts) = events.iter().map(|event| event.timestamp).max() {
             self.last_event_ts = ts;
         }
         self.last_completed_ts = candles.last().map(|bar| bar.ts);
-        Ok((events, replay.open_position))
+        Ok((
+            events,
+            replay.final_state.open_position.as_ref().map(|position| AlternativeGridOpenPosition {
+                entry_timestamp: position.entry_timestamp,
+                entry_price: position.entry_price,
+                initial_quantity: position.initial_quantity,
+                remaining_quantity: position.remaining_quantity,
+                entry_fee: position.entry_fee,
+            }),
+        ))
     }
 
     /// Evaluate exactly the same replay primitive as staged JEPA. `candles`
@@ -114,18 +119,17 @@ impl AlternativePaperAdapter {
             return Ok((AlternativePaperAction::Wait, Vec::new()));
         }
         let scored_end = candles.len();
-        let result = run_alternative_grid_backtest_range(
+        let result = replay(
             symbol,
-            4,
             candles,
-            self.params,
+            StrategySpec::AlternativeGrid(self.params),
             self.capital,
             self.allocation,
             self.slippage_bps,
             self.commission,
-            1,
-            scored_end,
-        )?;
+            ReplayRange { score_start: 1, score_end: scored_end, activation_ts: None },
+        )?
+        .result;
         let new_trades = result.trades.into_iter().skip(self.emitted_trades).collect::<Vec<_>>();
         self.processed_candles = candles.len();
         self.last_completed_ts = candles.last().map(|bar| bar.ts);

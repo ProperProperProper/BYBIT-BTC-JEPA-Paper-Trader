@@ -992,6 +992,7 @@ pub fn load_symbol_strategy(root: &Path, symbol: &str) -> Result<SymbolPaperConf
             alternative_params: None,
             campaign_replay_origin_ts: None,
             campaign_replay_activation_ts: None,
+            staged_evidence_hash: None,
             run_id: "DEFAULT".to_string(),
             updated_at: chrono::Utc::now().to_rfc3339(),
         })
@@ -1076,6 +1077,7 @@ mod profitable_seed_tests {
             alternative_params: None,
             campaign_replay_origin_ts: Some(1_700_000_000),
             campaign_replay_activation_ts: Some(1_700_001_800),
+            staged_evidence_hash: None,
             run_id: "PAIR-TEST".to_string(),
             updated_at: String::new(),
         };

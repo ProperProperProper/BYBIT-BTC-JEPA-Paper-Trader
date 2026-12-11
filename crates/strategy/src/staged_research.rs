@@ -19,6 +19,7 @@ use tr_core::Bar;
 
 pub const STAGED_RESEARCH_OOS_START: usize = 1_200;
 pub const STAGED_RESEARCH_WARMUP_START: usize = 256;
+pub const DETERMINISTIC_JEPA_VERSION: &str = "jepa-deterministic-v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -106,6 +107,10 @@ impl StagedResearchConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StagedCandidateReport {
     pub candidate_id: String,
+    #[serde(default)]
+    pub generation_seed: u64,
+    #[serde(default)]
+    pub strategy_spec_hash: String,
     pub parent_candidate_ids: Vec<String>,
     pub params: AlternativeGridParams,
     pub result: BacktestResult,
@@ -149,6 +154,8 @@ pub struct StagedResearchReport {
     pub kind: String,
     pub run_id: String,
     pub seed: u64,
+    pub generator_version: String,
+    pub strategy_spec_hash: String,
     pub bounds: RandomizedResearchBounds,
     pub config: StagedResearchConfig,
     pub window: StagedResearchWindow,
@@ -171,10 +178,15 @@ pub fn run_staged_research(
         return Err(format!("staged research requires exactly {FIVE_DAY_4M_CANDLE_COUNT} candles"));
     }
     let stage_bounds = bounds;
-    let run_id = format!("staged-jepa-{}-{}", config.seed, window.last().map_or(0, |bar| bar.ts));
+    // The generator identity is a pure function of the complete input window,
+    // search specification, implementation version, and campaign label.  A
+    // wall-clock seed would make promotion evidence irreproducible.
+    let strategy_spec_hash = spec_hash(symbol, &window, &config, &stage_bounds);
+    let deterministic_seed = deterministic_seed(symbol, &window, &config, &stage_bounds);
+    let run_id = format!("staged-jepa-{deterministic_seed:016x}");
     let base = AlternativeGridParams::default();
 
-    let stage1_seed = config.seed ^ 0x454E_5452_595F_0001;
+    let stage1_seed = deterministic_seed ^ 0x454E_5452_595F_0001;
     let stage1_pool = entry_only_pool(config, stage_bounds, base, stage1_seed)?;
     let stage1 = evaluate_stage(
         symbol,
@@ -190,7 +202,7 @@ pub fn run_staged_research(
     )?;
     let entry_finalists = finalist_candidates(&stage1);
 
-    let stage2_seed = config.seed ^ 0x4558_4954_0000_0002;
+    let stage2_seed = deterministic_seed ^ 0x4558_4954_0000_0002;
     let mut stage2_pool = Vec::new();
     for (parent_index, parent) in entry_finalists.iter().enumerate() {
         let exit_config = RandomizedResearchConfig {
@@ -219,7 +231,7 @@ pub fn run_staged_research(
     )?;
     let exit_finalists = finalist_candidates(&stage2);
 
-    let stage3_seed = config.seed ^ 0x434F_4D42_0000_0003;
+    let stage3_seed = deterministic_seed ^ 0x434F_4D42_0000_0003;
     let sampled = sample_randomized_candidates(
         RandomizedResearchConfig {
             seed: stage3_seed,
@@ -255,7 +267,7 @@ pub fn run_staged_research(
     )?;
     let combination_finalists = finalist_candidates(&stage3);
 
-    let stage4_seed = config.seed ^ 0x4F4F_5300_0000_0004;
+    let stage4_seed = deterministic_seed ^ 0x4F4F_5300_0000_0004;
     let stage4_pool = combination_finalists
         .iter()
         .map(|candidate| (candidate.params, vec![candidate.candidate_id.clone()]))
@@ -285,7 +297,9 @@ pub fn run_staged_research(
     Ok(StagedResearchReport {
         kind: "staged_jepa_research".into(),
         run_id,
-        seed: config.seed,
+        seed: deterministic_seed,
+        generator_version: DETERMINISTIC_JEPA_VERSION.into(),
+        strategy_spec_hash,
         bounds: stage_bounds,
         config,
         window: StagedResearchWindow {
@@ -417,6 +431,8 @@ fn evaluate_stage_with_parents(
             params,
             result,
             selected_as_finalist: false,
+            generation_seed: stage_seed,
+            strategy_spec_hash: spec_hash(symbol, candles, &config, &bounds),
         });
     }
     let finalist_ids = if select_finalists {
@@ -460,6 +476,32 @@ fn finalist_candidates(stage: &ResearchStageReport) -> Vec<&StagedCandidateRepor
 fn candidate_id(stage_id: &str, index: usize, params: AlternativeGridParams, parents: &[String]) -> String {
     let payload = serde_json::to_vec(&(params, parents)).expect("research candidate is serializable");
     format!("{stage_id}:candidate-{index}-{:016x}", fnv1a64(&payload))
+}
+
+fn spec_hash(
+    symbol: &str,
+    candles: &[Bar],
+    config: &StagedResearchConfig,
+    bounds: &RandomizedResearchBounds,
+) -> String {
+    let payload = serde_json::json!({
+        "version": DETERMINISTIC_JEPA_VERSION,
+        "symbol": symbol,
+        "candles": candle_data_hash(candles),
+        "config": config,
+        "bounds": bounds,
+    });
+    format!("fnv1a64:{:016x}", fnv1a64(&serde_json::to_vec(&payload).expect("JSON is serializable")))
+}
+
+fn deterministic_seed(
+    symbol: &str,
+    candles: &[Bar],
+    config: &StagedResearchConfig,
+    bounds: &RandomizedResearchBounds,
+) -> u64 {
+    let hash = spec_hash(symbol, candles, config, bounds);
+    fnv1a64(hash.as_bytes())
 }
 
 fn candle_data_hash(candles: &[Bar]) -> String {
@@ -538,6 +580,19 @@ mod tests {
                 .flat_map(|candidate| candidate.result.trades.iter())
                 .all(|trade| { trade.entry_time.parse::<i64>().unwrap() >= candles[1_200].ts })
         );
+    }
+
+    #[test]
+    fn generation_is_deterministic_for_identical_campaign_inputs() {
+        let candles = synthetic_five_days();
+        let config = test_config();
+        let bounds = RandomizedResearchBounds::default();
+        let first = run_staged_research("BTCUSDT", &candles, config, bounds).unwrap();
+        let second = run_staged_research("BTCUSDT", &candles, config, bounds).unwrap();
+        assert_eq!(first.seed, second.seed);
+        assert_eq!(first.run_id, second.run_id);
+        assert_eq!(first.strategy_spec_hash, second.strategy_spec_hash);
+        assert_eq!(serde_json::to_vec(&first).unwrap(), serde_json::to_vec(&second).unwrap());
     }
 
     #[test]

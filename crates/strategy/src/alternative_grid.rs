@@ -290,7 +290,7 @@ struct OpenPosition {
 /// [`run_alternative_grid_backtest_range`]. `position_qty` is the quantity
 /// remaining immediately after the event, making the stream suitable for
 /// paper-account reconstruction and restart snapshots.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AlternativeGridEvent {
     pub timestamp: i64,
     pub kind: AlternativeGridEventKind,
@@ -303,21 +303,21 @@ pub struct AlternativeGridEvent {
     pub reason: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AlternativeGridEventKind {
     Entry,
     PartialExit,
     FullExit,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlternativeGridReplay {
     pub result: BacktestResult,
     pub events: Vec<AlternativeGridEvent>,
     pub open_position: Option<AlternativeGridOpenPosition>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AlternativeGridOpenPosition {
     pub entry_timestamp: i64,
     pub entry_price: f64,

@@ -333,6 +333,10 @@ pub struct SymbolPaperConfig {
     pub campaign_replay_origin_ts: Option<i64>,
     #[serde(default)]
     pub campaign_replay_activation_ts: Option<i64>,
+    /// Deterministic staged-JEPA evidence identity. Legacy configs without
+    /// this value are diagnostic-only and cannot activate paper trading.
+    #[serde(default)]
+    pub staged_evidence_hash: Option<String>,
     #[serde(default)]
     pub run_id: String,
     #[serde(default)]

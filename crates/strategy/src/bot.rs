@@ -228,6 +228,8 @@ struct PersistedPaperState {
     campaign_replay_origin_ts: Option<i64>,
     #[serde(default)]
     campaign_replay_activation_ts: Option<i64>,
+    #[serde(default)]
+    staged_evidence_hash: Option<String>,
     running: bool,
     positions: HashMap<String, PaperPosition>,
     #[serde(default)]
@@ -371,6 +373,7 @@ pub struct PaperTradingBot {
     /// Fixed completed-4m origin of the promoted staged campaign.
     pub campaign_replay_origin_ts: Option<i64>,
     pub campaign_replay_activation_ts: Option<i64>,
+    pub staged_evidence_hash: Option<String>,
     pub session_phase: MarketSessionPhase,
     pub running: bool,
     /// Active positions tracked by symbol. Invariant: at most ONE BTCUSDT position globally.
@@ -456,6 +459,7 @@ impl PaperTradingBot {
             active_alternative_params: None,
             campaign_replay_origin_ts: None,
             campaign_replay_activation_ts: None,
+            staged_evidence_hash: None,
             session_phase: MarketSessionPhase::OpenSessionActive,
             running: true,
             positions: HashMap::new(),
@@ -822,8 +826,10 @@ impl PaperTradingBot {
     }
 
     /// Applies the canonical alternative-grid event stream to the durable
-    /// paper ledger. The cursor is timestamp based, so replaying the same
-    /// completed-candle window after a restart is idempotent.
+    /// paper ledger. Each event's cursor and ledger transition are persisted
+    /// together before the next event is considered. This makes a crash
+    /// between same-candle fills restart-safe: an already-applied exit cannot
+    /// be replayed, while an unapplied event remains available.
     fn apply_alternative_replay(
         &mut self,
         symbol: &str,
@@ -865,78 +871,77 @@ impl PaperTradingBot {
             self.alternative_event_sequence.insert(symbol.to_string(), (event.timestamp, event_index));
             match event.kind {
                 AlternativeGridEventKind::Entry => {
-                    if self.positions.contains_key(symbol) {
-                        continue;
+                    if !self.positions.contains_key(symbol) {
+                        self.paper_balance = (self.paper_balance
+                            - event.price * event.quantity / tr_data::ISOLATED_LEVERAGE as f64
+                            - event.fee)
+                            .max(0.0);
+                        self.positions.insert(
+                            symbol.to_string(),
+                            PaperPosition {
+                                symbol: symbol.to_string(),
+                                qty: event.quantity,
+                                initial_qty: event.quantity,
+                                entry_price: event.price,
+                                entry_fee: event.fee,
+                                peak_price: event.price,
+                                trailing_armed: false,
+                                trailing_stop_price: None,
+                                entry_time: event.timestamp.to_string(),
+                                strategy_snapshot: None,
+                                exit_stage: 0,
+                                last_exit_bar_time: None,
+                                realized_gross_pnl: 0.0,
+                                realized_costs: 0.0,
+                                applied_funding_ts: Vec::new(),
+                                funding_pnl: 0.0,
+                            },
+                        );
                     }
-                    self.paper_balance = (self.paper_balance
-                        - event.price * event.quantity / tr_data::ISOLATED_LEVERAGE as f64
-                        - event.fee)
-                        .max(0.0);
-                    self.positions.insert(
-                        symbol.to_string(),
-                        PaperPosition {
-                            symbol: symbol.to_string(),
-                            qty: event.quantity,
-                            initial_qty: event.quantity,
-                            entry_price: event.price,
-                            entry_fee: event.fee,
-                            peak_price: event.price,
-                            trailing_armed: false,
-                            trailing_stop_price: None,
-                            entry_time: event.timestamp.to_string(),
-                            strategy_snapshot: None,
-                            exit_stage: 0,
-                            last_exit_bar_time: None,
-                            realized_gross_pnl: 0.0,
-                            realized_costs: 0.0,
-                            applied_funding_ts: Vec::new(),
-                            funding_pnl: 0.0,
-                        },
-                    );
                 }
                 AlternativeGridEventKind::PartialExit | AlternativeGridEventKind::FullExit => {
-                    let Some(mut pos) = self.positions.remove(symbol) else {
-                        continue;
-                    };
-                    let qty = event.quantity.min(pos.qty);
-                    let gross = (event.price - pos.entry_price) * qty;
-                    let (_, costs, net, released, _) = exit_fill_accounting(
-                        pos.entry_price,
-                        event.price,
-                        qty,
-                        pos.initial_qty,
-                        pos.entry_fee,
-                        event.fee,
-                        tr_data::ISOLATED_LEVERAGE as f64,
-                    );
-                    self.paper_balance += released + gross - event.fee;
-                    pos.qty = (pos.qty - qty).max(0.0);
-                    pos.exit_stage = pos.exit_stage.saturating_add(1);
-                    pos.realized_gross_pnl += gross;
-                    pos.realized_costs += costs;
-                    self.trade_history.push(Trade {
-                        entry_time: pos.entry_time.clone(),
-                        exit_time: event.timestamp.to_string(),
-                        entry_price: pos.entry_price,
-                        exit_price: event.price,
-                        qty,
-                        gross_pnl: gross,
-                        costs,
-                        net_pnl: net,
-                        return_pct: if released > 0.0 { net / released * 100.0 } else { 0.0 },
-                        reason: event.reason.clone().unwrap_or_else(|| "ALTERNATIVE_EXIT".into()),
-                        strategy_snapshot: pos.strategy_snapshot.clone(),
-                    });
-                    // Preserve every residual quantity emitted by the canonical
-                    // replay, including a final sub-lot remainder. Dropping a
-                    // partial remainder here makes the paper ledger diverge
-                    // from the replay: a later full exit would be ignored and
-                    // restart reconstruction would lose the open position.
-                    if pos.qty > 0.0 && event.kind == AlternativeGridEventKind::PartialExit {
-                        self.positions.insert(symbol.to_string(), pos);
+                    if let Some(mut pos) = self.positions.remove(symbol) {
+                        let qty = event.quantity.min(pos.qty);
+                        let gross = (event.price - pos.entry_price) * qty;
+                        let (_, costs, net, released, _) = exit_fill_accounting(
+                            pos.entry_price,
+                            event.price,
+                            qty,
+                            pos.initial_qty,
+                            pos.entry_fee,
+                            event.fee,
+                            tr_data::ISOLATED_LEVERAGE as f64,
+                        );
+                        self.paper_balance += released + gross - event.fee;
+                        pos.qty = (pos.qty - qty).max(0.0);
+                        pos.exit_stage = pos.exit_stage.saturating_add(1);
+                        pos.realized_gross_pnl += gross;
+                        pos.realized_costs += costs;
+                        self.trade_history.push(Trade {
+                            entry_time: pos.entry_time.clone(),
+                            exit_time: event.timestamp.to_string(),
+                            entry_price: pos.entry_price,
+                            exit_price: event.price,
+                            qty,
+                            gross_pnl: gross,
+                            costs,
+                            net_pnl: net,
+                            return_pct: if released > 0.0 { net / released * 100.0 } else { 0.0 },
+                            reason: event.reason.clone().unwrap_or_else(|| "ALTERNATIVE_EXIT".into()),
+                            strategy_snapshot: pos.strategy_snapshot.clone(),
+                        });
+                        // Preserve every residual quantity emitted by the canonical
+                        // replay, including a final sub-lot remainder.
+                        if pos.qty > 0.0 && event.kind == AlternativeGridEventKind::PartialExit {
+                            self.positions.insert(symbol.to_string(), pos);
+                        }
                     }
                 }
             }
+            // Cursor and account state are committed as one snapshot before
+            // processing another event. A failed write stops this replay and
+            // leaves the cursor at the last durable event.
+            self.persist_state().map_err(|error| format!("canonical paper event persistence failed: {error}"))?;
         }
         Ok(())
     }
@@ -953,6 +958,7 @@ impl PaperTradingBot {
             active_alternative_params: self.active_alternative_params,
             campaign_replay_origin_ts: self.campaign_replay_origin_ts,
             campaign_replay_activation_ts: self.campaign_replay_activation_ts,
+            staged_evidence_hash: self.staged_evidence_hash.clone(),
             running: self.running,
             positions: self.positions.clone(),
             paper_orders: self.paper_orders.clone(),
@@ -991,6 +997,7 @@ impl PaperTradingBot {
         self.active_alternative_params = state.active_alternative_params;
         self.campaign_replay_origin_ts = state.campaign_replay_origin_ts;
         self.campaign_replay_activation_ts = state.campaign_replay_activation_ts;
+        self.staged_evidence_hash = state.staged_evidence_hash;
         // Migrate older persisted BTC paper states that predate mandatory
         // trailing protection. Existing state must not silently disable the
         // new risk layer after a restart.
@@ -1181,6 +1188,7 @@ impl PaperTradingBot {
             self.active_alternative_params = Some(alternative_params);
             self.campaign_replay_origin_ts = strat.campaign_replay_origin_ts;
             self.campaign_replay_activation_ts = strat.campaign_replay_activation_ts;
+            self.staged_evidence_hash = strat.staged_evidence_hash.clone();
         } else {
             // Keep the legacy projection visible for diagnostics, but make
             // the executable strategy empty. The paper loop requires the
@@ -1230,6 +1238,7 @@ impl PaperTradingBot {
             alternative_params: None,
             campaign_replay_origin_ts: None,
             campaign_replay_activation_ts: None,
+            staged_evidence_hash: None,
             run_id: format!("{}-INIT", normalized.replace('.', "-")),
             updated_at: chrono::Utc::now().to_rfc3339(),
         });
@@ -1241,6 +1250,7 @@ impl PaperTradingBot {
             self.active_alternative_params = strat.alternative_params;
             self.campaign_replay_origin_ts = strat.campaign_replay_origin_ts;
             self.campaign_replay_activation_ts = strat.campaign_replay_activation_ts;
+            self.staged_evidence_hash = strat.staged_evidence_hash.clone();
         } else {
             self.active_interval = normalize_strategy_interval(strat.interval);
             self.active_params = strat.params;
@@ -1311,6 +1321,7 @@ impl PaperTradingBot {
             alternative_params: None,
             campaign_replay_origin_ts: None,
             campaign_replay_activation_ts: None,
+            staged_evidence_hash: None,
             run_id: format!("{}-SWEEP-{}", bybit_sym.replace('.', "-"), chrono::Utc::now().format("%Y%m%d-%H%M%S")),
             updated_at: chrono::Utc::now().to_rfc3339(),
         };
@@ -1371,6 +1382,7 @@ impl PaperTradingBot {
             ),
             campaign_replay_origin_ts: Some(report.start_ts),
             campaign_replay_activation_ts: Some(report.end_ts),
+            staged_evidence_hash: Some(report.strategy_spec_hash.clone()),
             run_id: format!("{}-STAGED-{}", report.symbol, chrono::Utc::now().timestamp()),
             updated_at: chrono::Utc::now().to_rfc3339(),
         };
@@ -1380,6 +1392,7 @@ impl PaperTradingBot {
         self.active_alternative_params = config.alternative_params;
         self.campaign_replay_origin_ts = config.campaign_replay_origin_ts;
         self.campaign_replay_activation_ts = config.campaign_replay_activation_ts;
+        self.staged_evidence_hash = config.staged_evidence_hash.clone();
         self.last_strategy_promotion_ts = Some(chrono::Utc::now().timestamp());
         self.sync_active_projections();
         self.persist_state()
@@ -1408,7 +1421,7 @@ impl PaperTradingBot {
         let candidates_per_stage = if cfg!(test) { 8 } else { 128 };
         let finalists_per_stage = if cfg!(test) { 2 } else { 8 };
         let staged_config = crate::staged_research::StagedResearchConfig {
-            seed: chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default() as u64,
+            seed: crate::staged_research::StagedResearchConfig::default().seed,
             candidates_per_stage,
             finalists_per_stage,
             capital: self.total_super_balance.max(DEFAULT_TESTING_BALANCE),
@@ -2679,6 +2692,7 @@ impl PaperTradingBot {
                                 alternative_params: None,
                                 campaign_replay_origin_ts: None,
                                 campaign_replay_activation_ts: None,
+                                staged_evidence_hash: None,
                                 run_id: format!(
                                     "{}-SWEEP-{}",
                                     norm_sym.replace('.', "-"),
@@ -3037,7 +3051,8 @@ impl PaperTradingBot {
                 }) && self.last_backtest_completed_ts.is_some()
                     && self.active_alternative_params.is_some()
                     && self.campaign_replay_origin_ts.is_some()
-                    && self.campaign_replay_activation_ts.is_some();
+                    && self.campaign_replay_activation_ts.is_some()
+                    && self.staged_evidence_hash.is_some();
             let latest_unified = if !self.has_any_open_position() { persisted_winner.clone() } else { None };
             let (raw_interval, strat_params) =
                 if let Some((interval, long_params, _short_params, _result)) = latest_unified.as_ref() {
@@ -4039,6 +4054,7 @@ mod tests {
                 alternative_params: None,
                 campaign_replay_origin_ts: None,
                 campaign_replay_activation_ts: None,
+                staged_evidence_hash: None,
                 run_id: "NEWER-PAPER-PROMOTION".into(),
                 updated_at: "2099-01-01T00:00:00Z".into(),
             },
@@ -4071,6 +4087,7 @@ mod tests {
                 alternative_params: None,
                 campaign_replay_origin_ts: None,
                 campaign_replay_activation_ts: None,
+                staged_evidence_hash: None,
                 run_id: "LATEST-PAPER-WINNER".into(),
                 updated_at: chrono::Utc::now().to_rfc3339(),
             },
@@ -4107,6 +4124,7 @@ mod tests {
                 alternative_params: bot.active_alternative_params,
                 campaign_replay_origin_ts: Some(origin),
                 campaign_replay_activation_ts: Some(activation),
+                staged_evidence_hash: None,
                 run_id: "ORIGIN-TEST".into(),
                 updated_at: chrono::Utc::now().to_rfc3339(),
             },
