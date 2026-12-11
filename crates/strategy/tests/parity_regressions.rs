@@ -74,16 +74,35 @@ fn one_minute_integrity_rejects_unsorted_or_negative_timestamps() {
 
 #[test]
 fn validation_requires_the_documented_minimum_trade_sample() {
-    assert_eq!(tr_strategy::MIN_BACKTEST_TRADES, 20);
+    assert_eq!(tr_strategy::MIN_BACKTEST_TRADES, 1);
     let mut candidate = BacktestResult {
-        symbol: "BTCUSDT".into(), interval: 4, params: StrategyParams::default(),
-        trades: vec![], total_return_pct: 10.0, win_rate: 100.0, profit_factor: 99.9,
-        max_drawdown: 0.0, total_trades: 19, sharpe: 0.0, ending_equity: 110.0,
+        symbol: "BTCUSDT".into(),
+        interval: 4,
+        params: StrategyParams::default(),
+        trades: vec![tr_strategy::Trade {
+            entry_time: "1".into(),
+            exit_time: "2".into(),
+            entry_price: 100.0,
+            exit_price: 101.0,
+            qty: 1.0,
+            gross_pnl: 1.0,
+            costs: 0.0,
+            net_pnl: 1.0,
+            return_pct: 1.0,
+            reason: "TAKE_PROFIT".into(),
+            strategy_snapshot: None,
+        }],
+        total_return_pct: 10.0,
+        win_rate: 100.0,
+        profit_factor: 99.9,
+        max_drawdown: 0.0,
+        total_trades: 1,
+        sharpe: 0.0,
+        ending_equity: 110.0,
         funding_pnl: 0.0,
     };
     let baseline = BacktestResult { total_return_pct: 0.0, ..candidate.clone() };
     assert!(!evaluate_promotion_gate(&candidate, &baseline, 1).allowed);
-    candidate.total_trades = 20;
     assert!(evaluate_promotion_gate(&candidate, &baseline, 1).allowed);
 }
 

@@ -502,9 +502,9 @@ pub struct TradeStrategySnapshot {
     pub signal_time: Option<i64>,
 }
 
-/// Fewer than twenty completed trades is weak evidence and cannot pass a
-/// validation or promotion gate.
-pub const MIN_BACKTEST_TRADES: usize = 20;
+/// Promotion hard rule: one completed profitable campaign is sufficient,
+/// provided the result contains no losing campaigns.
+pub const MIN_BACKTEST_TRADES: usize = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BacktestResult {
