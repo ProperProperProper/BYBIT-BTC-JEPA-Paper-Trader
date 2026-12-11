@@ -25,6 +25,6 @@ fi
         --cd "$REPO" \
         --approve-for-me \
         --output-last-message "$DATA_ROOT/periodic-parity-last-result.txt" \
-        "$(/bin/cat "$PROMPT")"
+        "$(/bin/cat "$PROMPT")" < /dev/null
     printf '[%s] periodic parity agent finished\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } >> "$LOG" 2>&1
