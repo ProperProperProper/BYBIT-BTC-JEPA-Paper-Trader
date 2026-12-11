@@ -1169,6 +1169,8 @@ impl PaperTradingBot {
             self.active_interval = normalize_strategy_interval(strat.interval);
             self.active_params = strat.params;
             self.active_alternative_params = Some(alternative_params);
+            self.campaign_replay_origin_ts = strat.campaign_replay_origin_ts;
+            self.campaign_replay_activation_ts = strat.campaign_replay_activation_ts;
         } else {
             // Keep the legacy projection visible for diagnostics, but make
             // the executable strategy empty. The paper loop requires the
@@ -1176,6 +1178,8 @@ impl PaperTradingBot {
             self.active_interval = normalize_strategy_interval(strat.interval);
             self.active_params = strat.params;
             self.active_alternative_params = None;
+            self.campaign_replay_origin_ts = None;
+            self.campaign_replay_activation_ts = None;
         }
         self.sync_active_projections();
         let pos_str = if self.position_qty > 0.0 {
